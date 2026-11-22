@@ -6,11 +6,12 @@ separates repeated Item targets from unique positions, retaining byte budgets.
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import Field, model_validator
 
 from eom_hwpx_contracts.curated_build import (
+    CuratedArtifactMember,
     CuratedHwpxBuildInput,
     CuratedNativeDocumentInput,
     CuratedRegisteredItemInput,
@@ -31,11 +32,32 @@ from eom_hwpx_contracts.validation import validate_contract
 MAX_OCCURRENCES = 100000
 CURATED_OCCURRENCE_PROFILE = "CURATED_EDITABLE_OCCURRENCES_V2"
 PlacementId = Annotated[str, Field(pattern=r"^placement_[0-9a-f]{32}$")]
+CURATED_BLANK_ARTIFACT_TYPE: Final = "hwpx-curated-blank-template"
+CURATED_BLANK_BYTES: Final = 11382
+CURATED_BLANK_DOCUMENT: Final = CuratedArtifactMember(
+    artifact_id="artifact_e068e3cbf2644925937a0645ab1e1d86",
+    artifact_revision_id="rev_3301ae0023e04bd78911e954420850b1",
+    member_path="blank-question.hwpx",
+    schema_ref="eom://schemas/content-intake/source-file/1.0",
+    media_type="application/vnd.hancom.hwpx",
+    sha256="sha256:411d82709fa8decb9a85615b9fca303f3ecc8768b4ff202bc6343de36856ffb7",
+)
 
 
 class CuratedNativeOccurrenceInput(CuratedNativeDocumentInput):
     position: int = Field(strict=True, ge=1, le=MAX_OCCURRENCES)
     placement_id: PlacementId
+
+
+def blank_occurrence_input(position: int, placement_id: str) -> CuratedNativeOccurrenceInput:
+    """The reviewed editable blank is a native HWPX source, not a registry Item."""
+    return CuratedNativeOccurrenceInput(
+        position=position,
+        placement_id=placement_id,
+        source_format="HWPX",
+        document=CURATED_BLANK_DOCUMENT,
+        size_bytes=CURATED_BLANK_BYTES,
+    )
 
 
 class CuratedRegisteredOccurrenceInput(CuratedRegisteredItemInput):

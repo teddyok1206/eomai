@@ -13,11 +13,20 @@ from eom_catalog_contracts.creative_visual_presentation import (
     VISUAL_PRESENTATION_SCHEMA_REF,
     visual_presentation_key,
 )
+from eom_catalog_contracts.curated_document_slots import CuratedDocumentAssemblyManifestV2
 from eom_catalog_service.curated_delivery_inputs import (
     CuratedDeliveryInputError,
     CuratedDeliveryInputs,
 )
 from eom_hwpx_contracts.curated_build import CuratedArtifactMember
+from eom_hwpx_contracts.curated_occurrences import (
+    CURATED_BLANK_ARTIFACT_TYPE,
+    CURATED_BLANK_BYTES,
+    CURATED_BLANK_DOCUMENT,
+    blank_occurrence_input,
+)
+from eom_hwpx_manager.curated_application_service import CuratedHwpxApplicationService
+from eom_hwpx_manager.errors import HwpxManagerError
 from eom_identifiers import content_sha256
 from sqlalchemy import create_engine
 
@@ -237,6 +246,7 @@ def fixture(*, visual=False, version="1.0", count=2, detected_hwpx=False):
             jobs=jobs,
             publications=publications,
             item_rows=item_rows,
+            add_artifact=add,
         ),
     )
 
@@ -257,6 +267,52 @@ def test_exact_metadata_pin_uses_constant_select_count_and_keeps_actor(count):
         actor=actor,
     )
     assert "nas_path" not in plan.model_dump_json()
+
+
+def test_content_blank_slots_pin_one_exact_artifact_and_check_replay():
+    service, historical, data = fixture(count=1)
+    slots = [
+        {
+            "placement_id": f"placement_{position:032x}",
+            "position": position,
+            "points_milli": None,
+            "display_number": None,
+            "note": "",
+            "copied_from": None,
+            "target": {"placement_kind": "EMPTY"},
+        }
+        for position in (1, 2)
+    ]
+    value = {
+        **historical.model_dump(mode="json", exclude={"manifest_sha256"}),
+        "schema_version": "curated-document-assembly-manifest/2.0",
+        "revision_number": 1,
+        "previous_revision_id": None,
+        "placements": slots,
+    }
+    manifest = CuratedDocumentAssemblyManifestV2.model_validate(
+        {**value, "manifest_sha256": content_sha256(value)}
+    )
+    service.assemblies.authorize_delivery_build.return_value = manifest
+    with pytest.raises(CuratedDeliveryInputError):
+        service.pin_inputs(manifest, actor=_actor())
+    data.add_artifact(
+        CURATED_BLANK_DOCUMENT, CURATED_BLANK_BYTES, artifact_type=CURATED_BLANK_ARTIFACT_TYPE
+    )
+    data.session.calls = 0
+    plan = service.pin_inputs(manifest, actor=_actor())
+    assert data.session.calls == 3
+    assert plan.placements == tuple(
+        blank_occurrence_input(index, slot.placement_id)
+        for index, slot in enumerate(manifest.placements, 1)
+    )
+    assert plan.handoff is None and plan.converter is None
+    CuratedHwpxApplicationService._require_inputs(plan, manifest)
+    changed = plan.placements[1].model_copy(update={"size_bytes": CURATED_BLANK_BYTES + 1})
+    with pytest.raises(HwpxManagerError):
+        CuratedHwpxApplicationService._require_inputs(
+            plan.model_copy(update={"placements": (plan.placements[0], changed)}), manifest
+        )
 
 
 def test_restored_publication_is_pinned_not_latest_preview_or_old_cropped_media():

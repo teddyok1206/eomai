@@ -169,7 +169,7 @@ def logical_slot_target_key(target: SlotTarget | ResolvedSlotTarget) -> tuple[st
 
 
 type CuratedDeliveryManifest = CuratedDocumentAssemblyManifestV1 | CuratedDocumentAssemblyManifestV2
-type CuratedDeliveryTarget = ResolvedExternalSlotTarget | RegisteredSlotTarget
+type CuratedDeliveryTarget = EmptySlotTarget | ResolvedExternalSlotTarget | RegisteredSlotTarget
 
 
 def iter_curated_delivery_positions(
@@ -182,8 +182,6 @@ def iter_curated_delivery_positions(
     """
     if isinstance(manifest, CuratedDocumentAssemblyManifestV2):
         for slot in manifest.placements:
-            if isinstance(slot.target, EmptySlotTarget):
-                raise ValueError("empty content positions cannot be rendered")
             yield slot.position, slot.placement_id, slot.target
     else:
         for row in manifest.placements:

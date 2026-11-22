@@ -7,6 +7,9 @@ from unittest.mock import Mock
 
 import pytest
 from eom_catalog_contracts.creative_visual_derivation import derive_creative_visual_content
+from eom_hwpx_builder.archive import read_package
+from eom_hwpx_builder.content_team_renderer import prepare_content_team_runtime
+from eom_hwpx_builder.curated_package_merge import parse_native_document
 from eom_hwpx_builder.curated_renderer import render_curated_workspace
 from eom_hwpx_builder.util import canonical_json_bytes, sha256_bytes, sha256_file
 from eom_hwpx_contracts.curated_build import (
@@ -16,12 +19,20 @@ from eom_hwpx_contracts.curated_build import (
     CuratedRegisteredItemInput,
 )
 from eom_hwpx_contracts.curated_mixed import CuratedEditorialSegment
+from eom_hwpx_contracts.curated_occurrences import (
+    CURATED_BLANK_DOCUMENT,
+    CuratedHwpxBuildInputV2,
+    CuratedNativeOccurrenceInput,
+    blank_occurrence_input,
+)
 from eom_hwpx_contracts.native_item_semantics import expected_native_item_events
 from eom_hwpx_manager.adapter import copy_stable_regular_file
 from eom_hwpx_manager.curated_materialization import CuratedInputMaterializer
+from eom_hwpx_manager.curated_output_acceptance import verify_curated_output
 from eom_hwpx_manager.errors import HwpxManagerError
 from eom_identifiers import content_sha256
 
+from scripts.hwpx.prepare_curated_blank import prepare_curated_blank
 from tests.hwpx.test_curated_mixed_renderer import (
     BUILD_ID,
     save,
@@ -81,6 +92,64 @@ class Stager:
 
     def write_json(self, workspace, name, value):
         return save(workspace, name, canonical_json_bytes(value) + b"\n")
+
+
+def test_blank_source_is_editable_and_merged_in_both_positions(tmp_path, handoff_bytes):
+    source_root = tmp_path / "source"
+    historical, _ = stage_mixed(source_root, handoff_bytes)
+    prepared = prepare_content_team_runtime(source_root, historical.handoff)
+    blank = tmp_path / CURATED_BLANK_DOCUMENT.member_path
+    prepare_curated_blank(prepared.template, blank)
+    assert sha256_file(blank) == CURATED_BLANK_DOCUMENT.sha256
+    members = Members()
+    pointer = CURATED_BLANK_DOCUMENT
+    members.files[(pointer.artifact_id, pointer.artifact_revision_id, pointer.member_path)] = (
+        pointer,
+        blank,
+    )
+    native = source_root / "inputs/001.hwpx"
+    native_pointer = members.add(
+        native, 100, "question.hwpx", pointer.schema_ref, pointer.media_type
+    )
+    plan = CuratedHwpxBuildInputV2(
+        assembly_id="assembly_" + "1" * 32,
+        assembly_revision_id=historical.assembly_revision_id,
+        assembly_manifest_sha256=historical.assembly_manifest_sha256,
+        converter=None,
+        handoff=None,
+        placements=(
+            blank_occurrence_input(1, "placement_" + "1" * 32),
+            CuratedNativeOccurrenceInput(
+                position=2,
+                placement_id="placement_" + "2" * 32,
+                source_format="HWPX",
+                document=native_pointer,
+                size_bytes=native.stat().st_size,
+            ),
+            blank_occurrence_input(3, "placement_" + "3" * 32),
+        ),
+    )
+    workspace = tmp_path / "output-test"
+    workspace.mkdir(mode=0o700)
+    stager = Stager()
+    materialized = CuratedInputMaterializer(members=members, registry=Mock(), adapter=stager).stage(
+        workspace, build_id=BUILD_ID, inputs=plan
+    )
+    assert stager.staged == ["inputs/001.hwpx", "inputs/002.hwpx", "inputs/003.hwpx"]
+    assert len(members.calls[0]) == 2
+    request = stager.write_json(
+        workspace, "request.json", materialized.request.model_dump(mode="json")
+    )
+    result = render_curated_workspace(request, workspace / "result.json")
+    assert result.status == "SUCCEEDED"
+    assert result.section_source_positions == (1, 2, 3)
+    assert verify_curated_output(workspace, materialized, result).section_count == 3
+    root = parse_native_document(read_package(workspace / "output/assembled.hwpx"))
+    for index in (0, 2):
+        blank_section = root.sections[index][1]
+        assert len(blank_section) == 3
+        assert not "".join(blank_section.itertext()).strip()
+    assert "".join(root.sections[1][1].itertext()).strip()
 
 
 def component(pointer, *, kind="ITEM_CONTENT", ordinal=0, metadata=None):

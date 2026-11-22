@@ -15,6 +15,7 @@ from eom_catalog_contracts.creative_visual_presentation import (
 from eom_catalog_contracts.curated_document_slots import (
     CuratedDeliveryManifest,
     CuratedDocumentAssemblyManifestV2,
+    EmptySlotTarget,
     RegisteredSlotTarget,
     ResolvedExternalSlotTarget,
     iter_curated_delivery_positions,
@@ -27,10 +28,14 @@ from eom_hwpx_contracts.curated_build import (
 )
 from eom_hwpx_contracts.curated_document import CuratedHwpConverterSnapshot
 from eom_hwpx_contracts.curated_occurrences import (
+    CURATED_BLANK_ARTIFACT_TYPE,
+    CURATED_BLANK_BYTES,
+    CURATED_BLANK_DOCUMENT,
     CuratedBuildInput,
     CuratedHwpxBuildInputV2,
     CuratedNativeOccurrenceInput,
     CuratedRegisteredOccurrenceInput,
+    blank_occurrence_input,
     parse_curated_build_input,
 )
 from eom_hwpx_contracts.models import ContentTeamHandoffSnapshot
@@ -102,6 +107,7 @@ class CuratedDeliveryInputs:
         if authorized != manifest:
             _invalid()
         positions = tuple(iter_curated_delivery_positions(manifest))
+        has_blank = any(isinstance(row, EmptySlotTarget) for _, _, row in positions)
         selected = tuple(row for _, _, row in positions if isinstance(row, RegisteredSlotTarget))
         ids = tuple(dict.fromkeys(row.item_revision_id for row in selected))
         with self.sessions() as session:
@@ -178,6 +184,13 @@ class CuratedDeliveryInputs:
             identities.update((job.logical_artifact_id, job.revision_id) for job in visual_jobs)
             if selected:
                 identities.add((self.handoff.artifact_id, self.handoff.artifact_revision_id))
+            if has_blank:
+                identities.add(
+                    (
+                        CURATED_BLANK_DOCUMENT.artifact_id,
+                        CURATED_BLANK_DOCUMENT.artifact_revision_id,
+                    )
+                )
             artifacts = {
                 row.logical_artifact_id: row
                 for row in session.scalars(
@@ -236,8 +249,22 @@ class CuratedDeliveryInputs:
                         _invalid()
                     groups.setdefault(name, []).append(entry)
                 members[revision_id] = {name: tuple(values) for name, values in groups.items()}
+            if has_blank:
+                blank_artifact = artifacts[CURATED_BLANK_DOCUMENT.artifact_id]
+                if blank_artifact.artifact_type != CURATED_BLANK_ARTIFACT_TYPE:
+                    _invalid()
+                self._require_member(
+                    CURATED_BLANK_DOCUMENT,
+                    members,
+                    max_bytes=CURATED_BLANK_BYTES,
+                    expected_size=CURATED_BLANK_BYTES,
+                )
             placements: list[CuratedNativeDocumentInput | CuratedRegisteredItemInput] = []
             for position, placement_id, row in positions:
+                if isinstance(row, EmptySlotTarget):
+                    assert placement_id is not None
+                    placements.append(blank_occurrence_input(position, placement_id))
+                    continue
                 occurrence = {} if placement_id is None else {"placement_id": placement_id}
                 native_type = (
                     CuratedNativeDocumentInput

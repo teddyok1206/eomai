@@ -14,6 +14,7 @@ from typing import Protocol
 from eom_catalog_contracts.curated_document_slots import (
     CuratedDeliveryManifest,
     CuratedDocumentAssemblyManifestV2,
+    EmptySlotTarget,
     ResolvedExternalSlotTarget,
     iter_curated_delivery_positions,
 )
@@ -24,6 +25,7 @@ from eom_hwpx_contracts.curated_build import (
 from eom_hwpx_contracts.curated_occurrences import (
     CuratedBuildInput,
     CuratedHwpxBuildInputV2,
+    blank_occurrence_input,
     parse_curated_build_input,
 )
 from eom_identifiers import (
@@ -580,7 +582,13 @@ class CuratedHwpxApplicationService:
                 pinned.position == position
                 and getattr(pinned, "placement_id", None) == placement_id
             )
-            if isinstance(source, ResolvedExternalSlotTarget):
+            if isinstance(source, EmptySlotTarget):
+                matches = (
+                    matches
+                    and placement_id is not None
+                    and pinned == blank_occurrence_input(position, placement_id)
+                )
+            elif isinstance(source, ResolvedExternalSlotTarget):
                 matches = (
                     matches
                     and isinstance(pinned, CuratedNativeDocumentInput)

@@ -53,7 +53,7 @@ def _scope_slots(
         for form in scope.forms
         for slot in manifests[form.form.assembly_revision_id].placements
     )
-    if not slots or any(slot.target.placement_kind == "EMPTY" for slot in slots):
+    if not slots:
         raise ContentPlanningError("CONTENT_DELIVERY_UNFILLED_PLACEMENTS")
     if len(slots) > 100000:
         raise ContentPlanningError("CONTENT_DELIVERY_SCOPE_TOO_LARGE")

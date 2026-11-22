@@ -21,6 +21,8 @@ Excel 편성 successor는 `curated_occurrences.py`의 build-input2/render4/nativ
 `content_delivery_service.py`, 권한은 Catalog가 소유한다. 합본 acceptance는 header의
 refList를 매 문항 복사하지 않고 작은 옵션만 비교한다. 원본 XML 한도는 유지하며 생성한
 합본만 기존 총 출력 예산 내에서 허용한다. 운영 활성화 여부는 Excel 구현 체크포인트를 본다.
+명시적인 빈 자리는 출력에서만 [고정 빈 HWPX 양식](../architecture/EXCEL_BLANK_HWPX_DELIVERY.md)으로
+매핑한다. 편성 데이터·문항 사용 이력은 계속 빈 자리이고, 인쇄 기록은 기존대로 미완성 범위를 거부한다.
 
 완성 합본의 committed artifact 해석은 Catalog Artifact adapter
 `curated_output_publication.read_curated_committed_output`을 Manager 복구와
