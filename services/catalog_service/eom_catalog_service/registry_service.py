@@ -679,80 +679,117 @@ class RegistryService:
     ) -> RegisteredItemVariationSource:
         """For an authorized application caller: pin the selected revision, never current/latest."""
         with self.sessions() as session:
-            revision = session.get(ItemRevisionRecord, target.item_revision_id)
-            item = session.get(ItemRecord, target.item_id)
-            if (
-                revision is None
-                or item is None
-                or revision.item_id != target.item_id
-                or item.lifecycle_state in {ItemState.RETIRED.value, ItemState.DELETED_SOFT.value}
-                or (
-                    not self._revision_is_readable_for_review(revision)
-                    and revision.revision_state != ItemRevisionState.SUPERSEDED.value
-                )
-            ):
-                raise RegistryError(
-                    RegistryErrorCode.ITEM_REVISION_NOT_APPROVED,
-                    "variation target is not a readable registered Item revision",
-                )
-            manifest = session.get(ArtifactRevisionRecord, revision.manifest_artifact_revision_id)
-            if (
-                revision.manifest_sha256 != target.item_manifest_sha256
-                or manifest is None
-                or not manifest.approved
-                or manifest.logical_artifact_id != revision.manifest_artifact_id
-                or manifest.content_hash != target.item_manifest_sha256
-            ):
-                raise RegistryError(
-                    RegistryErrorCode.ITEM_COMPONENT_INVALID, "variation target manifest differs"
-                )
-            # Validate the actual immutable manifest bytes as well as the selected DB pointer.
-            self._artifact_primary_file(manifest)
-            component = session.scalar(
-                select(ItemComponentRecord).where(
-                    ItemComponentRecord.item_revision_id == revision.item_revision_id,
-                    ItemComponentRecord.component_type == "ITEM_CONTENT",
-                    ItemComponentRecord.ordinal == 0,
-                )
+            return self.resolve_registered_variation_source_in_session(session, target)
+
+    @classmethod
+    def resolve_registered_variation_source_in_session(
+        cls, session: Session, target: OriginItemRevisionPointer
+    ) -> RegisteredItemVariationSource:
+        manifest, component, content_revision, source = cls._registered_variation_records(
+            session, target
+        )
+        cls._artifact_primary_file(manifest)
+        cls._validate_item_content_component(
+            session,
+            ComponentPointer(
+                component_type="ITEM_CONTENT",
+                ordinal=component.ordinal,
+                schema_ref=component.schema_ref,
+                media_type=component.media_type,
+                artifact_id=component.artifact_id,
+                artifact_revision_id=component.artifact_revision_id,
+                sha256=component.sha256,
+                logical_name=component.logical_name,
+            ),
+            content_revision,
+        )
+        return source
+
+    @classmethod
+    def require_registered_variation_pointers(
+        cls, session: Session, source: RegisteredItemVariationSource
+    ) -> None:
+        """Recheck lifecycle and identity; byte reading belongs to the workspace boundary."""
+        *_, actual = cls._registered_variation_records(session, source.target)
+        if actual != source:
+            raise RegistryError(
+                RegistryErrorCode.ITEM_COMPONENT_INVALID, "variation source pointer changed"
             )
-            if component is None or component.logical_name != ASSESSMENT_ITEM_CONTENT_FILE_NAME:
-                raise RegistryError(
-                    RegistryErrorCode.ITEM_COMPONENT_INVALID, "variation Item material is missing"
-                )
-            content_revision = session.get(ArtifactRevisionRecord, component.artifact_revision_id)
-            if (
-                content_revision is None
-                or not content_revision.approved
-                or content_revision.logical_artifact_id != component.artifact_id
-                or content_revision.content_hash != component.sha256
-                or content_revision.manifest.get("primary_file") != component.logical_name
-            ):
-                raise RegistryError(
-                    RegistryErrorCode.ITEM_COMPONENT_INVALID, "variation Item content differs"
-                )
-            self._validate_item_content_component(
-                session,
-                ComponentPointer(
-                    component_type="ITEM_CONTENT",
-                    ordinal=component.ordinal,
-                    schema_ref=component.schema_ref,
-                    media_type=component.media_type,
-                    artifact_id=component.artifact_id,
-                    artifact_revision_id=component.artifact_revision_id,
-                    sha256=component.sha256,
-                    logical_name=component.logical_name,
-                ),
-                content_revision,
+
+    @classmethod
+    def _registered_variation_records(
+        cls, session: Session, target: OriginItemRevisionPointer
+    ) -> tuple[
+        ArtifactRevisionRecord,
+        ItemComponentRecord,
+        ArtifactRevisionRecord,
+        RegisteredItemVariationSource,
+    ]:
+        revision = session.get(ItemRevisionRecord, target.item_revision_id)
+        item = session.get(ItemRecord, target.item_id)
+        if (
+            revision is None
+            or item is None
+            or revision.item_id != target.item_id
+            or item.lifecycle_state in {ItemState.RETIRED.value, ItemState.DELETED_SOFT.value}
+            or (
+                not cls._revision_is_readable_for_review(revision)
+                and revision.revision_state != ItemRevisionState.SUPERSEDED.value
             )
-            return RegisteredItemVariationSource(
-                target=target,
-                content=RegisteredVariationContentPointer(
-                    artifact_id=component.artifact_id,
-                    artifact_revision_id=component.artifact_revision_id,
-                    sha256=component.sha256,
-                    schema_ref=component.schema_ref,
-                ),
+        ):
+            raise RegistryError(
+                RegistryErrorCode.ITEM_REVISION_NOT_APPROVED,
+                "variation target is not a readable registered Item revision",
             )
+        manifest = session.get(ArtifactRevisionRecord, revision.manifest_artifact_revision_id)
+        manifest_artifact = session.get(ArtifactRecord, revision.manifest_artifact_id)
+        if (
+            revision.manifest_sha256 != target.item_manifest_sha256
+            or manifest is None
+            or not manifest.approved
+            or manifest_artifact is None
+            or not manifest_artifact.approved
+            or manifest.logical_artifact_id != revision.manifest_artifact_id
+            or manifest.content_hash != target.item_manifest_sha256
+        ):
+            raise RegistryError(
+                RegistryErrorCode.ITEM_COMPONENT_INVALID, "variation target manifest differs"
+            )
+        component = session.scalar(
+            select(ItemComponentRecord).where(
+                ItemComponentRecord.item_revision_id == revision.item_revision_id,
+                ItemComponentRecord.component_type == "ITEM_CONTENT",
+                ItemComponentRecord.ordinal == 0,
+            )
+        )
+        if component is None or component.logical_name != ASSESSMENT_ITEM_CONTENT_FILE_NAME:
+            raise RegistryError(
+                RegistryErrorCode.ITEM_COMPONENT_INVALID, "variation Item material is missing"
+            )
+        content_revision = session.get(ArtifactRevisionRecord, component.artifact_revision_id)
+        content_artifact = session.get(ArtifactRecord, component.artifact_id)
+        if (
+            content_revision is None
+            or not content_revision.approved
+            or content_artifact is None
+            or not content_artifact.approved
+            or content_revision.logical_artifact_id != component.artifact_id
+            or content_revision.content_hash != component.sha256
+            or content_revision.manifest.get("primary_file") != component.logical_name
+        ):
+            raise RegistryError(
+                RegistryErrorCode.ITEM_COMPONENT_INVALID, "variation Item content differs"
+            )
+        source = RegisteredItemVariationSource(
+            target=target,
+            content=RegisteredVariationContentPointer(
+                artifact_id=component.artifact_id,
+                artifact_revision_id=component.artifact_revision_id,
+                sha256=component.sha256,
+                schema_ref=component.schema_ref,
+            ),
+        )
+        return manifest, component, content_revision, source
 
     def _stage_registration_manifest(
         self,
@@ -971,59 +1008,114 @@ class RegistryService:
                     RegistryErrorCode.ITEM_REVISION_NOT_APPROVED,
                     "item revision is not approved or awaiting supported human review",
                 )
-            component = session.scalar(
-                select(ItemComponentRecord).where(
-                    ItemComponentRecord.item_revision_id == revision_id,
-                    ItemComponentRecord.component_type == component_type,
-                    ItemComponentRecord.ordinal == ordinal,
-                )
-            )
-            metadata = component.metadata_json if component is not None else None
-            if (
-                component is None
-                or component.required is not True
-                or component.schema_ref != "eom://schemas/generated-item/stimulus-png/3.0"
-                or component.media_type != "image/png"
-                or component.logical_name != f"content-team-visual-{ordinal}.png"
-                or not isinstance(metadata, dict)
-                or metadata.get("visual_ordinal") != ordinal
-                or metadata.get("label") not in {"", "(가)", "(나)"}
-                or metadata.get("artifact_member") != "generated-stimulus.png"
-                or metadata.get("width_px") != 800
-                or metadata.get("height_px") != 500
-                or not isinstance(metadata.get("alt_text"), str)
-                or not 0 < len(metadata["alt_text"]) <= 1000
-                or not isinstance(metadata.get("source_image_result_revision_id"), str)
-                or re.fullmatch(r"rev_[0-9a-f]{32}", metadata["source_image_result_revision_id"])
-                is None
-            ):
+            if component_type != "IMAGE":
                 raise RegistryError(
-                    RegistryErrorCode.ITEM_COMPONENT_INVALID,
-                    "item image component is missing or malformed",
+                    RegistryErrorCode.ITEM_COMPONENT_INVALID, "unsupported component"
                 )
-            artifact_revision = session.get(
-                ArtifactRevisionRecord,
-                component.artifact_revision_id,
-            )
-            if (
-                artifact_revision is None
-                or artifact_revision.logical_artifact_id != component.artifact_id
-                or artifact_revision.content_hash != component.sha256
-                or not artifact_revision.approved
-            ):
-                raise RegistryError(
-                    RegistryErrorCode.ITEM_COMPONENT_INVALID,
-                    "item image component pointer does not resolve",
-                )
-            pointer = MediaArtifactPointer(
-                artifact_id=component.artifact_id,
-                artifact_revision_id=component.artifact_revision_id,
-                artifact_member=metadata["artifact_member"],
-                sha256=component.sha256,
-                media_type="image/png",
-            )
+            pointer = self._registered_component_image_pointer(session, revision_id, ordinal)
             path = self._resolve_media_file(session, pointer)
             return self._open_validated_media(path, pointer)
+
+    @staticmethod
+    def _registered_component_image_pointer(
+        session: Session, revision_id: str, ordinal: int
+    ) -> MediaArtifactPointer:
+        component = session.scalar(
+            select(ItemComponentRecord).where(
+                ItemComponentRecord.item_revision_id == revision_id,
+                ItemComponentRecord.component_type == "IMAGE",
+                ItemComponentRecord.ordinal == ordinal,
+            )
+        )
+        metadata = component.metadata_json if component is not None else None
+        if (
+            component is None
+            or component.required is not True
+            or component.schema_ref != "eom://schemas/generated-item/stimulus-png/3.0"
+            or component.media_type != "image/png"
+            or component.logical_name != f"content-team-visual-{ordinal}.png"
+            or not isinstance(metadata, dict)
+            or metadata.get("visual_ordinal") != ordinal
+            or metadata.get("label") not in {"", "(가)", "(나)"}
+            or metadata.get("artifact_member") != "generated-stimulus.png"
+            or metadata.get("width_px") != 800
+            or metadata.get("height_px") != 500
+            or not isinstance(metadata.get("alt_text"), str)
+            or not 0 < len(metadata["alt_text"]) <= 1000
+            or not isinstance(metadata.get("source_image_result_revision_id"), str)
+            or re.fullmatch(r"rev_[0-9a-f]{32}", metadata["source_image_result_revision_id"])
+            is None
+        ):
+            raise RegistryError(
+                RegistryErrorCode.ITEM_COMPONENT_INVALID,
+                "item image component is missing or malformed",
+            )
+        artifact_revision = session.get(
+            ArtifactRevisionRecord,
+            component.artifact_revision_id,
+        )
+        if (
+            artifact_revision is None
+            or artifact_revision.logical_artifact_id != component.artifact_id
+            or artifact_revision.content_hash != component.sha256
+            or not artifact_revision.approved
+        ):
+            raise RegistryError(
+                RegistryErrorCode.ITEM_COMPONENT_INVALID,
+                "item image component pointer does not resolve",
+            )
+        return MediaArtifactPointer(
+            artifact_id=component.artifact_id,
+            artifact_revision_id=component.artifact_revision_id,
+            artifact_member=metadata["artifact_member"],
+            sha256=component.sha256,
+            media_type="image/png",
+        )
+
+    def registered_variation_stimuli(
+        self,
+        session: Session,
+        source: RegisteredItemVariationSource,
+        content: AssessmentItemContentContract,
+    ) -> tuple[tuple[int, MediaArtifactPointer], ...]:
+        """Only the exact main-stimulus uses; keep positions for authoring and review."""
+        if isinstance(content, (AssessmentItemContent, AssessmentItemContentV1_1)):
+            return tuple(
+                (ordinal, block.artifact)
+                for ordinal, block in enumerate(content.body)
+                if isinstance(block, ImageBlock) and block.purpose == "stimulus"
+            )
+        return tuple(
+            (
+                ordinal,
+                self._registered_component_image_pointer(
+                    session, source.target.item_revision_id, ordinal
+                ),
+            )
+            for ordinal, visual in enumerate(content.visuals)
+            if visual.kind == "IMAGE"
+        )
+
+    def read_registered_variation_stimulus(
+        self, session: Session, pointer: MediaArtifactPointer, *, maximum_bytes: int
+    ) -> bytes:
+        path = self._resolve_media_file(session, pointer)
+        expected = (
+            self.settings.nas_artifact_root
+            / pointer.artifact_id
+            / pointer.artifact_revision_id
+            / pointer.artifact_member
+        )
+        if path != expected:
+            raise RegistryError(RegistryErrorCode.ITEM_COMPONENT_INVALID, "noncanonical stimulus")
+        media = self._open_validated_media(
+            path, pointer, maximum_bytes=min(maximum_bytes, CATALOG_ITEM_MEDIA_MAX_BYTES)
+        )
+        with media.stream:
+            payload = media.stream.read(media.content_length + 1)
+        if len(payload) != media.content_length:
+            raise RegistryError(RegistryErrorCode.ITEM_COMPONENT_INVALID, "stimulus size changed")
+        return payload
 
     def assessment_pages(
         self,

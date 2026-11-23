@@ -185,7 +185,7 @@ export function createItemVariationLists({document, api, openDb, openLegacy, can
     selectedLegacy = null;
     saveRequest = null;
     $("variation-list-title").value = "";
-    $("variation-list-level").value = "LEVEL_1";
+    $("variation-list-level").value = "SHALLOW";
     if (pending) acceptTarget();
     else message("새 목록을 작성하세요.");
     render();

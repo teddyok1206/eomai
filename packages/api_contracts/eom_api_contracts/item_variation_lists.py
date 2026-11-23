@@ -11,7 +11,7 @@ from eom_api_contracts.common import ApiModel, UtcDatetime
 
 _TEXT_PATTERN = r"^[^\x00-\x1f\x7f]+$"
 VariationListId = Annotated[str, Field(pattern=r"^variationlist_[0-9a-f]{32}$")]
-VariationLevel = Literal["LEVEL_1", "LEVEL_2"]
+VariationLevel = Literal["SHALLOW", "DEEP"]
 _VALIDATOR = Draft202012Validator(
     json.loads(
         files("eom_api_contracts")

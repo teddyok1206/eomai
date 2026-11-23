@@ -34,7 +34,7 @@ def _payload() -> dict[str, object]:
     return {
         "schema_version": "item-variation-list-input/1.0",
         "title": "주간지 변형 2회",
-        "variation_level": "LEVEL_2",
+        "variation_level": "DEEP",
         "targets": [_target("a"), _target("c")],
     }
 

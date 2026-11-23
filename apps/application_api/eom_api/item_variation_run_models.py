@@ -24,7 +24,7 @@ class ItemVariationRunRecord(Base):
     __table_args__ = (
         CheckConstraint(
             "list_version >= 1 AND target_count BETWEEN 1 AND 50 "
-            "AND variation_level IN ('LEVEL_1', 'LEVEL_2')",
+            "AND variation_level IN ('SHALLOW', 'DEEP')",
             name="ck_item_variation_run_order",
         ),
         Index("ix_item_variation_runs_owner", "operator_id", text("created_at DESC"), "run_id"),

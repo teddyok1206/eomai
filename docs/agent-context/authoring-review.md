@@ -58,6 +58,13 @@ pointer만 있고, Graph 풀이보고서가 없는 문항도 목록에 담을 �
 Graph나 벡터 없이 원본 revision/manifest/member를 검증한다. 이 모듈은 현재 사용자
 재인가나 작업 실행 권한을 주지 않으며, 모델 dispatch와 publish는 별도 연결이다.
 
+내부 출제 시작은 `ResolvedExecutionPlanV43`에서 선택한 Shallow/Deep 프리셋과 등록 원본을
+고정한다. `registered_variation_selection.py`는 현재 사용자의 원본 접근을 확인하며,
+`registered_variation_workspace.py`는 출제·검토 workspace에만 원본과 본문 그림을 읽는다.
+단계별 추가 프롬프트는 `registered_variation_prompt.py`에 있고 기존 Content Pack과
+교과서 Evidence는 바뀌지 않는다. 두 프리셋은 게시된 경우 관리자 모델 설정에 개별로
+나타난다. 다중 실행의 스케줄러 연결 및 운영 게시 여부는 구현 체크리스트를 확인한다.
+
 ## 프롬프트와 문항 구성
 
 콘텐츠팀장 원문과 연동/투영 지침은 구분한다. 원문 참고 파일은 검증된 reference로

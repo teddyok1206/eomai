@@ -9,6 +9,9 @@ from eom_catalog_service.inference_transfer_catalog_adapter import (
     CatalogInferenceTransferSourceAdapter,
 )
 from eom_catalog_service.item_origin_models import AssessmentOccurrenceRevisionRecord
+from eom_catalog_service.registered_variation_workspace import (
+    CatalogRegisteredVariationWorkspaceReader,
+)
 from eom_catalog_service.settings import CatalogSettings
 from eom_catalog_service.workflow_catalog import WorkflowCatalogService
 from eom_orchestrator.auth_enrollment_processor import CodexAuthEnrollmentProcessor
@@ -88,15 +91,19 @@ def build_workflow_runtime(
     actual_platform_settings = platform_settings or Settings.from_environment()
     registry = resolve_worker_configuration(actual_platform_settings).registry
     available_roles = frozenset(slot.role for slot in registry.config.slots if slot.enabled)
-    orchestrator = Orchestrator(actual_engine, actual_platform_settings)
+    actual_catalog_settings = catalog_settings or CatalogSettings.from_environment()
+    catalog = WorkflowCatalogService(actual_engine, actual_catalog_settings)
+    orchestrator = Orchestrator(
+        actual_engine,
+        actual_platform_settings,
+        registered_variation_reader=CatalogRegisteredVariationWorkspaceReader(catalog.registry),
+    )
     executor = PlatformRoleJobExecutor(
         actual_engine,
         actual_workflow_settings,
         orchestrator,
         similarity_context_provider=actual_similarity_provider,
     )
-    actual_catalog_settings = catalog_settings or CatalogSettings.from_environment()
-    catalog = WorkflowCatalogService(actual_engine, actual_catalog_settings)
     actor_authorizer = CompositeWorkflowActorAuthorizer(
         operator=OperatorIdentityWorkflowActorAuthorizer(
             SqlAlchemyOperatorActorSource(actual_engine)

@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from eom_workflow.control_plane import registered_variation_preset_key
+
 
 @dataclass(frozen=True)
 class ModelSettingsStage:
     key: str
     label: str
     preset_key: str
+    required: bool = True
 
 
 @dataclass(frozen=True)
@@ -23,7 +26,21 @@ MODEL_SETTINGS_FEATURES = (
     ModelSettingsFeature(
         "item-authoring",
         "문항 제작",
-        (ModelSettingsStage("authoring", "출제·그림·검토", "knowledge-grounded-item"),),
+        (
+            ModelSettingsStage("authoring", "출제·그림·검토", "knowledge-grounded-item"),
+            ModelSettingsStage(
+                "variation-shallow",
+                "등록 문항 변형 · Shallow",
+                registered_variation_preset_key("SHALLOW"),
+                required=False,
+            ),
+            ModelSettingsStage(
+                "variation-deep",
+                "등록 문항 변형 · Deep",
+                registered_variation_preset_key("DEEP"),
+                required=False,
+            ),
+        ),
     ),
     ModelSettingsFeature(
         "material-review",
@@ -74,6 +91,12 @@ MODEL_SETTINGS_FEATURES = (
 
 FEATURE_PRESET_KEYS = frozenset(
     stage.preset_key for feature in MODEL_SETTINGS_FEATURES for stage in feature.stages
+)
+REQUIRED_FEATURE_PRESET_KEYS = frozenset(
+    stage.preset_key
+    for feature in MODEL_SETTINGS_FEATURES
+    for stage in feature.stages
+    if stage.required
 )
 
 # Removed from new administrator selection, not an alias for historical execution pins.

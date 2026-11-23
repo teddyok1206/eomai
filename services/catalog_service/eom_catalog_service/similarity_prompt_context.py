@@ -7,7 +7,12 @@ from typing import Literal
 
 from eom_identifiers import canonical_json_bytes
 from eom_orchestrator.control_models import ResolvedExecutionPlanRecord
-from eom_workflow.control_plane import ResolvedExecutionPlanV19, ResolvedExecutionPlanV20
+from eom_workflow.control_plane import (
+    RegisteredVariationPlanInput,
+    ResolvedExecutionPlanV19,
+    ResolvedExecutionPlanV20,
+    ResolvedExecutionPlanV43,
+)
 from eom_workflow.control_schemas import validate_control_contract
 from eom_workflow.public_similarity_control import (
     PUBLIC_SIMILARITY_PACK_VERSIONS,
@@ -35,6 +40,7 @@ class SimilarityPromptContext:
     reference_mode: SimilarityReferenceMode
     plan_id: str
     plan_sha256: str
+    registered_variation: RegisteredVariationPlanInput | None = None
 
     def as_dict(self) -> dict[str, str]:
         return {
@@ -122,6 +128,13 @@ def read_similarity_prompt_context(
         or plan.preset_revision_id != pin["preset_revision_id"]
         or plan.content_pack_release_id != pack_release_id
         or plan.content_pack_sha256 != snapshot.get("release_sha256")
+        or (
+            isinstance(plan, ResolvedExecutionPlanV43)
+            and (
+                workflow.created_actor_type != "human"
+                or workflow.created_actor_id != plan.registered_variation.actor_id
+            )
+        )
     ):
         raise ValueError("SIMILARITY_PROMPT_PLAN_MISMATCH")
     matching = tuple(item for item in plan.steps if item.step_key == step.step_key)
@@ -137,4 +150,7 @@ def read_similarity_prompt_context(
         ),
         plan_id=plan.plan_id,
         plan_sha256=plan.plan_sha256,
+        registered_variation=(
+            plan.registered_variation if isinstance(plan, ResolvedExecutionPlanV43) else None
+        ),
     )

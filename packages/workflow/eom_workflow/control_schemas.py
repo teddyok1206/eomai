@@ -683,6 +683,12 @@ CONTROL_SCHEMA_RESOURCES: Mapping[str, ControlSchemaResource] = MappingProxyType
             "19.0",
             "sha256:b8fd5e5f6acc0f97b93d39030b45d7d1084de519e4ee95c193a89ab2171b7421",
         ),
+        "resolved-execution-plan-v43": ControlSchemaResource(
+            "schemas/workflow/control-plane/resolved-execution-plan-v43.schema.json",
+            "resources/control-plane/resolved-execution-plan-v43.schema.json",
+            "43.0",
+            "sha256:f00e127cddf4f06383e534de95b094cbc4514ba29af08d3d484641390e4c8b90",
+        ),
         "resolved-execution-plan-v20": ControlSchemaResource(
             "schemas/workflow/control-plane/resolved-execution-plan-v20.schema.json",
             "resources/control-plane/resolved-execution-plan-v20.schema.json",
@@ -1029,6 +1035,7 @@ def _control_schema_registry() -> Registry[Any]:
         "external-item-preview-manifest-v1",
         "legacy-item-editorial-compatibility-request",
         "past-exam-variation-request",
+        "registered-item-variation-source-v1",
         "educational-retrieval-requirement",
         "educational-retrieval-requirement-v2",
         "educational-retrieval-requirement-v3",

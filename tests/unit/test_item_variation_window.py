@@ -27,7 +27,7 @@ def admission(ordinal, run="a"):
         run_id=run_id,
         ordinal=ordinal,
         target=_target(format(ordinal, "x")),
-        variation_level="LEVEL_2",
+        variation_level="DEEP",
         admission_key=variation_admission_key(run_id, ordinal),
     )
 

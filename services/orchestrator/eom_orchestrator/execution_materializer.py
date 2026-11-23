@@ -89,12 +89,14 @@ from eom_workflow import (
     validate_control_contract,
 )
 from eom_workflow.control_plane import (
+    REGISTERED_VARIATION_WORKSPACE_ROOT,
     BundleRevisionPointer,
     ControlArtifactPointer,
     ResolvedExecutionPlanV33,
     ResolvedExecutionPlanV34,
     ResolvedExecutionPlanV40,
     ResolvedExecutionPlanV41,
+    ResolvedExecutionPlanV43,
     ResolvedStepExecution,
 )
 from eom_workflow.inference_transfer_control import (
@@ -159,6 +161,7 @@ from eom_orchestrator.public_similarity_materialization import (
     require_public_similarity_materialization_context,
     resolve_public_similarity_materials,
 )
+from eom_orchestrator.registered_variation_materials import RegisteredVariationWorkspaceReader
 from eom_orchestrator.similarity_materialization import (
     ORDINARY_SIMILARITY_ROLE_CONTRACT,
     SIMILARITY_MATERIALS_WORKSPACE_ALIAS,
@@ -262,6 +265,7 @@ def materialize_execution_step(
     | None = None,
     creative_page_publisher: ControlFileSetPublisher | None = None,
     kakao_concept_authorize: Callable[[KakaoConceptWork], None] | None = None,
+    registered_variation_reader: RegisteredVariationWorkspaceReader | None = None,
 ) -> MaterializedExecution:
     """Materialize one exact plan step without resolving any mutable current pointer."""
 
@@ -651,6 +655,41 @@ def materialize_execution_step(
                     _write_exclusive(similarity_path, payload, group_id=worker_group_id)
                     total_bytes += len(payload)
                     member_count += 1
+            if isinstance(plan, ResolvedExecutionPlanV43) and step.role in {
+                "authoring",
+                "review",
+            }:
+                if registered_variation_reader is None:
+                    raise ControlPlaneError(
+                        "CONTROL_VARIATION_SOURCE_OWNER_REQUIRED",
+                        "registered variation requires its Registry owner",
+                    )
+                registered_inputs = registered_variation_reader.read(
+                    session, plan=plan, maximum_bytes=MAX_MATERIALIZED_BYTES - total_bytes
+                )
+                root = workspace / REGISTERED_VARIATION_WORKSPACE_ROOT
+                _ensure_parent(root, workspace=workspace, group_id=worker_group_id)
+                _write_exclusive(
+                    root / "source-item.json", registered_inputs.content, group_id=worker_group_id
+                )
+                total_bytes += len(registered_inputs.content)
+                member_count += 1
+                if registered_inputs.images:
+                    stimuli = root / "stimuli"
+                    _ensure_parent(stimuli, workspace=workspace, group_id=worker_group_id)
+                    for image in registered_inputs.images:
+                        suffix = "png" if image.media_type == "image/png" else "jpg"
+                        _write_exclusive(
+                            stimuli / f"{image.source_ordinal}.{suffix}",
+                            image.payload,
+                            group_id=worker_group_id,
+                        )
+                        member_count += 1
+                        total_bytes += len(image.payload)
+                source_artifact_revision_id = (
+                    plan.registered_variation.source.content.artifact_revision_id
+                )
+                source_sha256 = plan.registered_variation.source.content.sha256
             _require_total_size(total_bytes, analysis=False)
             evidence_bundle_revision_id = plan.evidence_bundle_revision_id
             evidence_manifest_sha256 = plan.evidence_manifest_sha256

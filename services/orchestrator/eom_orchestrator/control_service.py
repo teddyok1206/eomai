@@ -36,7 +36,12 @@ from eom_workflow import (
     WorkerLeaseView,
     validate_control_contract,
 )
-from eom_workflow.control_plane import BundleRevisionPointer, WorkerRole
+from eom_workflow.control_plane import (
+    BundleRevisionPointer,
+    ResolvedExecutionPlanV43,
+    WorkerRole,
+    registered_variation_preset_key,
+)
 from eom_workflow.public_similarity_control import (
     ResolvedExecutionPlanV30,
     ResolvedExecutionPlanV31,
@@ -1151,6 +1156,7 @@ def record_knowledge_backed_execution_plan(
         "resolved-execution-plan/31.0": "resolved-execution-plan-v31",
         "resolved-execution-plan/35.0": "resolved-execution-plan-v35",
         "resolved-execution-plan/36.0": "resolved-execution-plan-v36",
+        "resolved-execution-plan/43.0": "resolved-execution-plan-v43",
     }.get(str(schema_version), "resolved-execution-plan-v3")
     model_type: type[
         ResolvedExecutionPlanV3
@@ -1182,6 +1188,8 @@ def record_knowledge_backed_execution_plan(
         model_type = ResolvedExecutionPlanV35
     elif schema_version == "resolved-execution-plan/36.0":
         model_type = ResolvedExecutionPlanV36
+    elif schema_version == "resolved-execution-plan/43.0":
+        model_type = ResolvedExecutionPlanV43
     else:
         model_type = ResolvedExecutionPlanV3
     model, normalized = _validated_document(schema_name, document, model_type)
@@ -1219,6 +1227,14 @@ def record_knowledge_backed_execution_plan(
         raise ControlPlaneError(
             "CONTROL_PRESET_POLICY_INVALID", "knowledge-backed plan requires a V2 preset"
         ) from exc
+    if isinstance(model, ResolvedExecutionPlanV43):
+        logical_preset = session.get(ExecutionPresetRecord, preset_record.preset_id)
+        if logical_preset is None or logical_preset.preset_key != registered_variation_preset_key(
+            model.registered_variation.level
+        ):
+            raise ControlPlaneError(
+                "CONTROL_VARIATION_PRESET_MISMATCH", "variation level differs from its preset"
+            )
     if (
         preset.retrieval_policy.access_policy_revision_id != model.access_policy_revision_id
         or preset.retrieval_policy.access_policy_sha256 != model.access_policy_sha256

@@ -65,7 +65,7 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint(
             "list_version >= 1 AND target_count BETWEEN 1 AND 50 "
-            "AND variation_level IN ('LEVEL_1', 'LEVEL_2')",
+            "AND variation_level IN ('SHALLOW', 'DEEP')",
             name="ck_item_variation_run_order",
         ),
     )

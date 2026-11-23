@@ -35,6 +35,7 @@ from eom_catalog_contracts.material_native_visual_preparation import (
     MaterialNativeQuestionVisualScope,
 )
 from eom_catalog_contracts.office_item_learning import OfficeItemLearningWorkInput
+from eom_catalog_contracts.registered_item_variation_source import RegisteredItemVariationSource
 from eom_catalog_contracts.source_score import PrintedSourceScoreV2
 from eom_identifiers import content_sha256
 from pydantic import (
@@ -761,6 +762,7 @@ class ResolvedExecutionPlanV3(FrozenModel):
             "resolved-execution-plan/31.0",
             "resolved-execution-plan/35.0",
             "resolved-execution-plan/36.0",
+            "resolved-execution-plan/43.0",
         }:
             allowed_manifest_schemas.add("eom://schemas/knowledge/evidence-bundle-manifest/5.0")
         if (
@@ -859,6 +861,55 @@ class ResolvedExecutionPlanV35(ResolvedExecutionPlanV19):
     schema_version: Literal["resolved-execution-plan/35.0"] = "resolved-execution-plan/35.0"  # type: ignore[assignment]
     resolver_version: Literal["35.0.0"] = "35.0.0"  # type: ignore[assignment]
     retrieval_requirement: EducationalRetrievalRequirementV3  # type: ignore[assignment]
+
+
+RegisteredVariationLevel = Literal["SHALLOW", "DEEP"]
+REGISTERED_VARIATION_WORKSPACE_ROOT = "references/registered-variation"
+
+
+def registered_variation_preset_key(level: RegisteredVariationLevel) -> str:
+    """Model and effort belong to distinct configurable presets, not this mapping."""
+    return {
+        "SHALLOW": "registered-item-variation-shallow",
+        "DEEP": "registered-item-variation-deep",
+    }[level]
+
+
+REGISTERED_VARIATION_PRESET_KEYS = frozenset(
+    (registered_variation_preset_key("SHALLOW"), registered_variation_preset_key("DEEP"))
+)
+
+
+class RegisteredVariationPlanInput(FrozenModel):
+    """An independently authorized Registry original, not a textbook or Graph entry."""
+
+    actor_id: str = Field(pattern=r"^operator_[0-9a-f]{32}$")
+    level: RegisteredVariationLevel
+    source: RegisteredItemVariationSource
+    instruction_version: Literal["registered-variation-instructions/1.0"] = (
+        "registered-variation-instructions/1.0"
+    )
+
+
+class ResolvedExecutionPlanV43(ResolvedExecutionPlanV19):
+    """Ordinary textbook-grounded authoring plus one exact registered original."""
+
+    schema_version: Literal["resolved-execution-plan/43.0"] = "resolved-execution-plan/43.0"  # type: ignore[assignment]
+    resolver_version: Literal["43.0.0"] = "43.0.0"  # type: ignore[assignment]
+    retrieval_requirement: EducationalRetrievalRequirement
+    registered_variation: RegisteredVariationPlanInput
+
+    @model_validator(mode="after")
+    def require_separate_textbook_and_original(self) -> ResolvedExecutionPlanV43:
+        roles = {step.role: step.evidence_access for step in self.steps}
+        if (
+            self.retrieval_requirement.query_kind != "ITEM_PREPARATION"
+            or "TEXTBOOK" not in self.retrieval_requirement.source_classes
+            or roles.get(WorkerRole.AUTHORING) != "EVIDENCE_CONTEXT"
+            or roles.get(WorkerRole.REVIEW) != "EVIDENCE_CONTEXT"
+        ):
+            raise ValueError("registered variation requires independent textbook grounding")
+        return self
 
 
 class ResolvedExecutionPlanV20(ResolvedExecutionPlanV18):

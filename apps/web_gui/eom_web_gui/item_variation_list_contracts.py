@@ -8,7 +8,7 @@ from eom_web_gui.contracts import WebModel
 
 VariationListId = Annotated[str, Field(pattern=r"^variationlist_[0-9a-f]{32}$")]
 ListVersion = Annotated[str, Field(pattern=r'^"v[1-9][0-9]*"$')]
-Level = Literal["LEVEL_1", "LEVEL_2"]
+Level = Literal["SHALLOW", "DEEP"]
 
 
 class VariationTarget(WebModel):

@@ -402,7 +402,7 @@ try {
   await page.getByRole('button', {name: '변형 목록에 담기', exact: true}).click();
   await page.getByRole('button', {name: '이 목록에 담기', exact: true}).click();
   await page.locator('#variation-list-title').fill('합성 변형 목록');
-  await page.locator('#variation-list-level').selectOption('LEVEL_2');
+  await page.locator('#variation-list-level').selectOption('DEEP');
   await page.evaluate(() => {dbFixture.variationLoseResponse = true;});
   await page.getByRole('button', {name: '목록 저장'}).click();
   assert.match(await page.locator('#variation-list-message').innerText(), /응답 유실/u);
@@ -434,7 +434,7 @@ try {
   await page.getByRole('button', {name: '목록 저장'}).click();
   await page.getByRole('button', {name: '합성 변형 목록 · 2문항'}).waitFor();
   assert.equal(await page.evaluate(() => dbFixture.variationSaved.input.targets[0].item_revision_id), await page.evaluate(() => dbFixture.graph.item_revision_id));
-  assert.equal(await page.locator('#variation-list-level').inputValue(), 'LEVEL_2');
+  assert.equal(await page.locator('#variation-list-level').inputValue(), 'DEEP');
   await page.locator('#variation-targets tr').first().getByRole('button', {name: '1:1 원본 선택'}).click();
   await page.getByRole("button", {name: "선택한 기출을 기존 1:1로 열기"}).click();
   assert.equal(await page.evaluate(() => window.dbFixture.variations.length), 1);

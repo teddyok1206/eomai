@@ -210,6 +210,7 @@ from eom_orchestrator.protocol import protocol_schema_hash
 from eom_orchestrator.public_similarity_materialization import (
     PublicSimilarityMaterializationContext,
 )
+from eom_orchestrator.registered_variation_materials import RegisteredVariationWorkspaceReader
 from eom_orchestrator.repository import (
     create_artifact_records,
     ensure_protocol_version,
@@ -406,6 +407,8 @@ class Orchestrator:
         settings: Settings | None = None,
         worker_adapter: CodexWorkerAdapter | None = None,
         visual_reference_coordinator: VisualReferenceAcquisitionCoordinator | None = None,
+        *,
+        registered_variation_reader: RegisteredVariationWorkspaceReader | None = None,
     ) -> None:
         self.settings = settings or Settings.from_environment()
         self.sessions = build_session_factory(engine)
@@ -413,6 +416,7 @@ class Orchestrator:
         self.worker_adapter = worker_adapter or CodexWorkerAdapter(self.settings)
         self.capacity = CodexCapacityController(self.sessions)
         self.visual_reference_coordinator = visual_reference_coordinator
+        self.registered_variation_reader = registered_variation_reader
         if (
             self.visual_reference_coordinator is None
             and self.settings.runtime_source_commit is not None
@@ -1284,6 +1288,11 @@ class Orchestrator:
                     )
                 else:
                     private_group = grp.getgrnam(slot.linux_user)
+                    variation_stage = (
+                        plan_document is not None
+                        and plan_document.get("schema_version") == "resolved-execution-plan/43.0"
+                        and role in {"authoring", "review"}
+                    )
 
                     def materialize(workspace: Path) -> MaterializedExecution:
                         with self.sessions() as materialization_session:
@@ -1320,6 +1329,9 @@ class Orchestrator:
                                     if external_item_learning is not None
                                     else None
                                 ),
+                                registered_variation_reader=(
+                                    self.registered_variation_reader if variation_stage else None
+                                ),
                             )
                         event_data: dict[str, object] = dict(evidence.event_data())
                         if (
@@ -1328,6 +1340,7 @@ class Orchestrator:
                             and not is_material
                             and not is_uploaded_knowledge
                             and not is_concept
+                            and not variation_stage
                         ):
                             self._transition(
                                 job_id,
@@ -1343,6 +1356,7 @@ class Orchestrator:
                         or is_material
                         or is_uploaded_knowledge
                         or is_concept
+                        or variation_stage
                     ):
                         # Preparation and materialization cannot have started a process.
                         # Only the actual launch boundary may retain an uncertain lease.
@@ -1369,7 +1383,7 @@ class Orchestrator:
                         ):
                             assert material_learning is not None
                             material_learning.reauthorize(request)
-                        else:
+                        elif is_creative:
                             assert external_item_learning is not None
                             assert isinstance(request, ExternalItemLearningWorkerRequest)
                             external_item_learning.reauthorize_source(request)

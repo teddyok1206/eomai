@@ -11,7 +11,7 @@ from eom_catalog_service.models import ItemRecord, ItemRevisionRecord
 from eom_catalog_service.registry_service import RegistryService
 from eom_identifiers import sha256_file
 from eom_item_registry import RegistryError
-from eom_orchestrator.models import ArtifactRevisionRecord
+from eom_orchestrator.models import ArtifactRecord, ArtifactRevisionRecord
 
 from tests.unit.test_assessment_item_content import item_content
 
@@ -75,6 +75,8 @@ def registry(tmp_path):
         (ItemRevisionRecord, revision_id): revision,
         (ArtifactRevisionRecord, manifest.revision_id): manifest,
         (ArtifactRevisionRecord, content.revision_id): content,
+        (ArtifactRecord, manifest.logical_artifact_id): SimpleNamespace(approved=True),
+        (ArtifactRecord, content.logical_artifact_id): SimpleNamespace(approved=True),
     }
     session = MagicMock()
     session.get.side_effect = lambda model, identity: rows.get((model, identity))
