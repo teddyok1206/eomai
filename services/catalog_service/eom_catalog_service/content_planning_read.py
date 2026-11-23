@@ -34,7 +34,7 @@ from eom_catalog_contracts.curated_document_slots import (
 )
 from eom_catalog_contracts.validation import validate_contract
 from eom_operator_identity import ActorContext, PermissionKey
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session
 
 from eom_catalog_service.content_delivery_read import read_content_deliveries
@@ -52,6 +52,7 @@ from eom_catalog_service.content_prior_usage_read import read_prior_content_usag
 from eom_catalog_service.content_usage_read import read_content_usage, read_content_usage_summary
 from eom_catalog_service.curated_document_slot_resolution import resolve_curated_slots
 from eom_catalog_service.curated_document_slot_store import read_curated_slot_revisions
+from eom_catalog_service.knowledge_graph_models import AssessmentItemOccurrenceReferenceRecord
 from eom_catalog_service.models import (
     ContentIntakeSourceFileRecord,
     DeliverableRecord,
@@ -215,7 +216,7 @@ def _section(
 def _slot_labels(
     session: Session, slots: tuple[ResolvedCuratedSlot, ...]
 ) -> tuple[ContentSlotLabel, ...]:
-    """At most two indexed metadata reads per page after pointer authorization."""
+    """At most three indexed metadata reads per authorized page, never per slot."""
     item_ids = {
         row.target.item_revision_id for row in slots if isinstance(row.target, RegisteredSlotTarget)
     }
@@ -249,6 +250,13 @@ def _slot_labels(
         if file_ids
         else {}
     )
+    past_exam_keys = {
+        (target.graph_snapshot_revision_id, target.item_revision_id)
+        for row in slots
+        if isinstance(target := row.target, RegisteredSlotTarget)
+        and target.placement_kind == "PAST_EXAM_ITEM_REVISION"
+    }
+    exam_labels = _past_exam_slot_titles(session, past_exam_keys)
     labels = []
     for row in slots:
         target, title, number = row.target, "빈 자리", None
@@ -271,7 +279,12 @@ def _slot_labels(
             ):
                 number = candidate
             candidate = metadata.get("title")
-            title = (
+            exam_title = (
+                exam_labels.get((target.graph_snapshot_revision_id, target.item_revision_id))
+                if target.placement_kind == "PAST_EXAM_ITEM_REVISION"
+                else None
+            )
+            title = exam_title or (
                 candidate.strip()
                 if isinstance(candidate, str) and candidate.strip()
                 else (
@@ -288,6 +301,35 @@ def _slot_labels(
             )
         )
     return tuple(labels)
+
+
+def _past_exam_slot_titles(
+    session: Session, keys: set[tuple[str, str]]
+) -> dict[tuple[str, str], str]:
+    if not keys:
+        return {}
+    reference = AssessmentItemOccurrenceReferenceRecord
+    rows = session.execute(
+        select(
+            reference.graph_snapshot_revision_id,
+            reference.item_revision_id,
+            reference.occurrence_display_label,
+            reference.item_number,
+        )
+        .where(tuple_(reference.graph_snapshot_revision_id, reference.item_revision_id).in_(keys))
+        .distinct()
+    )
+    titles: dict[tuple[str, str], str] = {}
+    ambiguous: set[tuple[str, str]] = set()
+    for snapshot_id, revision_id, exam, number in rows:
+        # Retain the question number even when the exam label reaches the DTO limit.
+        suffix = f" · {number}번"
+        title = exam[: 512 - len(suffix)] + suffix
+        key = (snapshot_id, revision_id)
+        if titles.setdefault(key, title) != title:
+            ambiguous.add(key)
+    # Do not pick an arbitrary source if the same saved revision has multiple exam labels.
+    return {key: title for key, title in titles.items() if key not in ambiguous}
 
 
 def _history(session: Session, query: ReadContentHistory) -> ContentHistoryPage:

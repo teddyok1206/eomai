@@ -190,6 +190,11 @@ indexed 소속·읽기·불변 이력 저장을 담당한다. migration `2026110
 운영 설치로 해석하지 않는다. 진행·검증 경계는
 `docs/operations/EXCEL_CONTENT_PLACEMENT_IMPLEMENTATION_2026-11-09.md`를 확인한다.
 
+Excel 편성표 기출 제목은 `content_planning_read.py`가 읽기 시점에 만든다.
+기존 권한 검사 뒤 저장된 (Graph snapshot revision, Item revision) 쌍을 한 번에 조회해
+시험명·원래 문항 번호를 표시한다. 최신 Graph로 바꾸지 않고, 출처가 여럿이면 임의로
+고르지 않는다. 편성 재저장, 기존 사용 이력 변경이나 5자리 고유번호 생성은 없다.
+
 새 V3 draft/V2 manifest는 placement ID가 고유하며 Item 반복·빈칸·200 초과를 허용한다.
 구 V1/V2 draft와 V1 manifest 의미를 바꾸지 않는다. 개인 조립과 콘텐츠 Form 조립의 권한은
 별도이며 `content_delivery_service.py`가 선택 scope를 기존 curated 출력에 연결한다.
