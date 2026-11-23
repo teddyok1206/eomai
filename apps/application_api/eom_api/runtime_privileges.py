@@ -90,6 +90,7 @@ READ_TABLES: Final[tuple[str, ...]] = (
     "hwpx_curated_builds",
     "item_components",
     "item_db_similarity_searches",
+    "item_variation_lists",
     "item_events",
     # Native material DB/source projections read Catalog-owned immutable metadata.
     # Publication, task transitions and all material writes stay with Catalog.
@@ -160,6 +161,7 @@ INSERT_TABLES: Final[tuple[str, ...]] = (
     "general_chat_model_setting_revisions",
     "hwpx_curated_builds",
     "item_db_similarity_searches",
+    "item_variation_lists",
     "api_audit_events",
     "api_idempotency_records",
     "api_sessions",
@@ -254,6 +256,7 @@ UPDATE_COLUMN_PRIVILEGES: Final[tuple[UpdateColumnPrivilege, ...]] = (
         "item_db_similarity_searches",
         ("pinned_query", "children_json", "state", "device", "error_code", "updated_at"),
     ),
+    ("item_variation_lists", ("version", "last_change_key_sha256", "input_json", "updated_at")),
     ("jobs", ("completed_at", "status", "updated_at")),
     ("worker_leases", ("release_reason", "released_at", "state")),
     ("workflow_commands", ("processed_at", "state")),

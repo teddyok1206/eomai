@@ -81,6 +81,7 @@ from eom_api.services.item_similarity_preparation import ItemSimilarityStartPrep
 from eom_api.services.item_similarity_publication_client import (
     CatalogItemSimilarityPublicationClient,
 )
+from eom_api.services.item_variation_lists import ItemVariationLists
 from eom_api.services.paired_document_review_service import (
     PairedDocumentReviewApplicationService,
 )
@@ -165,6 +166,9 @@ class AppServices:
             engine,
             fingerprint_key,
             catalog_application=self.catalog_application,
+        )
+        self.item_variation_lists = ItemVariationLists(
+            engine, fingerprint_key, self.queries.require_variation_targets
         )
         self.external_item_db_reads = ExternalItemDbReadApplication(engine, fingerprint_key)
         self.item_db_similarity = ItemDbSimilarityApplicationService(
