@@ -11,6 +11,11 @@ import {createContentWorkbookImport} from "./content-planning-import.js";
 const PAGE_SIZE = 50;
 const CONTENT_TYPES = Object.freeze({MOCK_EXAM: "모의고사", TEXTBOOK: "교재", WEEKLY: "주간지", OTHER: "기타"});
 const CHANGE_LABELS = Object.freeze({CREATE_CONTENT: "콘텐츠 생성", CREATE_EDITION: "새 판 생성", COPY_EDITION: "판 복사", EDIT_EDITION: "편성 변경", SAVE_SECTIONS: "배치 변경", SAVE_STRUCTURE: "구성 변경"});
+const DELIVERY_SCOPE_REJECTIONS = Object.freeze({
+  CONTENT_PRINT_EMPTY_SECTION: "선택한 회차 중 문항이 한 자리도 없는 회차가 있습니다. 출력할 회차만 다시 고르거나, 빈 자리를 추가하고 배치를 저장해 주세요.",
+  CONTENT_PRINT_EMPTY_SELECTION: "선택한 범위에 출력할 회차가 없습니다. 출력할 회차를 다시 골라 주세요.",
+  CONTENT_DELIVERY_UNFILLED_PLACEMENTS: "서버가 선택한 출력 범위를 받아들이지 않았습니다. 저장한 배치는 그대로입니다. 현재 편성을 새로 불러온 뒤 출력할 회차를 다시 골라 주세요.",
+});
 
 export function createContentPlanning({document, api, can, openItemDb, openTarget, storage = globalThis.sessionStorage, onSelectionChange = () => {}, confirm = text => globalThis.confirm(text), prompt = text => globalThis.prompt(text)}) {
   const $ = selector => document.querySelector(selector), draft = createPlanningDraft();
@@ -466,6 +471,17 @@ export function createContentPlanning({document, api, can, openItemDb, openTarge
       else await loadPrints();
       message(result.current_revision_id && result.current_revision_id !== result.composition?.deliverable_revision_id ? "이 요청은 저장됐지만 이후 편집이 있습니다. 새로고침해 현재 편성을 확인해 주세요." : "저장했습니다.");
     } catch (error) {if (actor === ownerEpoch) {
+      const deliveryRejection = operation.path === "deliveries" && pending === operation
+        ? Object.hasOwn(DELIVERY_SCOPE_REJECTIONS, error.code) && DELIVERY_SCOPE_REJECTIONS[error.code]
+        : null;
+      if (deliveryRejection) {
+        // Catalog rejects these scopes before committing a delivery or its receipt.
+        // Leave the saved edition and selected sections intact; allow a corrected request.
+        try {pendingStore.clear(owner, operation);}
+        catch (storageError) {message(`요청 상태 정리 실패: ${storageError.message}`, true); return;}
+        pending = null; pendingRejected = false;
+        message(deliveryRejection, true); return;
+      }
       pendingRejected = ["CONTENT_EDITION_REVISION_STALE", "CONTENT_LIFECYCLE_STALE"].includes(error.code);
       message(error.code === "CONTENT_LIFECYCLE_STALE" ? "다른 사람이 보관 상태를 먼저 변경했습니다. 새로고침해 현재 상태를 확인해 주세요."
         : pendingRejected ? "다른 사람이 먼저 저장했습니다. 작성한 배치는 그대로 두었습니다. 새로고침하면 내 변경을 버리고 현재 저장본을 확인할 수 있습니다."

@@ -70,6 +70,12 @@ async function api(path, options = {}) {
     return f.build;
   }
   if (path.endsWith('/deliveries')) {
+    (f.deliveryKeys ||= []).push(options.headers['Idempotency-Key']);
+    if (f.deliveryFailureCode) {
+      const error = new Error('합성 출력 준비 실패'); error.code = f.deliveryFailureCode;
+      f.deliveryFailureCode = null;
+      throw error;
+    }
     f.prepared = {schema_version: 'content-delivery-prepared/1.0', edition_id: b.edition_id,
       revision_id: b.revision_id, composition_sha256: b.composition_sha256, scope_sha256: sha,
       assembly_id: id('assembly', 99), assembly_revision_id: id('assemblyrev', 99), manifest_sha256: sha,
@@ -229,8 +235,28 @@ try {
   assert.equal(await page.locator("#excel-rows tr").count(), 50);
   await page.locator("#excel-next-page").click(); assert.match(await page.locator("#excel-page").textContent(), /51–100/);
   await page.locator('#excel-delivery-panel summary').click();
+  // A definitive scope rejection must unlock an existing pending request.
+  // A genuinely uncertain response must instead retain the same idempotency key.
+  await page.evaluate(() => {fixture.deliveryFailureCode = 'CONTENT_DELIVERY_UNFILLED_PLACEMENTS';});
   await page.locator('#excel-delivery-prepare').click();
+  await page.waitForFunction(() => document.querySelector('#excel-message').textContent.includes('저장한 배치는 그대로'));
+  assert.equal(await page.locator('#excel-retry').isVisible(), false);
+  assert.equal(await page.locator('#excel-delivery-prepare').isEnabled(), true);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('eom:excel:pending:1:owner')), null);
+  await page.evaluate(() => {fixture.deliveryFailureCode = 'CONTENT_PRINT_EMPTY_SECTION';});
+  await page.locator('#excel-delivery-prepare').click();
+  await page.waitForFunction(() => document.querySelector('#excel-message').textContent.includes('문항이 한 자리도 없는'));
+  assert.equal(await page.locator('#excel-retry').isVisible(), false);
+  await page.evaluate(() => {fixture.deliveryFailureCode = 'HTTP_502';});
+  await page.locator('#excel-delivery-prepare').click();
+  await page.locator('#excel-retry-button').waitFor();
+  assert.equal(await page.locator('#excel-delivery-prepare').isEnabled(), false);
+  await page.locator('#excel-retry-button').click();
   await page.getByRole('button', {name: 'HWPX 제작', exact: true}).click();
+  const deliveryKeys = await page.evaluate(() => fixture.deliveryKeys);
+  assert.equal(deliveryKeys.length, 4);
+  assert.equal(new Set(deliveryKeys.slice(0, 3)).size, 3, 'corrected scopes did not get a fresh request key');
+  assert.equal(deliveryKeys[2], deliveryKeys[3], 'uncertain response did not reuse its request key');
   await page.getByRole('link', {name: 'HWPX 다운로드', exact: true}).waitFor();
   assert.match(await page.getByRole('link', {name: 'HWPX 다운로드', exact: true}).getAttribute('href'), /hwpx-builds\/hwpxbuild_[a-f0-9]+\/download$/);
   assert.equal(await page.evaluate(() => fixture.printed.length), 0, 'HWPX export recorded printing');

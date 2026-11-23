@@ -235,6 +235,35 @@ def test_empty_scope_and_wrong_hash_fail_before_scope_commit(creative_engine, pl
         )
 
 
+def test_blank_placement_is_exportable_and_replays_same_scope(creative_engine, planning):
+    original = create(planning)
+    target = add_source(creative_engine)
+    blank = {"placement_kind": "EMPTY"}
+    placements = tuple(
+        CuratedSlot.model_validate({**slot(i, target=value), "placement_id": ident("placement")})
+        for i, value in enumerate((blank, target, blank), start=1)
+    )
+    saved = planning.service.execute(
+        change(original, {0: placements}),
+        actor=planning.editor,
+        idempotency_key=key(),
+    ).composition
+    request = command(saved, sections=(saved.sections[0].section_id,))
+    service = ContentDeliveryService(creative_engine)
+    request_key = key()
+    prepared = service.prepare(request, actor=planning.editor, idempotency_key=request_key)
+    replay = service.prepare(request, actor=planning.editor, idempotency_key=request_key)
+    assert replay.replayed and replay.assembly_revision_id == prepared.assembly_revision_id
+    assert prepared.placement_count == 3
+    pinned = manifest(creative_engine, prepared, planning.peer)
+    assert [row.target.placement_kind for row in pinned.placements] == [
+        row.target.placement_kind for row in placements
+    ]
+    assert [row.placement_id for row in pinned.placements] == [
+        row.placement_id for row in placements
+    ]
+
+
 def test_editing_head_does_not_retarget_prepared_output(creative_engine, planning):
     saved = filled(planning, creative_engine)
     service = ContentDeliveryService(creative_engine)
