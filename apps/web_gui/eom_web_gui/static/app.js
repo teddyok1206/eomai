@@ -18,6 +18,7 @@ import {
 } from "./hwpx-delivery-target.js";
 import {formatEquationSource, orderedItemPreviewBlocks} from "./item-preview.js";
 import {createItemDb} from "./item-db.js";
+import {createItemVariationLists} from "./item-variation-lists.js";
 import {createKnowledgeMap} from "./knowledge-map.js";
 import {createMaterialLearning} from "./material-learning.js";
 import {createContentPlanning} from "./content-planning.js";
@@ -165,6 +166,23 @@ async function placeDbSelections(selections, isCurrent = () => true) {
   if (!current()) return false;
   showView("excel"); return true;
 }
+const canUseVariationLists = () => ["item:read", "workflow:start"].every(
+  permission => hasPermission(state.operator, permission));
+const variationLists = createItemVariationLists({
+  document, api, canUse: canUseVariationLists, confirm: text => window.confirm(text),
+  openDb: () => showView("item-db"),
+  async openLegacy(target) {
+    const source = await api(`/item-db/registrations/${encodeURIComponent(target.item_revision_id)}/graph?`
+      + new URLSearchParams({manifest_sha256: target.item_manifest_sha256, source_class: "PAST_EXAM"}));
+    if (source?.item_id !== target.item_id || source.item_revision_id !== target.item_revision_id
+      || source.item_manifest_sha256 !== target.item_manifest_sha256 || !source.past_exam_context) {
+      throw new Error("기존 1:1 방식은 원본 근거가 확인된 기출만 열 수 있습니다.");
+    }
+    await beginPastExamVariation({...source,
+      occurrence_display_label: source.past_exam_context.occurrence_display_label,
+      item_number: source.past_exam_context.item_number});
+  },
+});
 const itemDb = createItemDb({
   document,
   api,
@@ -185,11 +203,10 @@ const itemDb = createItemDb({
   },
   previewRegisteredItem,
   canReadSource: () => hasPermission(state.operator, "content_intake:read"),
-  openPastExamVariation: async (entry) => beginPastExamVariation({
-    ...entry,
-    occurrence_display_label: entry.past_exam_context.occurrence_display_label,
-    item_number: entry.past_exam_context.item_number,
-  }),
+  canVary: canUseVariationLists,
+  addVariationSelection(entry, label) {
+    if (variationLists.select(entry, label)) showView("multi-generate");
+  },
   openRegisteredItem: async (entry) => {
     $("#item-id").value = entry.item_id;
     $("#revision-id").value = entry.item_revision_id;
@@ -228,6 +245,7 @@ const UI_MODE_BY_VIEW = Object.freeze({
   "kakao-archive": "human",
   workflow: "engine",
   request: "human",
+  "multi-generate": "human",
   item: "human",
   "item-db": "human",
   excel: "human",
@@ -446,6 +464,7 @@ function showView(name, {history = true, replace = false, route = null} = {}) {
   if (state.operator?.password_change_required && name !== "account") name = "account";
   if (ADMIN_VIEW_NAMES.has(name) && state.operator && !hasAdminRole()) name = "dashboard";
   if (name === "kakao-archive" && !hasPermission(state.operator, "kakao_archive:read")) name = "dashboard";
+  if (name === "multi-generate" && !canUseVariationLists()) name = "dashboard";
   let historyRoute = route || (name === "excel" ? contentPlanning.locationRoute() : {view: name});
   if (state.currentView !== "support" && name === "support") {
     state.lastNonSupportRoute = history
@@ -459,6 +478,8 @@ function showView(name, {history = true, replace = false, route = null} = {}) {
   if (name === "kakao-archive") kakaoArchive.open();
   else kakaoArchive.close();
   if (name === "item-db") itemDb.open();
+  if (name === "multi-generate") variationLists.open();
+  else variationLists.close();
   if (name === "knowledge") knowledgeMap.open();
   else knowledgeMap.close();
   if (name === "learning") materialLearning.open();
@@ -576,6 +597,7 @@ async function initializeSession() {
   $("#current-role").textContent = roles.map(roleLabel).join(" · ") || "운영 사용자";
   $$(".admin-only").forEach((element) => { element.hidden = !roles.includes("ADMIN"); });
   applyPermissionVisibility(document, state.operator);
+  $('[data-view-target="multi-generate"]').hidden = !canUseVariationLists();
   syncDraftControls();
   renderOwnAccount();
 }

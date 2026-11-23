@@ -81,6 +81,7 @@ from eom_web_gui.item_db_similarity_contracts import (
     ItemDbSimilarityListSubmission,
     ItemDbSimilaritySubmission,
 )
+from eom_web_gui.item_variation_list_routes import install_item_variation_list_routes
 from eom_web_gui.kakao_archive_routes import install_kakao_archive_routes
 from eom_web_gui.kakao_capture_routes import install_kakao_capture_routes
 from eom_web_gui.kakao_collection_routes import install_kakao_collection_routes
@@ -292,6 +293,7 @@ def create_app(
         return session
 
     install_content_workbook_routes(app, actual.gateway, require_session, require_csrf)
+    install_item_variation_list_routes(app, actual.gateway, require_session, require_csrf)
     install_kakao_archive_routes(app, actual.gateway, require_session, require_admin_csrf)
     install_kakao_capture_routes(app, actual.gateway, require_admin_session, require_admin_csrf)
     install_kakao_collection_routes(app, actual.gateway, require_session, require_admin_csrf)
@@ -1170,11 +1172,15 @@ def create_app(
         revision_id: str,
         session: Annotated[WebSession, Depends(require_session)],
         manifest_sha256: str = Query(pattern=r"^sha256:[0-9a-f]{64}$"),
+        source_class: Literal["APPROVED_ITEM", "PAST_EXAM"] | None = Query(default=None),
     ) -> dict[str, object] | None:
         if not re.fullmatch(r"itemrev_[0-9a-f]{32}", revision_id):
             raise GatewayError(status=422, code="ITEM_DB_REVISION_INVALID")
         value = await actual.gateway.item_db_registration_graph(
-            session, revision_id, manifest_sha256
+            session,
+            revision_id,
+            manifest_sha256,
+            **({"source_class": source_class} if source_class is not None else {}),
         )
         return value.model_dump(mode="json") if value else None
 

@@ -44,6 +44,15 @@ brief·profile·그림 guard를 우회하지 않고 통과시키는 회귀를 �
 - `apps/application_api/eom_api/services/hwpx_item_revision_resolver.py`: 출력할 revision 자격.
 - `config/workflows`, `config/control-plane`, `content/packs`: 정본 실행 설정·내용 규칙.
 
+## 다중 생성 목록
+
+설계는 [다중 생성](../architecture/MULTI_ITEM_GENERATION.md)에 있다. DB 상세에서 고른
+등록 Item revision은 다중 생성 화면에서 새 목록이나 저장 목록에 담는다. API
+`item_variation_lists.py`가 소유자와 변경 버전을 검증한다. 목록에는 exact Item manifest
+pointer만 있고, Graph 풀이보고서가 없는 문항도 목록에 담을 수 있다. 목록 저장은 제작 시작이
+아니다. 기존 기출 1:1은 목록에서 원본을 골라 Graph의 정확한 기출 근거를 조회한 후 기존
+단일 요청 편집기를 연다.
+
 ## 프롬프트와 문항 구성
 
 콘텐츠팀장 원문과 연동/투영 지침은 구분한다. 원문 참고 파일은 검증된 reference로

@@ -410,7 +410,7 @@
     {
       "id": "authoring-review",
       "note": "authoring-review.md",
-      "keywords": ["출제", "검토", "3교", "피드백", "프리셋", "승인", "authoring", "rework", "correction", "control", "preset"],
+      "keywords": ["출제", "검토", "3교", "피드백", "프리셋", "승인", "다중 생성", "변형 목록", "authoring", "rework", "correction", "control", "preset"],
       "source_paths": [
         "services/workflow_runner/eom_workflow_runner/engine.py",
         "packages/workflow/eom_workflow/review_rework.py",
@@ -420,12 +420,15 @@
         "services/catalog_service/eom_catalog_service/workflow_catalog.py",
         "apps/application_api/eom_api/services/item_approval_service.py",
         "apps/application_api/eom_api/services/hwpx_item_revision_resolver.py",
+        "apps/application_api/eom_api/routers/item_variation_lists.py",
+        "apps/application_api/eom_api/services/item_variation_lists.py",
+        "apps/web_gui/eom_web_gui/static/item-variation-lists.js",
         "config/workflows",
         "config/control-plane",
         "content/packs"
       ],
-      "test_paths": ["tests/unit/test_workflow_state_machine.py", "tests/unit/test_authoring_reference_boundary.py", "tests/unit/test_mandatory_textbook_authoring_pack.py"],
-      "reference_paths": ["docs/architecture/CONTENT_TEAM_AUTHORING_PROMPT_V5_DESIGN.md", "docs/architecture/HWPX_APPLICATION_API_V0.md"]
+      "test_paths": ["tests/unit/test_workflow_state_machine.py", "tests/unit/test_authoring_reference_boundary.py", "tests/unit/test_mandatory_textbook_authoring_pack.py", "tests/api/test_item_variation_lists.py", "tests/integration/test_item_variation_list_storage.py"],
+      "reference_paths": ["docs/architecture/CONTENT_TEAM_AUTHORING_PROMPT_V5_DESIGN.md", "docs/architecture/HWPX_APPLICATION_API_V0.md", "docs/architecture/MULTI_ITEM_GENERATION.md"]
     },
     {
       "id": "item-db-graph",

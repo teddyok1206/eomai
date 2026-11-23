@@ -34,6 +34,7 @@
           <p class="nav-group-label">문항 제작</p>
           <button type="button" class="nav-item" data-view-target="workflow"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h5M8 16h3"/></svg> 문항 제작 진행</button>
           <button type="button" class="nav-item" data-view-target="request"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M12 8v8m-4-4h8"/></svg> 새 문항 요청</button>
+          <button type="button" class="nav-item" data-view-target="multi-generate" hidden><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="6" y="6" width="14" height="14" rx="2"/><path d="M4 16V6a2 2 0 0 1 2-2h10m-3 6v6m-3-3h6"/></svg> 다중 생성</button>
           <button type="button" class="nav-item" data-view-target="item"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Zm0 0v6h6M8 15l3 3 5-6"/></svg> 완성 문항</button>
           <button type="button" class="nav-item" data-view-target="hwpx"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg> HWPX·문항 승인</button>
           <button type="button" class="nav-item" data-view-target="pdf-review"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M11 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v5M8 7h6M8 11h3m8 8 3 3"/><circle cx="16" cy="16" r="4"/></svg> 자료 검토</button>
@@ -312,6 +313,32 @@
                   <div class="wide form-actions"><button id="draft-save" class="button secondary" type="button" data-required-permission="workflow:start">초안 저장</button><button id="draft-submit" class="button primary" type="button" data-required-permission="workflow:start">문항 제작 시작</button></div>
                 </form>
               </section>
+            </div>
+          </section>
+
+          <section class="view" data-view="multi-generate" aria-labelledby="multi-generate-title">
+            <div class="page-heading"><h1 id="multi-generate-title">다중 생성</h1></div>
+            <div class="request-layout">
+              <section class="panel">
+                <div class="panel-heading"><h2>여러 문항 변형</h2><span id="variation-target-count" class="status-badge tone-neutral">0문항</span></div>
+                <p>DB에서 고른 문항을 목록에 담습니다. 목록을 저장해도 출제가 시작되지는 않습니다.</p>
+                <div class="heading-actions"><button id="variation-list-db" class="button secondary" type="button">DB에서 문항 선택</button><button id="variation-list-new" class="button quiet" type="button">새 목록</button></div>
+                <div id="variation-target-pending" class="item-db-detail-section" hidden><p>방금 고른 문항: <strong id="variation-target-pending-name"></strong></p><div class="heading-actions"><button id="variation-target-accept" type="button" class="button secondary">이 목록에 담기</button><button id="variation-target-cancel" type="button" class="button quiet">취소</button></div><p class="muted-label">오른쪽에서 저장한 목록을 고르면 그 목록에 담습니다.</p></div>
+                <form id="variation-list-form" class="draft-form">
+                  <label>목록 제목<input id="variation-list-title" required maxlength="120" placeholder="예: 주간지 2주차 변형"></label>
+                  <label>변형 정도<select id="variation-list-level"><option value="LEVEL_1">1단계</option><option value="LEVEL_2">2단계</option></select></label>
+                  <p class="muted-label wide">변형 정도는 우선 목록에 기록만 합니다.</p>
+                  <div class="wide"><div class="item-db-table-wrap"><table class="item-db-table variation-target-table" aria-label="변형 대상"><thead><tr><th scope="col">순서</th><th scope="col">문항</th><th scope="col">순서 및 편집</th></tr></thead><tbody id="variation-targets"></tbody></table></div><p id="variation-target-empty" class="empty-state">아직 담은 문항이 없습니다.</p></div>
+                  <div class="heading-actions wide"><button id="variation-list-save" class="button primary" type="submit" disabled>목록 저장</button><button id="variation-list-legacy" class="button quiet" type="button" disabled>선택한 기출을 기존 1:1로 열기</button></div>
+                </form>
+                <p id="variation-list-message" class="form-message" role="status" aria-live="polite"></p>
+              </section>
+              <aside class="panel">
+                <div class="panel-heading"><h2>저장한 변형 목록</h2></div>
+                <ul id="variation-lists-saved" class="curated-output-records"></ul>
+                <button id="variation-lists-more" class="button quiet" type="button" hidden>더 보기</button>
+                <h2>여러 신규 문항</h2><p>‘새 문항 요청’을 여러 문항에 적용하는 기능은 다음 단계에서 제공합니다.</p>
+              </aside>
             </div>
           </section>
 

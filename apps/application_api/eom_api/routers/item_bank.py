@@ -331,10 +331,11 @@ def registration_graph(
     request: Request,
     revision_id: Annotated[str, Path(pattern=r"^itemrev_[0-9a-f]{32}$")],
     manifest_sha256: str = Query(pattern=r"^sha256:[0-9a-f]{64}$"),
+    source_class: Literal["APPROVED_ITEM", "PAST_EXAM"] = Query(default="APPROVED_ITEM"),
 ) -> SingleResponse[ProductionItemCandidateViewContract | None]:
     page = request.app.state.services.queries.production_item_candidates(
         curriculum_unit_key=None,
-        source_class="APPROVED_ITEM",
+        source_class=source_class,
         content_profile=None,
         eligible=None,
         item_type_key=None,

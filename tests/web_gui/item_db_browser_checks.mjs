@@ -5,13 +5,14 @@ import {createRequire} from "node:module";
 const require = createRequire(import.meta.url);
 const {chromium} = require(process.env.EOM_WEB_PLAYWRIGHT_MODULE);
 const staticRoot = new URL("../../apps/web_gui/eom_web_gui/static/", import.meta.url);
-const names = ["index.html", "styles.css", "kakao-archive.css", "knowledge-map.css", "content-planning.css", "content-planning-draft.js", "item-db.js", "item-db-assembly.js", "item-db-draft.js", "item-db-delivery.js", "item-db-similarity.js", "item-db-similarity-list.js", "eom-mark.svg"];
+const names = ["index.html", "styles.css", "kakao-archive.css", "knowledge-map.css", "content-planning.css", "content-planning-draft.js", "item-db.js", "item-db-assembly.js", "item-db-draft.js", "item-db-delivery.js", "item-db-similarity.js", "item-db-similarity-list.js", "item-variation-lists.js", "eom-mark.svg"];
 const assets = new Map(await Promise.all(names.map(async name => [name, await readFile(new URL(name, staticRoot), "utf8")])));
 
 // Exact repository HTML, CSS and controller; only the existing API and navigation
 // adapters are fixtures. No production credentials, DB or model calls are used.
 const fixtureApp = `
 import {createItemDb} from './item-db.js';
+import {createItemVariationLists} from './item-variation-lists.js';
 const fixture = window.dbFixture = {calls: [], similarCalls: [], similarChecks: [], similarReads: [], records: [], opened: [], variations: [], allowSource: true, allowPlanning: true, planningCalls: 0, planningNavigations: 0, hold: null, release: null, releaseSimilar: {}};
 const columns = Array.from({length: 26}, (_, index) => String.fromCharCode(65 + index)).concat(['AA','AB','AC','AD','AE','AF']);
 function entry(number) {
@@ -174,13 +175,41 @@ function plan(entries, isCurrent) {
   if (fixture.holdPlanning) return new Promise(resolve => {fixture.releasePlanning = () => resolve(finish());});
   return finish();
 }
+function show(view) {
+  document.querySelectorAll('.view').forEach(node => node.classList.toggle('active', node.dataset.view === view));
+  if (view === 'multi-generate') variation.open();
+  else variation.close();
+}
+const variation = createItemVariationLists({document, canUse: () => true, confirm: () => true,
+  openDb: () => show('item-db'), openLegacy: value => fixture.variations.push(value),
+  api: async (path, options = {}) => {
+    const listId = 'variationlist_' + 'a'.repeat(32);
+    if (path !== '/item-variation-lists' && path !== '/item-variation-lists/' + listId) throw Error(path);
+    const previous = fixture.variationSaved;
+    if (!options.method) {
+      if (path.endsWith(listId)) return structuredClone(previous);
+      return {values: previous ? [{list_id: listId, title: previous.input.title, target_count: previous.input.targets.length}] : [], next_cursor: null};
+    }
+    const key = options.headers['Idempotency-Key'];
+    (fixture.variationKeys ||= []).push(key);
+    assertFixture(options.mutation && Boolean(key), 'list saves must include the mutation key');
+    if (options.method === 'PUT') assertFixture(options.headers['If-Match'] === '"v' + previous.version + '"', 'version header');
+    if (!previous || fixture.savedKey !== key) {
+      fixture.variationSaved = {list_id: listId, version: (previous?.version || 0) + 1, input: options.body};
+      fixture.savedKey = key;
+    }
+    if (fixture.variationLoseResponse) {fixture.variationLoseResponse = false; throw Error('합성 응답 유실');}
+    return structuredClone(fixture.variationSaved);
+  }});
+function assertFixture(condition, message) { if (!condition) throw Error(message); }
 const controller = createItemDb({document, api, openRegisteredItem: entry => fixture.opened.push(entry),
   canPlan: () => fixture.allowPlanning,
   canPrint: () => fixture.allowPrint !== false,
   planningSelectionHint: () => fixture.planningTarget ? '합성 교재 · 1회차' : null,
   onPlanningSelection: (pointer, label, isCurrent) => plan([{pointer, label}], isCurrent),
   onPlanningSelections: plan,
-  openPastExamVariation: entry => fixture.variations.push(entry),
+  canVary: () => true,
+  addVariationSelection: (value, label) => { if (variation.select(value, label)) show('multi-generate'); },
   canReadSource: () => fixture.allowSource, similaritySearches: searches,
   previewRegisteredItem: async (_pointer, root) => {root.textContent = '합성 기준 문항 미리보기';}});
 controller.install(); controller.setOwner('operator_' + '1'.repeat(32)); controller.open();
@@ -190,7 +219,8 @@ fixture.graph = graph;
 fixture.ready = true;
 `;
 
-const browser = await chromium.launch({headless: true, args: ["--no-sandbox"]});
+const browser = await chromium.launch({headless: true, args: ["--no-sandbox"],
+  executablePath: process.env.EOM_WEB_CHROMIUM_EXECUTABLE});
 try {
   const page = await browser.newPage({viewport: {width: 1600, height: 1000}});
   const errors = [];
@@ -369,6 +399,17 @@ try {
   await page.waitForFunction(() => document.querySelector('#item-db-results').textContent.includes('AI 생성 문항'));
   await rows.first().getByRole('button').click();
   assert.match(await page.locator('#item-db-detail').innerText(), /문항 종류[\s\S]*AI[\s\S]*승인 대기/);
+  await page.getByRole('button', {name: '변형 목록에 담기', exact: true}).click();
+  await page.getByRole('button', {name: '이 목록에 담기', exact: true}).click();
+  await page.locator('#variation-list-title').fill('합성 변형 목록');
+  await page.locator('#variation-list-level').selectOption('LEVEL_2');
+  await page.evaluate(() => {dbFixture.variationLoseResponse = true;});
+  await page.getByRole('button', {name: '목록 저장'}).click();
+  assert.match(await page.locator('#variation-list-message').innerText(), /응답 유실/u);
+  await page.getByRole('button', {name: '목록 저장'}).click();
+  await page.getByRole('button', {name: '합성 변형 목록 · 1문항'}).waitFor();
+  assert.equal(await page.evaluate(() => new Set(dbFixture.variationKeys).size), 1);
+  await page.getByRole('button', {name: 'DB에서 문항 선택'}).click();
   await page.locator('#item-db-approval').selectOption('');
 
   // Published items keep exact Graph pointers and open through the existing item preview.
@@ -385,8 +426,19 @@ try {
   assert.match(pastQuery, /item_number=17/);
   await rows.first().getByRole("button").press("Enter");
   assert.match(await page.locator("#item-db-detail").innerText(), /합성 시험 17번/);
-  await page.getByRole("button", {name: "1:1 기출변형"}).click();
+  assert.equal(await page.getByRole("button", {name: "1:1 기출변형", exact: true}).count(), 0);
+  await page.getByRole("button", {name: "변형 목록에 담기", exact: true}).click();
+  await page.getByRole('button', {name: '합성 변형 목록 · 1문항'}).click();
+  assert.deepEqual(await page.locator('#variation-targets th').allTextContents(), ['1번', '2번']);
+  await page.locator('#variation-targets tr').nth(1).getByRole('button', {name: '위', exact: true}).click();
+  await page.getByRole('button', {name: '목록 저장'}).click();
+  await page.getByRole('button', {name: '합성 변형 목록 · 2문항'}).waitFor();
+  assert.equal(await page.evaluate(() => dbFixture.variationSaved.input.targets[0].item_revision_id), await page.evaluate(() => dbFixture.graph.item_revision_id));
+  assert.equal(await page.locator('#variation-list-level').inputValue(), 'LEVEL_2');
+  await page.locator('#variation-targets tr').first().getByRole('button', {name: '1:1 원본 선택'}).click();
+  await page.getByRole("button", {name: "선택한 기출을 기존 1:1로 열기"}).click();
   assert.equal(await page.evaluate(() => window.dbFixture.variations.length), 1);
+  await page.getByRole('button', {name: 'DB에서 문항 선택'}).click();
   await page.getByRole("button", {name: "같은 연도·월 찾기"}).click();
   assert.equal(await page.locator("#item-db-graph-number").inputValue(), "");
   await rows.first().getByRole("button").click();

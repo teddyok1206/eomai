@@ -51,7 +51,7 @@ function node(document, tag, className, value) {
   return element;
 }
 
-export function createItemDb({document, api, openRegisteredItem, openPastExamVariation, canReadSource, similaritySearches, previewRegisteredItem, canPrint = () => false, canPlan = () => false, planningSelectionHint = () => null, onPlanningSelection = () => false, onPlanningSelections = () => false}) {
+export function createItemDb({document, api, openRegisteredItem, canVary = () => false, addVariationSelection = () => {}, canReadSource, similaritySearches, previewRegisteredItem, canPrint = () => false, canPlan = () => false, planningSelectionHint = () => null, onPlanningSelection = () => false, onPlanningSelections = () => false}) {
   const $ = (selector) => document.querySelector(selector);
   let cursor = null;
   let query = "";
@@ -108,6 +108,17 @@ export function createItemDb({document, api, openRegisteredItem, openPastExamVar
     document.querySelectorAll("[data-excel-selection]").forEach(button => {
       button.hidden = !canPlan(); button.disabled = planningRequest !== null;
     });
+  }
+
+  function variationAction(root, value, label) {
+    if (!canVary()) return;
+    const button = node(document, "button", "button secondary", "변형 목록에 담기");
+    button.type = "button";
+    button.addEventListener("click", () => {
+      try { addVariationSelection(value, label); }
+      catch (error) { message(error.message, true); }
+    });
+    root.append(button);
   }
 
   function planningAction(root, pointer, label) {
@@ -403,6 +414,7 @@ export function createItemDb({document, api, openRegisteredItem, openPastExamVar
     preview.type = "button";
     preview.addEventListener("click", () => openRegisteredItem(registration));
     section.append(preview);
+    variationAction(section, registration, root.querySelector("h3")?.textContent || "등록 문항");
     root.append(section);
     api(`/item-db/registrations/${encodeURIComponent(registration.item_revision_id)}/graph?`
       + new URLSearchParams({manifest_sha256: registration.item_manifest_sha256})).then((entry) => {
@@ -439,7 +451,7 @@ export function createItemDb({document, api, openRegisteredItem, openPastExamVar
         selectItem(null, null);
         focusDetail(row);
         const root = $("#item-db-detail");
-        root.replaceChildren(node(document, "h3", "", "AI 생성 문항"));
+        root.replaceChildren(node(document, "h3", "", entry.title || "AI 생성 문항"));
         root.append(metadataList([["문항 종류", "AI"]], "item-db-detail-summary"));
         appendRegistration(root, entry.registration);
       });
@@ -565,20 +577,13 @@ export function createItemDb({document, api, openRegisteredItem, openPastExamVar
     }, graphLabel(entry)));
     const actions = node(document, "div", "item-db-result-actions");
     actions.append(button, select);
+    variationAction(actions, entry, graphLabel(entry));
     planningAction(actions, {
       placement_kind: entry.source_class === "PAST_EXAM" ? "PAST_EXAM_ITEM_REVISION" : "REGISTERED_ITEM_REVISION",
       item_id: entry.item_id, item_revision_id: entry.item_revision_id, item_manifest_sha256: entry.item_manifest_sha256,
       graph_snapshot_revision_id: entry.graph_snapshot_revision_id, graph_snapshot_sha256: entry.snapshot_sha256,
     }, graphLabel(entry));
     if (entry.past_exam_context) {
-      const variation = node(document, "button", "button secondary", "1:1 기출변형");
-      variation.type = "button";
-      variation.addEventListener("click", async () => {
-        variation.disabled = true;
-        try { await openPastExamVariation(entry); }
-        catch (error) { message(`변형 요청 준비 실패: ${error.message || "다시 시도해 주세요."}`, true); }
-        finally { variation.disabled = false; }
-      });
       const sameExam = node(document, "button", "button quiet", "같은 연도·월 찾기");
       sameExam.type = "button";
       sameExam.addEventListener("click", () => {
@@ -590,7 +595,7 @@ export function createItemDb({document, api, openRegisteredItem, openPastExamVar
         $("#item-db-graph-number").value = "";
         load(true);
       });
-      actions.append(variation, sameExam);
+      actions.append(sameExam);
     }
     root.append(actions);
   }

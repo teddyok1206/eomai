@@ -157,6 +157,11 @@ from eom_web_gui.item_preview_projection import (
     project_item_content,
     resolve_content_capability,
 )
+from eom_web_gui.item_variation_list_contracts import (
+    VariationListInput,
+    VariationListPage,
+    VariationListView,
+)
 from eom_web_gui.kakao_archive_contracts import (
     BindingCommand,
     BindingCreate,
@@ -918,7 +923,12 @@ class ApplicationGateway(Protocol):
     ) -> HwpxDownload: ...
 
     async def item_db_registration_graph(
-        self, session: WebSession, revision_id: str, manifest_sha256: str
+        self,
+        session: WebSession,
+        revision_id: str,
+        manifest_sha256: str,
+        *,
+        source_class: Literal["APPROVED_ITEM", "PAST_EXAM"] | None = None,
     ) -> GraphItemDbEntry | None: ...
 
     async def item_db_registration_source(
@@ -1250,6 +1260,21 @@ class ApplicationGateway(Protocol):
     async def external_item_db_search(
         self, session: WebSession, filters: ExternalItemDbFilterSubmission
     ) -> ExternalItemDbPage: ...
+
+    async def recent_variation_lists(
+        self, session: WebSession, cursor: str | None
+    ) -> VariationListPage: ...
+
+    async def read_variation_list(self, session: WebSession, list_id: str) -> VariationListView: ...
+
+    async def write_variation_list(
+        self,
+        session: WebSession,
+        value: VariationListInput,
+        key: str,
+        *,
+        target: tuple[str, str] | None = None,
+    ) -> VariationListView: ...
 
     async def item_db_similarity_search(
         self,
@@ -3780,13 +3805,18 @@ class HttpApplicationGateway:
         return self._external_item_db_page(response)
 
     async def item_db_registration_graph(
-        self, session: WebSession, revision_id: str, manifest_sha256: str
+        self,
+        session: WebSession,
+        revision_id: str,
+        manifest_sha256: str,
+        *,
+        source_class: Literal["APPROVED_ITEM", "PAST_EXAM"] | None = None,
     ) -> GraphItemDbEntry | None:
         response = await self._authorized(
             session,
             "GET",
             f"/api/v1/item-db/registrations/{revision_id}/graph",
-            params={"manifest_sha256": manifest_sha256},
+            params={"manifest_sha256": manifest_sha256, "source_class": source_class},
         )
         document = self._document(response)
         try:
@@ -3797,6 +3827,7 @@ class HttpApplicationGateway:
             if (
                 candidate.item_revision_id != revision_id
                 or candidate.item_manifest_sha256 != manifest_sha256
+                or (source_class is not None and candidate.source_class != source_class)
             ):
                 raise ValueError("pinned Item differs")
             return candidate
@@ -3995,6 +4026,58 @@ class HttpApplicationGateway:
             )
         except (KeyError, ValueError) as exc:
             raise GatewayError(status=502, code="ITEM_DB_ASSEMBLY_RESPONSE_INVALID") from exc
+
+    async def recent_variation_lists(
+        self, session: WebSession, cursor: str | None
+    ) -> VariationListPage:
+        response = await self._authorized(
+            session, "GET", "/api/v1/item-variation-lists", params={"cursor": cursor, "limit": 20}
+        )
+        try:
+            document = self._document(response)
+            return VariationListPage.model_validate(
+                {"values": document["data"], "next_cursor": document["page"]["next_cursor"]}
+            )
+        except (ValueError, TypeError, KeyError) as error:
+            raise GatewayError(status=502, code="ITEM_VARIATION_LIST_RESPONSE_INVALID") from error
+
+    @classmethod
+    def _variation_list_view(
+        cls, response: httpx.Response, list_id: str | None = None
+    ) -> VariationListView:
+        try:
+            result = VariationListView.model_validate(cls._data(response))
+            if list_id is not None and result.list_id != list_id:
+                raise ValueError("variation list response differs")
+            return result
+        except (ValueError, TypeError, KeyError) as error:
+            raise GatewayError(status=502, code="ITEM_VARIATION_LIST_RESPONSE_INVALID") from error
+
+    async def read_variation_list(self, session: WebSession, list_id: str) -> VariationListView:
+        response = await self._authorized(session, "GET", f"/api/v1/item-variation-lists/{list_id}")
+        return self._variation_list_view(response, list_id)
+
+    async def write_variation_list(
+        self,
+        session: WebSession,
+        value: VariationListInput,
+        key: str,
+        *,
+        target: tuple[str, str] | None = None,
+    ) -> VariationListView:
+        path = "/api/v1/item-variation-lists"
+        headers = {"Idempotency-Key": key}
+        if target is not None:
+            path += f"/{target[0]}"
+            headers["If-Match"] = target[1]
+        response = await self._authorized(
+            session,
+            "PUT" if target is not None else "POST",
+            path,
+            json=value.model_dump(mode="json"),
+            headers=headers,
+        )
+        return self._variation_list_view(response, target[0] if target is not None else None)
 
     async def item_db_similarity_search(
         self,

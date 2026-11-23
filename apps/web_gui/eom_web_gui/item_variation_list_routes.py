@@ -1,0 +1,61 @@
+"""Expose the fixed variation-list operations to Studio with its normal CSRF fence."""
+
+from collections.abc import Callable
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Header, Path, Query
+
+from eom_web_gui.contracts import StudioIdempotencyKey
+from eom_web_gui.gateways import ApplicationGateway
+from eom_web_gui.item_variation_list_contracts import (
+    ListVersion,
+    VariationListInput,
+    VariationListPage,
+    VariationListView,
+)
+from eom_web_gui.sessions import WebSession
+
+ListId = Annotated[str, Path(pattern=r"^variationlist_[0-9a-f]{32}$")]
+Key = Annotated[StudioIdempotencyKey, Header(alias="Idempotency-Key")]
+
+
+def install_item_variation_list_routes(
+    app: FastAPI,
+    gateway: ApplicationGateway,
+    require_session: Callable[..., WebSession],
+    require_csrf: Callable[..., WebSession],
+) -> None:
+    prefix = "/studio/api/v1/item-variation-lists"
+
+    @app.get(prefix)
+    async def recent(
+        session: Annotated[WebSession, Depends(require_session)],
+        cursor: Annotated[str | None, Query(max_length=1024)] = None,
+    ) -> VariationListPage:
+        return await gateway.recent_variation_lists(session, cursor)
+
+    @app.get(f"{prefix}/{{list_id}}")
+    async def read(
+        list_id: ListId, session: Annotated[WebSession, Depends(require_session)]
+    ) -> VariationListView:
+        return await gateway.read_variation_list(session, list_id)
+
+    @app.post(prefix, status_code=201)
+    async def create(
+        body: VariationListInput,
+        session: Annotated[WebSession, Depends(require_csrf)],
+        idempotency_key: Key,
+    ) -> VariationListView:
+        return await gateway.write_variation_list(session, body, idempotency_key)
+
+    @app.put(f"{prefix}/{{list_id}}")
+    async def replace(
+        list_id: ListId,
+        body: VariationListInput,
+        session: Annotated[WebSession, Depends(require_csrf)],
+        idempotency_key: Key,
+        if_match: Annotated[ListVersion, Header()],
+    ) -> VariationListView:
+        return await gateway.write_variation_list(
+            session, body, idempotency_key, target=(list_id, if_match)
+        )

@@ -437,6 +437,9 @@ html[data-ui-mode="engine"] .nav-group-label { font-family: "JetBrains Mono", "S
 .item-db-table tbody tr.is-selected { background: var(--eom-blue-50); box-shadow: inset 3px 0 var(--eom-primary); }
 .item-db-row-open { padding: 3px 0; border: 0; background: transparent; color: var(--eom-primary-dark); font: inherit; font-weight: 700; text-align: left; font-variant-numeric: tabular-nums; }
 .item-db-table .status-badge { white-space: normal; font-size: var(--eom-type-caption); }
+.variation-target-table { min-width: 360px; }
+.variation-target-table tbody th { position: static; }
+.variation-target-table td:last-child { min-width: 120px; }
 .item-db-detail-panel { min-width: 0; position: sticky; top: 90px; max-height: calc(100dvh - 120px); overflow-y: auto; }
 .item-db-result-heading { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .item-db-unit-path { margin: 0; color: var(--eom-text-muted); }
