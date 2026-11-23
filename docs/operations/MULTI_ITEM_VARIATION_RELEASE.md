@@ -227,3 +227,17 @@ Manager가 실행할 때는 개별 빌드의 소유자·Item Revision·Artifact 
   달라지지 않는지 확인한다. 운영 파일 통과와 육안 품질은 구분한다.
 - 실패가 관측되면 기존 결과·요청을 보존하고 해당 경계의 동일 계약을 임시 역할과
   합성 두 출처로 재현한다. 검증 전에는 등록 자격·Graph 출처·권한 문턱을 낮추지 않는다.
+
+#### 연결부 점검 (2026-11-23 UTC)
+
+- Web `c6d06c50`의 DB 창작 상세와 기출 상세는 같은 `variationAction`을 호출한다.
+  창작은 외부 원본 조회의 현재 등록 포인터를, 기출은 공식 기출 문항은행 포인터를 쓴다.
+  Catalog `c6d06c50`의 공통 원본 읽기는 정확한 Registry revision/manifest와 `ITEM_CONTENT`
+  소유자를 확인한다. 준비와 제작은 같은 원본 읽기 계약을 쓰며, 원문을 교과서 근거로
+  재분류하지 않는다. 임베딩, 대체 원본, 파일명 매칭에 의존하지 않는다.
+- 실제 서비스 pin 기준 API `acc51aed`–Runner `b407bcd3`에서 `workflow-role/1.42.0`
+  bundle hash가 같다. API–HWPX Manager `b719cce0`의 합본 receipt schema hash도 같다.
+  접수/출력 포인터는 API의 좁은 권한, Artifact 및 합본 Job은 HWPX Manager가 소유한다.
+  권한을 넓히거나 Wiki의 설명만으로 버전 호환을 간주하지 않았다.
+- 118개 회귀(Registry 계약/철회, 구 1:1 경로, 설정 완료, 대기열 동시성, 제한 역할,
+  Web/API, 전송·저장·실제 native 합본)를 통과했다. 이 검사는 실제 창작 출제를 대체하지 않는다.
