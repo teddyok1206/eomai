@@ -58,3 +58,17 @@
 - 깨끗한 소스 아카이브에서 플랫폼, HWPX 계약, API, Web wheel을 작성해 신규 코드와
   계약 리소스 포함을 확인했다. 운영 배포·프리셋 게시·실제 Codex 출제·Hancom 육안
   검토는 이 체크포인트에 포함하지 않는다.
+
+## 운영 후보 `ddef89b5` 준비 (2026-11-23 UTC)
+
+- 0097→0098 protected release admission 1.33, API 정본 스키마 3개 mirror 및 권한 경계
+  검사를 확인했다. API/Web wheel RECORD, Web 폐쇄 의존성 설치 모의, 임시 PostgreSQL의
+  주문·개별/합본 파일 회귀를 통과했다. 후보 소스/아카이브/wheel은 운영에서 보호된
+  설치 대기소로 인계됐으나, 이 절 자체는 실제 migration·배포 증거가 아니다.
+- QUERY의 기존 provider는 `cf5c5806`, 실제 API build-info는 `da5c8e32`였다. 기존
+  provider wheel·설정·코드 구성품을 먼저 대조하고 새 API wheel/설정에 맞춘 후보 pin을
+  준비했다. QUERY의 자체 소스와 수치·GPU 설정은 수정하지 않는다.
+- 첫 Shallow 초안은 만들었으나 이름이 같은 기본 출제 설정의 모델 목록이 현재 관측
+  허용값과 달라 게시하지 않았다. 기존 초안은 보존하고 공식 OBSERVE 또는 현재 허용된
+  초기 조합(Terra high/xhigh)을 재대조하여 변경 없는 교과서·Graph 규칙으로 검증한다.
+  일반 출제의 프리셋은 바꾸지 않는다.
