@@ -57,6 +57,10 @@ slot·role이 모두 그대로일 때만 보존한다. 새 실행 파일이나 �
 전체 allowlist로 취급하면 나머지 슬롯이 `CAPABILITY_OBSERVATION_FAILED`가 된다.
 정책 설치 후에는 기존 공식 OBSERVE/maintenance로 실제 상태를 갱신한다. DB의 상태
 문자열을 READY로 직접 바꾸지 않는다. 회귀 검사는 `test_codex_compatibility_policy_install.py`다.
+Codex CLI 버전이 같아도 고정 worker 실행기가 바뀌면 이전 V3 정책은 새 실행기의 근거가
+아니다. 일반 배포는 실행기·정책 일치를 선검사하고, root 정책 설치기는 런타임 전환 시
+현재 연결이 같은 기존 슬롯에 검증 조합이 남는지 검사한다. `NOT_RUN`은 기존 허용을
+대체하지 않는다. 상세: `docs/operations/CODEX_SLOT_CAPABILITY_EPOCH_RECOVERY_2026-11-23.md`.
 
 GUI의 네 슬롯 RUNNING만으로 Graph 등록·INDEX가 정상이라고 판정하지 않는다.
 반대로 publication·source 준비 구간에서 슬롯이 잠시 비면 실제 queue/claim을 확인한다.

@@ -1401,13 +1401,18 @@ def test_shared_platform_release_requires_matching_protected_worker_before_wheel
         "\n}"
     )[0]
 
-    assert '"${SOURCE_ROOT}/services/orchestrator/eom_orchestrator/worker_exec.py"' in guard
-    assert '"${SOURCE_ROOT}/services/orchestrator/eom_orchestrator/worker_systemd.py"' in guard
+    assert 'release_root="${1:-${SOURCE_ROOT}}"' in guard
+    assert '"${release_root}/services/orchestrator/eom_orchestrator/worker_exec.py"' in guard
+    assert '"${release_root}/services/orchestrator/eom_orchestrator/worker_systemd.py"' in guard
     assert '"${source_sha}" == "${expected_sha}"' in guard
     assert "/usr/local/libexec/eom-worker-exec" in guard
     assert "root:root:755:1" in guard
     assert 'cmp --silent "${source_executable}" "${installed_executable}"' in guard
     assert "WORKER_RUNTIME_DEPLOYMENT_REQUIRED" in guard
+    assert '--verify-worker-exec-sha256 "sha256:${expected_sha}"' in guard
+    assert install_branch.index(
+        'verify_worker_executable_release_identity "${REPOSITORY_ROOT}"'
+    ) < (install_branch.index("activate_workflow_runner_deployment_hold"))
     assert install_branch.index("verify_worker_executable_release_identity") < (
         install_branch.index("install_wheels")
     )

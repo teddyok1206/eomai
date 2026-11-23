@@ -159,6 +159,11 @@ require_regular "${CODEX_BWRAP}" root:root:755
 [[ -z "$("${GETCAP}" -n "${CODEX_BWRAP}")" ]] || \
   fail "Codex Bubblewrap must not have file capabilities"
 
+worker_exec_sha=$(sha256sum "${REPOSITORY}/services/orchestrator/eom_orchestrator/worker_exec.py")
+"${PYTHON}" -I "${REPOSITORY}/scripts/workflow/install_codex_compatibility_policy.py" \
+  --verify-worker-exec-sha256 "sha256:${worker_exec_sha%% *}" || \
+  fail "candidate worker executable requires a coordinated capability policy release"
+
 if [[ ${ACTION} == install ]]; then
   systemctl stop "${SERVICE}"
   STOPPED=1

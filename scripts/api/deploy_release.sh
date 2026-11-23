@@ -2751,8 +2751,9 @@ install_wheels() {
 }
 
 verify_worker_executable_release_identity() {
-  local source_executable="${SOURCE_ROOT}/services/orchestrator/eom_orchestrator/worker_exec.py"
-  local source_contract="${SOURCE_ROOT}/services/orchestrator/eom_orchestrator/worker_systemd.py"
+  local release_root="${1:-${SOURCE_ROOT}}"
+  local source_executable="${release_root}/services/orchestrator/eom_orchestrator/worker_exec.py"
+  local source_contract="${release_root}/services/orchestrator/eom_orchestrator/worker_systemd.py"
   local installed_executable=/usr/local/libexec/eom-worker-exec
   local expected_sha source_sha
   [[ -f "${source_executable}" && ! -L "${source_executable}" && \
@@ -2769,6 +2770,9 @@ verify_worker_executable_release_identity() {
     fail 'protected worker executable identity is invalid'
   cmp --silent "${source_executable}" "${installed_executable}" || \
     fail 'WORKER_RUNTIME_DEPLOYMENT_REQUIRED: install the matching reviewed worker executable before replacing Platform wheels'
+  "${API_PYTHON}" -I "${release_root}/scripts/workflow/install_codex_compatibility_policy.py" \
+    --verify-worker-exec-sha256 "sha256:${expected_sha}" || \
+    fail 'worker executable capability policy is not aligned with the Platform release'
   printf 'worker_runtime_release_identity=PASS\n'
 }
 
@@ -3132,6 +3136,7 @@ case "${ACTION}" in
   install)
     sudo -n true || fail "noninteractive privileged access is required before installation"
     require_clean_tree
+    verify_worker_executable_release_identity "${REPOSITORY_ROOT}"
     verify_native_pdf_annotation_runtime
     activate_workflow_runner_deployment_hold
     prepare_workflow_runner_hold_release_boundary_before_admission

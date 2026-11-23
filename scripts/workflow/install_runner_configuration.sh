@@ -58,12 +58,19 @@ for source in "${!FILES[@]}"; do
     fail "installed configuration metadata mismatch"
 done
 
-# This reviewed allowlist contains no secret. Root ownership prevents the
-# locked runner from changing the model/effort contract it observes.
-install -o root -g root -m 0644 "${CAPABILITY_POLICY_SOURCE}" "${CAPABILITY_POLICY_TARGET}"
-cmp -s "${CAPABILITY_POLICY_SOURCE}" "${CAPABILITY_POLICY_TARGET}" || \
-  fail "installed capability policy content mismatch"
-[[ "$(stat -c '%U:%G:%a' "${CAPABILITY_POLICY_TARGET}")" == "root:root:644" ]] || \
+# Seed only. This installer does not own changes to an existing reviewed policy.
+if [[ ! -e "${CAPABILITY_POLICY_TARGET}" && ! -L "${CAPABILITY_POLICY_TARGET}" ]]; then
+  seed=$(mktemp "${CONFIG_ROOT}/.codex-capabilities-seed.XXXXXX")
+  trap 'rm -f -- "${seed}"' EXIT
+  install -o root -g root -m 0644 "${CAPABILITY_POLICY_SOURCE}" "${seed}"
+  ln -T -- "${seed}" "${CAPABILITY_POLICY_TARGET}" || fail "capability policy already appeared"
+  rm -f -- "${seed}"
+  trap - EXIT
+  cmp -s "${CAPABILITY_POLICY_SOURCE}" "${CAPABILITY_POLICY_TARGET}" || \
+    fail "installed capability policy content mismatch"
+fi
+[[ -f "${CAPABILITY_POLICY_TARGET}" && ! -L "${CAPABILITY_POLICY_TARGET}" && \
+  "$(stat -c '%U:%G:%a:%h' "${CAPABILITY_POLICY_TARGET}")" == "root:root:644:1" ]] || \
   fail "installed capability policy metadata mismatch"
 
 for directory in "${WORKFLOW_ROOT}" "${PROMPT_ROOT}"; do

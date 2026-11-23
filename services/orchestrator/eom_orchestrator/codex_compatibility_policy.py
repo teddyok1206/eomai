@@ -295,6 +295,47 @@ def current_admission_bindings(
     return tuple(sorted(values, key=lambda value: value.slot_id))
 
 
+def _current_scoped_pairs(
+    policy: ReviewedCapabilityPolicy, *, by_slot: dict[str, CompatibilityAdmissionBinding]
+) -> dict[str, set[tuple[str, str]]]:
+    pairs: dict[str, set[tuple[str, str]]] = {}
+    for item in policy.models:
+        for pin in item.bindings or ():
+            if not isinstance(pin, ReviewedCapabilityBindingV3):
+                continue
+            binding = by_slot.get(pin.slot_id)
+            if (
+                binding is not None
+                and pin.binding_id == binding.binding_id
+                and pin.assignment_revision_id == binding.assignment_revision_id
+                and pin.role == COMPATIBILITY_SLOT_ROLES[pin.slot_id]
+            ):
+                pairs.setdefault(pin.slot_id, set()).update(
+                    (item.model, str(effort)) for effort in item.reasoning_efforts
+                )
+    return pairs
+
+
+def require_compatibility_cutover_coverage(
+    *,
+    baseline: ReviewedCapabilityPolicy,
+    candidate: ReviewedCapabilityPolicy,
+    bindings: tuple[CompatibilityAdmissionBinding, ...],
+) -> None:
+    """A new executable epoch must not strand still-current, previously covered slots."""
+
+    if baseline.version != 3 or baseline.compatibility_runtime == candidate.compatibility_runtime:
+        return
+    by_slot = {binding.slot_id: binding for binding in bindings}
+    prior = _current_scoped_pairs(baseline, by_slot=by_slot)
+    current = _current_scoped_pairs(candidate, by_slot=by_slot)
+    if not prior.keys() <= current.keys():
+        raise ControlPlaneError(
+            "CONTROL_COMPATIBILITY_POLICY_CUTOVER_INCOMPLETE",
+            "new runtime lacks verified capabilities for previously covered current slots",
+        )
+
+
 def render_compatibility_policy(
     report: CodexCompatibilityReport,
     *,
@@ -353,22 +394,11 @@ def render_compatibility_policy(
         else ()
     )
     if retain_baseline and baseline_policy.version == 3:
-        tested_slots = {case.slot_id for case in report.cases}
-        by_binding = {binding.binding_id: binding for binding in bindings}
-        for item in baseline_policy.models:
-            for pin in item.bindings or ():
-                prior_binding = by_binding.get(pin.binding_id)
-                if (
-                    isinstance(pin, ReviewedCapabilityBindingV3)
-                    and prior_binding is not None
-                    and prior_binding.slot_id not in tested_slots
-                    and pin.slot_id == prior_binding.slot_id
-                    and pin.role == COMPATIBILITY_SLOT_ROLES[prior_binding.slot_id]
-                    and pin.assignment_revision_id == prior_binding.assignment_revision_id
-                ):
-                    passed[prior_binding.slot_id].update(
-                        (item.model, str(effort)) for effort in item.reasoning_efforts
-                    )
+        # NOT_RUN is not evidence about the current account, even if requested.
+        tested_slots = {case.slot_id for case in report.cases if case.status != "NOT_RUN"}
+        for slot_id, prior_pairs in _current_scoped_pairs(baseline_policy, by_slot=by_slot).items():
+            if slot_id not in tested_slots:
+                passed[slot_id].update(prior_pairs)
         # A changed/failed authoring assignment cannot leave an unpaired review
         # admission behind (or vice versa), even when only support was tested.
         retained_pair = passed["01"] & passed["02"]

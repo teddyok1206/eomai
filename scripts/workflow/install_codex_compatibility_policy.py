@@ -160,17 +160,46 @@ def install_policy_bytes(
         os.close(parent)
 
 
+def verify_worker_exec_policy_pin(expected_sha256: str) -> None:
+    """Reject ordinary activation of an executable outside the protected policy epoch."""
+
+    if SHA_PATTERN.fullmatch(expected_sha256) is None:
+        raise _fail()
+    policy = load_reviewed_capability_policy(POLICY_TARGET)
+    runtime = policy.compatibility_runtime
+    if runtime is not None and runtime.worker_exec_sha256 != expected_sha256:
+        raise _fail("CONTROL_COMPATIBILITY_POLICY_WORKER_EXEC_MISMATCH")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--report-pointer", required=True, type=Path)
-    parser.add_argument("--previous-policy-sha256", required=True)
+    operation = parser.add_mutually_exclusive_group(required=True)
+    operation.add_argument("--report-pointer", type=Path)
+    operation.add_argument("--verify-worker-exec-sha256", metavar="SHA256")
+    parser.add_argument("--previous-policy-sha256")
     parser.add_argument("--install", action="store_true", help="otherwise check without writing")
     arguments = parser.parse_args(argv)
+    if arguments.verify_worker_exec_sha256 is not None:
+        if arguments.previous_policy_sha256 is not None or arguments.install:
+            parser.error("the executable-policy check is read-only")
+    elif arguments.previous_policy_sha256 is None:
+        parser.error("--report-pointer requires --previous-policy-sha256")
     engine = None
     try:
+        if arguments.verify_worker_exec_sha256 is not None:
+            verify_worker_exec_policy_pin(arguments.verify_worker_exec_sha256)
+            print(json.dumps({"status": "CHECKED"}))
+            return 0
+        # The pre-install check also runs with the existing platform wheel.
+        # Only publication of a successor needs the new admission code.
+        from eom_orchestrator.codex_compatibility_policy import (
+            require_compatibility_cutover_coverage,
+        )
+
         if os.geteuid() != 0:
             raise _fail("CONTROL_COMPATIBILITY_POLICY_REQUIRES_ROOT")
-        if SHA_PATTERN.fullmatch(arguments.previous_policy_sha256) is None:
+        previous_sha256 = arguments.previous_policy_sha256
+        if not isinstance(previous_sha256, str) or SHA_PATTERN.fullmatch(previous_sha256) is None:
             raise _fail()
         # The sole target is fixed; do not follow an operator-provided target or its ancestors.
         for parent_path in POLICY_TARGET.parents:
@@ -189,8 +218,11 @@ def main(argv: list[str] | None = None) -> int:
         policy = render_compatibility_policy(
             report, baseline_policy=baseline, current_runtime=runtime, bindings=bindings, now=now
         )
+        require_compatibility_cutover_coverage(
+            baseline=baseline, candidate=policy, bindings=bindings
+        )
         payload = yaml.safe_dump(policy.model_dump(mode="json"), sort_keys=True).encode("utf-8")
-        if prior != payload and sha256_bytes(prior) != arguments.previous_policy_sha256:
+        if prior != payload and sha256_bytes(prior) != previous_sha256:
             raise _fail("CONTROL_COMPATIBILITY_POLICY_PREDECESSOR_CHANGED")
         # Recheck live pins immediately before the filesystem authority boundary.
         if (
@@ -201,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
             raise _fail("CONTROL_COMPATIBILITY_POLICY_RUNTIME_CHANGED")
         status = "CHECKED"
         if arguments.install:
-            status = install_policy_bytes(payload, previous_sha256=arguments.previous_policy_sha256)
+            status = install_policy_bytes(payload, previous_sha256=previous_sha256)
         print(json.dumps({"status": status, "policy_sha256": sha256_bytes(payload)}))
         return 0
     except Exception as exc:

@@ -82,6 +82,20 @@ def test_worker_runtime_deployer_installs_exact_pdf_document_review_template() -
     assert "PDF document-review worker unit source drift" in source
 
 
+def test_worker_runtime_checks_reviewed_policy_before_stopping_services() -> None:
+    source = (ROOT / "scripts/workflow/deploy_worker_runtime.sh").read_text(encoding="utf-8")
+    assert source.index("--verify-worker-exec-sha256") < source.index('systemctl stop "${SERVICE}"')
+
+
+def test_workflow_configuration_only_seeds_a_missing_capability_policy() -> None:
+    source = (ROOT / "scripts/workflow/install_runner_configuration.sh").read_text(encoding="utf-8")
+    with_seed = source.split('if [[ ! -e "${CAPABILITY_POLICY_TARGET}"', 1)[1].split("\nfi", 1)[0]
+    assert 'ln -T -- "${seed}" "${CAPABILITY_POLICY_TARGET}"' in with_seed
+    assert '"${CAPABILITY_POLICY_SOURCE}" "${CAPABILITY_POLICY_TARGET}"' not in next(
+        line for line in source.splitlines() if "install -o root -g root -m 0644" in line
+    )
+
+
 def test_runtime_scripts_have_valid_shell_syntax() -> None:
     for relative in (
         "scripts/workflow/bootstrap_runtime_paths.sh",
