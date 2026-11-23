@@ -40,6 +40,88 @@ def upgrade() -> None:
         "item_variation_lists",
         ["operator_id", sa.text("updated_at DESC"), sa.text("list_id DESC")],
     )
+    op.create_table(
+        "item_variation_runs",
+        sa.Column("run_id", sa.String(45), primary_key=True),
+        sa.Column(
+            "operator_id",
+            sa.String(41),
+            sa.ForeignKey("operators.operator_id", ondelete="RESTRICT"),
+            nullable=False,
+        ),
+        sa.Column(
+            "list_id",
+            sa.String(46),
+            sa.ForeignKey("item_variation_lists.list_id", ondelete="RESTRICT"),
+            nullable=False,
+        ),
+        sa.Column("list_version", sa.Integer(), nullable=False),
+        sa.Column("title", sa.String(120), nullable=False),
+        sa.Column("variation_level", sa.String(7), nullable=False),
+        sa.Column("target_count", sa.Integer(), nullable=False),
+        sa.Column("intent_sha256", sa.String(71), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.CheckConstraint(
+            "list_version >= 1 AND target_count BETWEEN 1 AND 50 "
+            "AND variation_level IN ('LEVEL_1', 'LEVEL_2')",
+            name="ck_item_variation_run_order",
+        ),
+    )
+    op.create_index(
+        "ix_item_variation_runs_owner",
+        "item_variation_runs",
+        ["operator_id", sa.text("created_at DESC"), "run_id"],
+    )
+    op.create_table(
+        "item_variation_run_children",
+        sa.Column(
+            "run_id",
+            sa.String(45),
+            sa.ForeignKey("item_variation_runs.run_id", ondelete="RESTRICT"),
+            primary_key=True,
+        ),
+        sa.Column("ordinal", sa.Integer(), primary_key=True),
+        sa.Column("target_json", postgresql.JSONB(), nullable=False),
+        sa.Column(
+            "queued_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.Column("state", sa.String(12), nullable=False),
+        sa.Column("claim_token", sa.String(32), nullable=True),
+        sa.Column("claim_until", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("workflow_id", sa.String(41), nullable=True),
+        sa.Column("registration_json", postgresql.JSONB(none_as_null=True), nullable=True),
+        sa.Column("error_code", sa.String(128), nullable=True),
+        sa.UniqueConstraint("workflow_id", name="uq_item_variation_child_workflow"),
+        sa.CheckConstraint(
+            "ordinal BETWEEN 1 AND 50 AND octet_length(target_json::text) <= 4096 "
+            "AND (registration_json IS NULL OR octet_length(registration_json::text) <= 4096)",
+            name="ck_item_variation_child_metadata",
+        ),
+        sa.CheckConstraint(
+            "state IN ('QUEUED','ADMITTING','GENERATING','REGISTERED','FAILED') "
+            "AND (claim_token IS NULL) = (claim_until IS NULL) "
+            "AND (state = 'ADMITTING') = (claim_token IS NOT NULL) "
+            "AND (state = 'FAILED') = (error_code IS NOT NULL) "
+            "AND (state = 'REGISTERED') = (registration_json IS NOT NULL) "
+            "AND (state NOT IN ('GENERATING','REGISTERED') OR workflow_id IS NOT NULL) "
+            "AND (state NOT IN ('QUEUED','ADMITTING') OR workflow_id IS NULL)",
+            name="ck_item_variation_child_state",
+        ),
+    )
+    op.create_index(
+        "ix_item_variation_child_queue",
+        "item_variation_run_children",
+        ["queued_at", "run_id", "ordinal"],
+        postgresql_where=sa.text("state = 'QUEUED'"),
+    )
+    op.create_index(
+        "ix_item_variation_child_active",
+        "item_variation_run_children",
+        ["state", "claim_until"],
+        postgresql_where=sa.text("state IN ('ADMITTING','GENERATING')"),
+    )
 
 
 def downgrade() -> None:
@@ -49,4 +131,6 @@ def downgrade() -> None:
         .scalar_one()
     ):
         raise RuntimeError("user variation lists must be preserved before downgrade")
+    op.drop_table("item_variation_run_children")
+    op.drop_table("item_variation_runs")
     op.drop_table("item_variation_lists")

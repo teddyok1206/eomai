@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:eom:schema:api:item-variation-admission:1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "run_id", "ordinal", "target", "variation_level", "admission_key"],
+  "properties": {
+    "schema_version": {"const": "item-variation-admission/1.0"},
+    "run_id": {"type": "string", "pattern": "^variationrun_[0-9a-f]{32}$"},
+    "ordinal": {"type": "integer", "minimum": 1, "maximum": 50},
+    "target": {"$ref": "urn:eom:schema:api:item-variation-list-input:1.0#/$defs/target"},
+    "variation_level": {"enum": ["LEVEL_1", "LEVEL_2"]},
+    "admission_key": {"type": "string", "pattern": "^variation:[0-9a-f]{32}:[0-9]{1,2}:start$"}
+  }
+}

@@ -4,6 +4,7 @@ import importlib
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier
 from uuid import uuid4
@@ -13,12 +14,14 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from eom_api.errors import ApiError
 from eom_api.services.item_variation_lists import ItemVariationLists
+from eom_api.services.item_variation_runs import ItemVariationRuns
+from eom_api_contracts.item_variation_execution import ItemVariationRegistration
 from eom_api_contracts.item_variation_lists import ItemVariationListInput
 from eom_identity_service.models import OperatorRecord
 from sqlalchemy import URL, create_engine, inspect
 from sqlalchemy.orm import Session
 
-from tests.api.test_item_variation_lists import _payload
+from tests.api.test_item_variation_lists import _payload, _target
 
 pytestmark = pytest.mark.integration
 
@@ -53,8 +56,10 @@ def disposable():
             with Operations.context(MigrationContext.configure(connection)):
                 migration.upgrade()
                 assert inspect(connection).has_table("item_variation_lists")
+                assert inspect(connection).has_table("item_variation_run_children")
                 migration.downgrade()
                 assert not inspect(connection).has_table("item_variation_lists")
+                assert not inspect(connection).has_table("item_variation_run_children")
                 migration.upgrade()
         actors = tuple("operator_" + uuid4().hex for _ in range(2))
         with Session(engine) as session, session.begin():
@@ -130,3 +135,69 @@ def test_concurrent_replacements_require_version_and_replay_only_winner(disposab
     with pytest.raises(ApiError) as conflict:
         store.replace(owner, created.list_id, 1, key, request)
     assert conflict.value.status == 409
+
+
+def test_durable_three_child_window_reclaims_old_identity_and_frees_slots(disposable):
+    engine, (owner, other) = disposable
+    lists = ItemVariationLists(engine, b"disposable-cursor", lambda _: None)
+    value = ItemVariationListInput.model_validate(
+        _payload() | {"targets": [_target(key) for key in "12345"]}
+    )
+    saved = lists.create(owner, "run-list", value)
+    store = ItemVariationRuns(engine)
+    run_id = store.enqueue(owner, "same-run", saved.list_id, version=saved.version)
+    newer = lists.replace(
+        owner,
+        saved.list_id,
+        1,
+        "edit-while-running",
+        value.model_copy(update={"targets": value.targets[::-1]}),
+    )
+    assert store.enqueue(owner, "same-run", saved.list_id, version=1) == run_id
+    assert newer.version == 2
+    with pytest.raises(ApiError) as stale:
+        store.enqueue(owner, "new-run-but-stale", saved.list_id, version=1)
+    assert stale.value.status == 412
+    with pytest.raises(ApiError) as unauthorized:
+        store.enqueue(other, "cant-start", saved.list_id, version=2)
+    assert unauthorized.value.status == 404
+
+    barrier = Barrier(3)
+    now = datetime.now(UTC)
+    lease = timedelta(minutes=2)
+
+    def reserve(_index):
+        barrier.wait(timeout=10)
+        return ItemVariationRuns(engine).reserve(now, lease=lease)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        reservations = tuple(pool.map(reserve, range(3)))
+    assert sorted(map(len, reservations)) == [0, 0, 3]
+    first = next(result for result in reservations if result)
+    assert tuple(claim.admission.target for claim in first) == value.targets[:3]
+    assert all(claim.admission.run_id == run_id for claim in first)
+
+    workflows = tuple("workflow_" + uuid4().hex for _ in range(4))
+    assert store.record_admission(first[0], workflow_id=workflows[0])
+    assert store.record_admission(first[1], workflow_id=workflows[1])
+    assert store.reserve(now, lease=lease) == ()
+    registered = ItemVariationRegistration(
+        workflow_id=workflows[0],
+        item_id="item_" + "a" * 32,
+        item_revision_id="itemrev_" + "a" * 32,
+        item_manifest_sha256="sha256:" + "a" * 64,
+    )
+    assert store.record_registration(registered)
+    assert store.record_registration(registered)
+    assert store.record_workflow_failure(workflows[1], "WORKER_RESULT_INVALID")
+    assert store.record_workflow_failure(workflows[1], "WORKER_RESULT_INVALID")
+    assert not store.record_workflow_failure(workflows[0], "WORKER_RESULT_INVALID")
+    next_claims = ItemVariationRuns(engine).reserve(now + lease, lease=lease)
+    assert tuple(claim.admission.ordinal for claim in next_claims) == (3, 4, 5)
+    assert next_claims[0].admission == first[2].admission
+    assert next_claims[0].token != first[2].token
+    assert not store.record_admission(first[2], workflow_id=workflows[2])
+    assert store.record_admission(next_claims[0], workflow_id=workflows[2])
+    assert store.record_admission_refusal(
+        next_claims[1], error_code="ITEM_VARIATION_TARGET_UNAVAILABLE"
+    )
