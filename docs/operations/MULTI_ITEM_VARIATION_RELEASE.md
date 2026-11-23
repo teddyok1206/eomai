@@ -1,13 +1,15 @@
 # 다중 문항 변형 — 운영 준비와 검증
 
-이 문서는 소스 후보의 배포 절차다. 운영 설치, 실제 모델 호출, 프리셋 게시를 완료했다는
-증거로 사용하지 않는다.
+이 문서는 배포 절차와 시점별 증거를 분리한다. 후보 검증은 운영 활성화나 실제 모델
+출제·다운로드를 대체하지 않는다.
 
 ## 호환 릴리스
 
 1. Platform/Workflow Runner, Catalog, Application API, Web, HWPX Manager 및 HWPX
    계약을 같은 소스 후보로 준비한다. HWPX Builder의 기존
    `curated-hwpx-render-request/4.0`과 보존 검사 계약은 바꾸지 않는다.
+   기존 API unit의 `PYTHONPATH`·drop-in과 패키지의 실제 import 순서를 확인한다.
+   앞에 놓인 예전 HWPX 패키지가 새 wheel을 가리지 않는지 운영 서비스 계정으로 검사한다.
 2. `20261117_0097 → 20261123_0098`은 세 변형 테이블과 합본 Job의 partial index만
    추가한다. 기존 행·정본·Graph·프리셋은 갱신하지 않는다. 소스와 설치본의 기대
    migration head를 맞춘 후 호환 묶음을 기동한다.
@@ -72,3 +74,19 @@
   허용값과 달라 게시하지 않았다. 기존 초안은 보존하고 공식 OBSERVE 또는 현재 허용된
   초기 조합(Terra high/xhigh)을 재대조하여 변경 없는 교과서·Graph 규칙으로 검증한다.
   일반 출제의 프리셋은 바꾸지 않는다.
+
+## 운영 이행·복구·접수 (2026-11-23 UTC)
+
+- 실제 Studio 관리 권한으로 두 기능 프리셋을 각각 공개했다. 기존 일반 출제 설정은
+  유지했다. 보호된 작업으로 0098 이행 및 API·Catalog·HWPX 권한 재조정을 완료했다.
+- 첫 전환에서 wheel 디렉터리 통과 권한이 맞지 않았고, 이후 API unit의 예전 curated
+  HWPX overlay가 후보 wheel을 가려 API 기동을 막았다. 설치 디렉터리는 코드 읽기에
+  필요한 범위만 바로잡았다. 운영 서비스 계정의 설치본 import를 확인한 뒤 앞선 overlay
+  항목만 제거했다. 기존 converter bundle pin과 보조 서비스의 권한은 유지했다.
+- Web은 16:14:23에 내려갔고 16:24:00에 다시 시작했다. DB를 내리거나 이미 적용된
+  이행을 반복하지 않고 전진 복구했다. API 직접 응답의 `data.status`와 Studio HTTPS
+  응답의 `status`·`application_api_ready`를 각각 확인했다. Web 폐쇄 의존성 설치 및
+  재기동 후 새 asset과 실제 활성 프로세스를 확인했다(16:25:20). QUERY owner가 준비됐고
+  기존 INDEX 및 인증 브로커는 이 전환으로 재시작하지 않았다.
+- Shallow의 기출 2문항을 운영에서 주문 하나로 접수했다. 이는 실행 증거이며,
+  각 문항의 등록·HWPX 다운로드를 확인하기 전에는 전체 기능 검증을 완료로 판단하지 않는다.

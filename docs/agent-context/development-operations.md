@@ -64,6 +64,12 @@ Web의 `install_release.sh`는 파일 설치와 service-identity 검증까지만
 새 HTTP route를 확인해야 한다. 정적 asset은 새 파일을 즉시 읽어200/SHA 일치를 보여도 이미
 import한 Python router는 옛 상태일 수 있다. 파일 검사만으로 활성화를 선언하지 않는다.
 
+API를 내리기 전 실제 unit/override의 import 경로와 서비스 계정에서 후보 wheel의 해석
+결과를 대조한다. 오래된 `PYTHONPATH` overlay는 후보 wheel이 정상 설치됐어도 새 모듈을
+가린다. 준비 상태는 API의 `data.status`와 Studio HTTPS의 `status`·`application_api_ready`
+계약을 각각 검사한다. 이행 이후 설치 장애는 기존 정본을 되돌리거나 작업을 반복하지 않고
+이미 끝난 단계와 미완료 단계만 나눠 복구한다. 사례: `docs/operations/MULTI_ITEM_VARIATION_RELEASE.md`.
+
 `API_ISOLATION_VERIFY`는 실제 실행 중인 `eom-api.service`의 pidfd/mount namespace에
 진입하는 검사다. 설치/DDL 동안 API를 정지한 시점에 호출하지 않는다. MainPID 존재만으로
 HTTP 준비를 가정하지 말고 기존 bounded health-ready 대기를 거친 뒤 호출한다. 중단되면
