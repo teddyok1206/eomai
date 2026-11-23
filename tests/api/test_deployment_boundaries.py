@@ -121,7 +121,7 @@ def test_deploy_release_uses_only_noninteractive_sudo() -> None:
     assert "prepare_runtime_dependencies\n    build_release" in source
     assert "eom-codex-auth identity must be deployed before the API unit" in source
     assert 'source "${RELEASE_OPERATOR_LIBRARY}"' in source
-    assert 'run_release_operator MIGRATION_VERIFY_0087 "${COMMIT}"' in source
+    assert 'run_release_operator MIGRATION_VERIFY_0098 "${COMMIT}"' in source
     catalog = _catalog_resource_inventory(source)
     assert catalog["legacy-assessment/legacy-item-extraction-batch-v2.schema.json"] == (
         "schemas/legacy-assessment/legacy-item-extraction-batch-v2.schema.json"
@@ -566,6 +566,7 @@ def test_release_migration_wrapper_pins_source_and_database_owner() -> None:
     assert 'source "${REPOSITORY_ROOT}/scripts/api/release_operator_boundary.sh"' in source
     assert 'run_release_operator MIGRATION_VERIFY "${EXPECTED_COMMIT}"' in source
     assert 'run_release_operator MIGRATION_UPGRADE_0051 "${EXPECTED_COMMIT}"' in source
+    assert 'run_release_operator MIGRATION_UPGRADE_0098_FROM_0097 "${EXPECTED_COMMIT}"' in source
     # Root migration must never reopen the mutable API interpreter or checkout
     # imports; exact source admission belongs to the protected operator adapter.
     for removed in ("run_reviewed_python", "SOURCE_PATHS", "PYTHONPATH", "alembic upgrade head"):
@@ -590,7 +591,7 @@ def test_release_migration_wrapper_pins_source_and_database_owner() -> None:
     assert 'MIGRATION_REVISION = "20261010_0051"' in operator
     # Current releases retain independently admitted historical successors;
     # the legacy standalone wrapper still cannot turn into an implicit head upgrade.
-    assert CURRENT_MIGRATION_REVISION == "20261116_0087"
+    assert CURRENT_MIGRATION_REVISION == "20261123_0098"
     assert "target_revision != CURRENT_MIGRATION_REVISION" in operator
     assert 'owner[0] != owner[1] or owner[2] is not True or "app" not in owner[3]' in operator
     assert 'Callback.MIGRATION_UPGRADE_0051: (MIGRATION_REVISION, "20261009_0050")' in operator
@@ -680,15 +681,33 @@ def test_release_operator_boundary_requires_explicit_pins_without_unsafe_fallbac
         "MIGRATION_UPGRADE_0084_FROM_0083",
         "MIGRATION_VERIFY_0087",
         "MIGRATION_UPGRADE_0087_FROM_0084",
+        "MIGRATION_VERIFY_0093",
+        "MIGRATION_UPGRADE_0093_FROM_0087",
+        "MIGRATION_VERIFY_0094",
+        "MIGRATION_UPGRADE_0094_FROM_0093",
+        "MIGRATION_VERIFY_0095",
+        "MIGRATION_UPGRADE_0095_FROM_0094",
+        "MIGRATION_UPGRADE_0095_FROM_0093",
+        "MIGRATION_VERIFY_0096",
+        "MIGRATION_UPGRADE_0096_FROM_0095",
+        "MIGRATION_UPGRADE_0096_FROM_0094",
+        "MIGRATION_UPGRADE_0096_FROM_0093",
+        "MIGRATION_VERIFY_0097",
+        "MIGRATION_UPGRADE_0097_FROM_0096",
+        "MIGRATION_VERIFY_0098",
+        "MIGRATION_UPGRADE_0098_FROM_0097",
         "API_ROLE_BOOTSTRAP",
         "CATALOG_ROLE_RECONCILE",
         "HWPX_ROLE_RECONCILE",
         "PDF_RUNTIME_VERIFY",
         "API_ISOLATION_VERIFY",
     }
-    assert admitted_callbacks == set(
-        callback.partition('case "$callback" in')[2].partition(") ;;")[0].strip().split("|")
-    )
+    allowed_arms = callback.partition('case "$callback" in')[2].partition("\n  esac")[0]
+    assert admitted_callbacks == {
+        name
+        for names in re.findall(r"^\s+([A-Z0-9_|]+)\)\s+;;$", allowed_arms, re.MULTILINE)
+        for name in names.split("|")
+    }
 
     for setting in (
         "EOM_RELEASE_OPERATOR_LAUNCHER",

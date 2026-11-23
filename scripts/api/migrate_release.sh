@@ -6,7 +6,7 @@ REPOSITORY_ROOT="/home/eom/EOM"
 EXPECTED_BRANCHES=("main" "feat/application-api-v0" "feat/hwpx-application-api-v0")
 
 usage() {
-  printf '%s\n' "usage: $0 {--upgrade|--verify} EXPECTED_COMMIT"
+  printf '%s\n' "usage: $0 {--upgrade|--verify|--upgrade-0098|--verify-0098} EXPECTED_COMMIT"
 }
 
 fail() {
@@ -17,7 +17,7 @@ fail() {
 [[ "$#" -eq 2 ]] || { usage >&2; exit 2; }
 ACTION="$1"
 EXPECTED_COMMIT="$2"
-[[ "${ACTION}" == "--upgrade" || "${ACTION}" == "--verify" ]] || {
+[[ "${ACTION}" =~ ^--(upgrade|verify)(-0098)?$ ]] || {
   usage >&2
   exit 2
 }
@@ -44,8 +44,9 @@ done
 [[ "${branch_allowed}" == true ]] || fail "branch mismatch"
 
 source "${REPOSITORY_ROOT}/scripts/api/release_operator_boundary.sh"
-if [[ "${ACTION}" == "--upgrade" ]]; then
-  run_release_operator MIGRATION_UPGRADE_0051 "${EXPECTED_COMMIT}"
-else
-  run_release_operator MIGRATION_VERIFY "${EXPECTED_COMMIT}"
-fi
+case "${ACTION}" in
+  --upgrade) run_release_operator MIGRATION_UPGRADE_0051 "${EXPECTED_COMMIT}" ;;
+  --verify) run_release_operator MIGRATION_VERIFY "${EXPECTED_COMMIT}" ;;
+  --upgrade-0098) run_release_operator MIGRATION_UPGRADE_0098_FROM_0097 "${EXPECTED_COMMIT}" ;;
+  --verify-0098) run_release_operator MIGRATION_VERIFY_0098 "${EXPECTED_COMMIT}" ;;
+esac

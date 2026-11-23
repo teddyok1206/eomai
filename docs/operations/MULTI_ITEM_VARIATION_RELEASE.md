@@ -11,6 +11,9 @@
 2. `20261117_0097 → 20261123_0098`은 세 변형 테이블과 합본 Job의 partial index만
    추가한다. 기존 행·정본·Graph·프리셋은 갱신하지 않는다. 소스와 설치본의 기대
    migration head를 맞춘 후 호환 묶음을 기동한다.
+   보호된 release operator의 새 `1.33` context와 `MIGRATION_UPGRADE_0098_FROM_0097`,
+   `MIGRATION_VERIFY_0098`을 사용한다. `0097` 이전 DB나 암묵적인 `upgrade head`를
+   받지 않으며 이전 context/receipt는 고치지 않는다.
 3. API `item_variation_generation_enabled`과 Manager
    `EOM_HWPX_VARIATION_MERGE_ENABLED=1`은 운영 확인 전 끈 채로 둔다. Manager를
    먼저 활성화하고 socket 및 기존 단건·Excel 합본 경계를 확인한 뒤 API를 활성화한다.
