@@ -372,13 +372,15 @@ class CommandAdapter:
         assert isinstance(result, tuple)
         return result
 
-    def pin_registered_variation_release(
+    def pin_item_production_release(
         self, request: WorkflowStartRequest
     ) -> WorkflowExpectedResolutionV1:
         """Read the current released authoring controls without retrieving or launching."""
         normalized = _workflow_request_from_api(request)
-        if normalized.execution_preset_key not in REGISTERED_VARIATION_PRESET_KEYS:
-            raise ValueError("not a registered variation preset")
+        if normalized.execution_preset_key not in REGISTERED_VARIATION_PRESET_KEYS | {
+            "knowledge-grounded-item"
+        }:
+            raise ValueError("not a supported Item production preset")
         assert normalized.execution_preset_key is not None
         assert normalized.educational_retrieval is not None
         with self.sessions() as session:

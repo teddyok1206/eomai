@@ -801,7 +801,7 @@ verify_mock_exam_deployment_admission() {
 prepare_runtime_dependencies() {
   getent group eom-codex-auth >/dev/null || \
     fail "eom-codex-auth identity must be deployed before the API unit"
-  run_release_operator MIGRATION_VERIFY_0098 "${COMMIT}"
+  run_release_operator MIGRATION_VERIFY_0099 "${COMMIT}"
   run_release_operator API_ROLE_BOOTSTRAP "${COMMIT}"
 }
 
@@ -1936,6 +1936,11 @@ with tempfile.TemporaryDirectory(prefix="eom-workflow-wheel-check.") as temporar
             / "config/workflows/kakao-concepts.v1.yaml"
         ).read_bytes()
     )
+    item_settings_definition = root / "item-production-settings.v1.yaml"
+    item_settings_definition.write_bytes(
+        (Path(os.environ["REPOSITORY_ROOT"]) / "config/workflows" / item_settings_definition.name)
+        .read_bytes()
+    )
     pdf_document_review_definition_v1 = root / "pdf-document-review.v1.yaml"
     pdf_document_review_definition_v1.write_bytes(
         (
@@ -2137,6 +2142,7 @@ creative_office_definition = Path(legacy_definition).with_name("external-item-le
 material_definition = Path(legacy_definition).with_name("material-learning.v1.yaml")
 material_coverage_definition = Path(legacy_definition).with_name("material-learning.v2.yaml")
 material_exact_score_definition = Path(legacy_definition).with_name("material-learning.v3.yaml")
+item_settings_definition = Path(legacy_definition).with_name("item-production-settings.v1.yaml")
 
 spec = importlib.util.find_spec("eom_workflow")
 if (
@@ -2546,6 +2552,7 @@ admitted_definitions = (
     compile_definition(Path(editorial_definition), {"support"}),
     compile_definition(Path(customer_support_definition), {"support"}),
     compile_definition(Path(kakao_concept_definition), {"support"}),
+    compile_definition(item_settings_definition, {"authoring"}),
     compile_definition(Path(pdf_document_review_definition_v1), {"support"}),
     compile_definition(Path(pdf_document_review_definition_v1_1), {"support"}),
     compile_definition(Path(pdf_document_review_definition_v1_2), {"support"}),

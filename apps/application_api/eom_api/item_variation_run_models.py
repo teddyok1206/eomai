@@ -24,7 +24,7 @@ class ItemVariationRunRecord(Base):
     __table_args__ = (
         CheckConstraint(
             "list_version >= 1 AND target_count BETWEEN 1 AND 50 "
-            "AND variation_level IN ('SHALLOW', 'DEEP') "
+            "AND variation_level IN ('NEW', 'SHALLOW', 'DEEP') "
             "AND jsonb_typeof(controls_json) = 'object' "
             "AND octet_length(controls_json::text) <= 4096 "
             "AND (merge_job_id IS NULL OR merge_error_code IS NULL)",
@@ -64,7 +64,8 @@ class ItemVariationChildRecord(Base):
     __table_args__ = (
         UniqueConstraint("workflow_id", name="uq_item_variation_child_workflow"),
         CheckConstraint(
-            "ordinal BETWEEN 1 AND 50 AND octet_length(target_json::text) <= 4096 "
+            "ordinal BETWEEN 1 AND 50 AND octet_length(target_json::text) <= 16384 "
+            "AND admission_attempts >= 0 "
             "AND (registration_json IS NULL OR octet_length(registration_json::text) <= 4096)",
             name="ck_item_variation_child_metadata",
         ),
@@ -115,6 +116,8 @@ class ItemVariationChildRecord(Base):
     state: Mapped[str] = mapped_column(String(12), nullable=False)
     claim_token: Mapped[str | None] = mapped_column(String(32), nullable=True)
     claim_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    admission_attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    admission_error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
     workflow_id: Mapped[str | None] = mapped_column(String(41), nullable=True)
     registration_json: Mapped[dict[str, Any] | None] = mapped_column(
         JSONB(none_as_null=True), nullable=True

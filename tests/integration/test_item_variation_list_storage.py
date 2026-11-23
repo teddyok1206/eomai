@@ -21,11 +21,13 @@ from eom_api.errors import ApiError
 from eom_api.services.item_variation_lists import ItemVariationLists
 from eom_api.services.item_variation_runs import ItemVariationRuns
 from eom_api_contracts.item_variation_execution import (
+    ItemProductionPreparationRef,
+    ItemProductionRunInput,
     ItemVariationRegistration,
     ItemVariationRunControls,
     ItemVariationRunInput,
 )
-from eom_api_contracts.item_variation_lists import ItemVariationListInput
+from eom_api_contracts.item_variation_lists import ItemProductionListInput, ItemVariationListInput
 from eom_api_contracts.workflows import WorkflowExpectedResolutionV1
 from eom_catalog_service.artifacts import CatalogArtifactService
 from eom_catalog_service.settings import CatalogSettings
@@ -53,11 +55,12 @@ from sqlalchemy import URL, create_engine, inspect
 from sqlalchemy.orm import Session
 
 from tests.api.test_item_variation_lists import _payload, _target
+from tests.unit.test_item_production_settings import _settings
 
 pytestmark = pytest.mark.integration
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def disposable():
     configured = os.environ.get("EOM_VARIATION_TEST_SOCKET")
     if not configured:
@@ -82,6 +85,9 @@ def disposable():
         migration = importlib.import_module(
             "migrations.versions.20261123_0098_item_variation_lists"
         )
+        configured_migration = importlib.import_module(
+            "migrations.versions.20261123_0099_configured_item_production"
+        )
         with engine.begin() as connection:
             for model in (
                 OperatorRecord,
@@ -95,12 +101,16 @@ def disposable():
                 model.__table__.create(connection)
             with Operations.context(MigrationContext.configure(connection)):
                 migration.upgrade()
+                configured_migration.upgrade()
+                assert inspect(connection).has_table("item_production_evidence_preparations")
+                configured_migration.downgrade()
                 assert inspect(connection).has_table("item_variation_lists")
                 assert inspect(connection).has_table("item_variation_run_children")
                 migration.downgrade()
                 assert not inspect(connection).has_table("item_variation_lists")
                 assert not inspect(connection).has_table("item_variation_run_children")
                 migration.upgrade()
+                configured_migration.upgrade()
         actors = tuple("operator_" + uuid4().hex for _ in range(2))
         with Session(engine) as session, session.begin():
             session.add_all(
@@ -144,6 +154,78 @@ def test_parallel_creation_converges_and_preserves_owner_and_order(disposable):
     with pytest.raises(ApiError) as conflict:
         store.create(owner, "same-create", request.model_copy(update={"title": "다른 이름"}))
     assert conflict.value.status == 409
+
+
+def test_two_prepared_child_configs_survive_edit_restart_and_retransmission(disposable):
+    engine, (owner, _) = disposable
+    lists = ItemVariationLists(engine, b"disposable-cursor", lambda _: None)
+    saved = lists.create(
+        owner,
+        "configured-list",
+        ItemProductionListInput.model_validate(
+            {
+                "schema_version": "item-production-list-input/2.0",
+                "title": "설정이 다른 두 문항",
+                "mode": "NEW",
+                "guidance": "두 문항을 각각 다른 세부 주제와 난이도로 출제합니다.",
+                "entries": [{"source": None, "settings": None}] * 2,
+            }
+        ),
+    )
+    ref = ItemProductionPreparationRef(
+        workflow_id="workflow_" + "b" * 32,
+        artifact_revision_id="rev_" + "c" * 32,
+        artifact_sha256="sha256:" + "d" * 64,
+    )
+    controls = ItemVariationRunControls(
+        expected_resolution=WorkflowExpectedResolutionV1(
+            workflow_definition_key="generic-item-development",
+            workflow_definition_version="1.16.0",
+            workflow_definition_sha256="sha256:" + "1" * 64,
+            content_pack_release_id="packrel_" + "2" * 32,
+            content_pack_key="generated-knowledge-item",
+            content_pack_version="1.20.19",
+            content_pack_bundle_sha256="sha256:" + "3" * 64,
+            content_pack_source_tree_sha256="sha256:" + "4" * 64,
+            execution_preset_id="execpreset_" + "5" * 32,
+            execution_preset_revision_id="execpresetrev_" + "6" * 32,
+            execution_preset_key="knowledge-grounded-item",
+            execution_preset_content_sha256="sha256:" + "7" * 64,
+        ),
+        input=ItemProductionRunInput(
+            schema_version="item-production-run-input/2.0", list_version=1
+        ),
+        session_id="apisession_" + "8" * 32,
+        request_id="webreq_fixture",
+        authenticated_at=datetime.now(UTC),
+        corpus_key="integrated-science-textbooks",
+        preparation=ref,
+    )
+    store = ItemVariationRuns(engine)
+    rows = (
+        _settings(),
+        _settings().model_copy(update={"topic": "다른 주제", "difficulty": "hard"}),
+    )
+    with pytest.raises(ApiError) as missing:
+        store.enqueue(
+            owner, "prepared-run", saved.list_id, controls=controls, prepared_settings=rows[:1]
+        )
+    assert missing.value.error_code == "ITEM_PRODUCTION_SETTINGS_REQUIRED"
+    run_id = store.enqueue(
+        owner, "prepared-run", saved.list_id, controls=controls, prepared_settings=rows
+    )
+    lists.replace(
+        owner,
+        saved.list_id,
+        1,
+        "edited-after-prep",
+        saved.input.model_copy(update={"title": "수정"}),
+    )
+    restarted = ItemVariationRuns(engine)
+    assert restarted.replay(owner, "prepared-run", saved.list_id, controls.input) == run_id
+    view = restarted.get(owner, run_id)
+    assert view.list_version == 1 and view.variation_level == "NEW"
+    assert tuple(child.settings for child in view.children) == rows
 
 
 def test_concurrent_replacements_require_version_and_replay_only_winner(disposable):

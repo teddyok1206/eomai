@@ -83,7 +83,8 @@ from eom_workflow.document_review import (
     PairedDocumentReviewRequestV2,
     PdfDocumentReviewRequest,
 )
-from eom_workflow.models import CustomerSupportCase
+from eom_workflow.item_production_settings import SETTINGS_DEFINITION_KEY, SETTINGS_ROLE_PROTOCOL
+from eom_workflow.models import CustomerSupportCase, ExpectedWorkflowResolution
 from eom_workflow.public_similarity_control import (
     PreparedPublicSimilarityPlan,
     SupportedPublicSimilarityExecutionPlan,
@@ -906,6 +907,75 @@ def resolve_execution_plan(
         dependencies=dependencies,
     )
     return model_type.model_validate(record.canonical_document)
+
+
+def resolve_item_production_settings_plan(
+    session: Session,
+    *,
+    workflow_id: str,
+    definition_sha256: str,
+    authoring: ExpectedWorkflowResolution,
+) -> ResolvedExecutionPlan:
+    """Pin the same preset candidate and capacity as authoring without creating an Item."""
+    preset = pinned_knowledge_backed_preset(
+        session,
+        preset_id=authoring.execution_preset_id,
+        preset_revision_id=authoring.execution_preset_revision_id,
+        preset_key=authoring.execution_preset_key,
+        preset_content_sha256=authoring.execution_preset_content_sha256,
+        workflow_role_schema_version="workflow-role/1.24.0",
+    )
+    policy = next(
+        (role for role in preset.role_policies if role.role == WorkerRole.AUTHORING), None
+    )
+    if policy is None or not uses_shared_ordinary_slots(session, preset):
+        raise ControlPlaneError(
+            "CONTROL_PRESET_POLICY_INVALID", "settings use the released shared authoring role"
+        )
+    candidate = policy.model_candidates[0]
+    step = ResolvedStepExecution(
+        step_key="prepare",
+        role=WorkerRole.AUTHORING,
+        model=candidate.model,
+        reasoning_effort=candidate.reasoning_effort,
+        instruction_bundle=policy.instruction_bundle,
+        reference_bundle=policy.reference_bundle,
+        worker_pool_key=policy.worker_pool_key,
+        timeout_seconds=policy.timeout_seconds,
+        sandbox=policy.sandbox,
+        network=policy.network,
+        general_knowledge_mode="DENIED",
+    )
+    dependencies = ResolvedPlanDependencyEvidence(
+        workflow_id=workflow_id,
+        workflow_definition_key=SETTINGS_DEFINITION_KEY,
+        workflow_definition_version="1.0.0",
+        workflow_definition_sha256=definition_sha256,
+        workflow_role_schema_version=SETTINGS_ROLE_PROTOCOL,
+        content_pack_release_id=authoring.content_pack_release_id,
+        content_pack_sha256=authoring.content_pack_bundle_sha256,
+    )
+    plan = ResolvedExecutionPlan(
+        plan_id=new_execution_plan_id(),
+        workflow_id=workflow_id,
+        preset_id=preset.preset_id,
+        preset_revision_id=preset.preset_revision_id,
+        preset_sha256=preset.content_sha256,
+        workflow_definition_key=dependencies.workflow_definition_key,
+        workflow_definition_version=dependencies.workflow_definition_version,
+        workflow_definition_sha256=definition_sha256,
+        content_pack_release_id=dependencies.content_pack_release_id,
+        content_pack_sha256=dependencies.content_pack_sha256,
+        capacity_policy_revision_id=preset.capacity_policy_revision_id,
+        steps=(step,),
+        resolver_version=RESOLVER_VERSION,
+        resolved_at=datetime.now(UTC),
+        plan_sha256="sha256:" + "0" * 64,
+    )
+    document = plan.model_dump(mode="json")
+    document["plan_sha256"] = compute_control_document_hash(document, "plan_sha256")
+    record = record_resolved_execution_plan(session, document=document, dependencies=dependencies)
+    return ResolvedExecutionPlan.model_validate(record.canonical_document)
 
 
 def resolve_customer_support_plan(

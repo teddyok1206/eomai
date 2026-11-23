@@ -3,10 +3,12 @@
 from collections.abc import Callable
 
 from eom_api_contracts.item_variation_lists import (
-    ItemVariationListInput,
+    ItemProductionListInput,
     ItemVariationListSummary,
     ItemVariationListView,
     ItemVariationTarget,
+    SupportedItemProductionList,
+    parse_item_production_list,
 )
 from eom_identifiers import content_sha256
 from eom_orchestrator.database import build_session_factory
@@ -26,7 +28,7 @@ def _view(row: ItemVariationListRecord) -> ItemVariationListView:
         list_id=row.list_id,
         version=row.version,
         updated_at=row.updated_at,
-        input=ItemVariationListInput.model_validate(row.input_json),
+        input=parse_item_production_list(row.input_json),
     )
 
 
@@ -57,14 +59,17 @@ class ItemVariationLists:
             404, "ITEM_VARIATION_LIST_NOT_FOUND", "List not found", "No owned list exists."
         )
 
-    def create(self, owner: str, key: str, value: ItemVariationListInput) -> ItemVariationListView:
+    def create(
+        self, owner: str, key: str, value: SupportedItemProductionList
+    ) -> ItemVariationListView:
         list_id = "variationlist_" + content_sha256({"owner": owner, "key": key})[7:39]
         digest = content_sha256(value)
         with self.sessions() as session:
             existing = self._find(session, owner, list_id)
             if existing is not None:
                 return self._creation_result(existing, digest)
-        self.require_sources(value.targets)
+        if value.targets:
+            self.require_sources(value.targets)
         with self.sessions.begin() as session:
             session.execute(
                 insert(ItemVariationListRecord)
@@ -100,13 +105,23 @@ class ItemVariationLists:
                 raise self._missing()
             return _view(row)
 
+    def require_same_version(
+        self, session: Session, owner: str, expected: ItemVariationListView
+    ) -> None:
+        """Fence preparation admission against an edit without locking around remote reads."""
+        row = self._find(session, owner, expected.list_id, lock=True)
+        if row is None:
+            raise self._missing()
+        if row.version != expected.version or _view(row).input != expected.input:
+            raise self._stale()
+
     def replace(
         self,
         owner: str,
         list_id: str,
         expected_version: int,
         key: str,
-        value: ItemVariationListInput,
+        value: SupportedItemProductionList,
     ) -> ItemVariationListView:
         key_digest = content_sha256(key)
         with self.sessions() as session:
@@ -116,7 +131,8 @@ class ItemVariationLists:
             result = self._replace_result(row, expected_version, key_digest, value)
             if result is not None:
                 return result
-        self.require_sources(value.targets)
+        if value.targets:
+            self.require_sources(value.targets)
         with self.sessions.begin() as session:
             row = self._find(session, owner, list_id, lock=True)
             if row is None:
@@ -135,7 +151,7 @@ class ItemVariationLists:
         row: ItemVariationListRecord,
         expected_version: int,
         key_digest: str,
-        value: ItemVariationListInput,
+        value: SupportedItemProductionList,
     ) -> ItemVariationListView | None:
         if row.last_change_key_sha256 == key_digest:
             if row.version == expected_version + 1 and _view(row).input == value:
@@ -194,8 +210,16 @@ class ItemVariationLists:
                     ItemVariationListSummary(
                         list_id=value.list_id,
                         title=value.input.title,
-                        variation_level=value.input.variation_level,
-                        target_count=len(value.input.targets),
+                        variation_level=(
+                            value.input.mode
+                            if isinstance(value.input, ItemProductionListInput)
+                            else value.input.variation_level
+                        ),
+                        target_count=len(
+                            value.input.entries
+                            if isinstance(value.input, ItemProductionListInput)
+                            else value.input.targets
+                        ),
                         version=value.version,
                         updated_at=value.updated_at,
                     )

@@ -109,6 +109,10 @@ from eom_workflow.inference_transfer_materialization import (
     validate_inference_transfer_materialization_plan,
     validate_inference_transfer_materialization_plan_v11,
 )
+from eom_workflow.item_production_settings import (
+    SETTINGS_DEFINITION_KEY,
+    ItemProductionSettingsWork,
+)
 from eom_workflow.kakao_concept_images import concept_image_manifest, concept_image_path
 from eom_workflow.kakao_concept_plan import KakaoConceptExecutionPlan
 from eom_workflow.kakao_concept_request import (
@@ -266,6 +270,7 @@ def materialize_execution_step(
     creative_page_publisher: ControlFileSetPublisher | None = None,
     kakao_concept_authorize: Callable[[KakaoConceptWork], None] | None = None,
     registered_variation_reader: RegisteredVariationWorkspaceReader | None = None,
+    item_settings: ItemProductionSettingsWork | None = None,
 ) -> MaterializedExecution:
     """Materialize one exact plan step without resolving any mutable current pointer."""
 
@@ -409,6 +414,8 @@ def materialize_execution_step(
         plan = ResolvedExecutionPlan.model_validate(plan_record.canonical_document)
     if plan.plan_sha256 != plan_record.plan_sha256:
         raise ControlPlaneError("CONTROL_PLAN_HASH_MISMATCH", "resolved plan record is stale")
+    if (plan.workflow_definition_key == SETTINGS_DEFINITION_KEY) != (item_settings is not None):
+        raise ControlPlaneError("CONTROL_ITEM_SETTINGS_OWNER_MISMATCH", "settings context differs")
     matching = [step for step in plan.steps if step.step_key == step_key]
     if len(matching) != 1:
         raise ControlPlaneError("CONTROL_PLAN_STEP_MISSING", "resolved execution step is missing")
@@ -925,6 +932,24 @@ def materialize_execution_step(
             evidence_manifest_sha256 = plan.textbook_evidence.publication.manifest_sha256
             evidence_context_sha256 = plan.textbook_evidence.publication.context_artifact.sha256
         _require_total_size(total_bytes, analysis=True)
+
+    if item_settings is not None:
+        if registered_variation_reader is None:
+            raise ControlPlaneError(
+                "CONTROL_ITEM_SETTINGS_OWNER_MISMATCH", "settings source owner is unavailable"
+            )
+        registered_variation_reader.authorize_settings(
+            session, workflow_id=plan.workflow_id, work=item_settings
+        )
+        for ordinal, payload in registered_variation_reader.iter_settings_originals(
+            session, work=item_settings, maximum_bytes=MAX_MATERIALIZED_BYTES - total_bytes
+        ):
+            target = workspace / "references" / "item-settings" / f"{ordinal:02d}.json"
+            _ensure_parent(target.parent, workspace=workspace, group_id=worker_group_id)
+            _write_exclusive(target, payload, group_id=worker_group_id)
+            total_bytes += len(payload)
+            member_count += 1
+            _require_total_size(total_bytes, analysis=False)
 
     agents_bytes = _agents_document(instruction_docs)
     if isinstance(plan, SupportedPublicSimilarityExecutionPlan) and step.role in {

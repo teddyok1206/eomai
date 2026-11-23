@@ -7,7 +7,11 @@ from unittest.mock import Mock
 import pytest
 from eom_api.app import create_app
 from eom_api.dependencies import get_authentication
-from eom_api_contracts.item_variation_execution import ItemVariationRunInput, ItemVariationRunView
+from eom_api_contracts.item_variation_execution import (
+    ItemProductionPreparationView,
+    ItemVariationRunInput,
+    ItemVariationRunView,
+)
 from eom_api_contracts.item_variation_lists import ItemVariationListInput, ItemVariationListView
 from eom_hwpx_contracts.variation_merge import VariationHwpxDownloadRequest
 from eom_operator_identity import PermissionKey
@@ -90,6 +94,26 @@ def test_save_and_edit_bind_ownership_and_revision_headers(access):
     )
     assert result.status_code == 200 and result.headers["ETag"] == '"v2"'
     store.replace.assert_called_once_with(_OWNER, _LIST, 1, _KEY, _view().input)
+
+
+def test_prepare_settings_requires_current_graph_access_and_version(access):
+    client, _store, permissions = access
+    service = Mock()
+    ready = ItemProductionPreparationView(list_id=_LIST, list_version=3, state="PREPARING")
+    service.prepare.return_value = service.read.return_value = ready
+    client.app.state.services.item_production_preparation = service
+    path = f"{_ROOT}/{_LIST}/preparation"
+    assert client.post(path, headers={"If-Match": '"v3"'}).status_code == 403
+    service.prepare.assert_not_called()
+    permissions.add(PermissionKey.KNOWLEDGE_GRAPH_RETRIEVE)
+    assert client.post(path).status_code == 428
+    accepted = client.post(path, headers={"If-Match": '"v3"'})
+    assert accepted.status_code == 202
+    assert service.prepare.call_args.args[0].actor_id == _OWNER
+    assert service.prepare.call_args.kwargs == {"list_id": _LIST, "list_version": 3}
+    assert client.get(path).json()["data"] == accepted.json()["data"]
+    service.read.assert_called_once_with(_OWNER, _LIST)
+    assert service.prepare.call_count == 1
 
 
 def test_start_run_separates_saved_list_permission_and_observes_without_resubmitting(access):

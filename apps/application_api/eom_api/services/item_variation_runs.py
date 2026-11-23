@@ -7,23 +7,28 @@ from typing import cast
 from uuid import uuid4
 
 from eom_api_contracts.item_variation_execution import (
+    ItemProductionAdmission,
+    ItemProductionRunInput,
     ItemVariationAdmission,
     ItemVariationRegistration,
     ItemVariationRunChildView,
     ItemVariationRunControls,
-    ItemVariationRunInput,
     ItemVariationRunView,
+    SupportedItemProductionRun,
     VariationRunChildState,
     variation_admission_key,
 )
 from eom_api_contracts.item_variation_lists import (
-    ItemVariationListInput,
+    ItemAuthoringSettings,
+    ItemProductionEntry,
+    ItemProductionListInput,
+    ItemProductionMode,
     ItemVariationTarget,
     VariationLevel,
+    parse_item_production_list,
 )
 from eom_identifiers import content_sha256
 from eom_orchestrator.database import build_session_factory
-from eom_workflow.control_plane import registered_variation_preset_key
 from sqlalchemy import Engine, Result, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -31,6 +36,7 @@ from sqlalchemy.orm import Session
 from eom_api.errors import ApiError
 from eom_api.item_variation_list_models import ItemVariationListRecord
 from eom_api.item_variation_run_models import ItemVariationChildRecord, ItemVariationRunRecord
+from eom_api.services.item_variation_generation_request import item_production_preset_key
 from eom_api.services.item_variation_window import (
     MAX_ACTIVE_VARIATIONS,
     GenerationState,
@@ -44,6 +50,7 @@ _WORKFLOW_ID = re.compile(r"workflow_[0-9a-f]{32}")
 _HWPX_ID = re.compile(r"hwpxbuild_[0-9a-f]{32}")
 _JOB_ID = re.compile(r"job_[0-9a-f]{32}")
 _ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]{1,127}")
+MAX_ADMISSION_ATTEMPTS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,8 +58,9 @@ class VariationClaim:
     operator_id: str
     token: str
     expires_at: datetime
-    admission: ItemVariationAdmission
+    admission: ItemVariationAdmission | ItemProductionAdmission
     controls: ItemVariationRunControls
+    attempt: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,13 +77,49 @@ class VariationOutputOrder:
 
 def _admission(
     child: ItemVariationChildRecord, run: ItemVariationRunRecord
-) -> ItemVariationAdmission:
+) -> ItemVariationAdmission | ItemProductionAdmission:
+    key = variation_admission_key(run.run_id, child.ordinal)
+    if run.controls_json["input"]["schema_version"] == "item-production-run-input/2.0":
+        entry = ItemProductionEntry.model_validate(child.target_json)
+        if entry.settings is None:
+            raise ValueError("configured Item production has lost its immutable settings")
+        return ItemProductionAdmission(
+            run_id=run.run_id,
+            ordinal=child.ordinal,
+            mode=cast(ItemProductionMode, run.variation_level),
+            source=entry.source,
+            settings=entry.settings,
+            admission_key=key,
+        )
     return ItemVariationAdmission(
         run_id=run.run_id,
         ordinal=child.ordinal,
         target=ItemVariationTarget.model_validate(child.target_json),
         variation_level=cast(VariationLevel, run.variation_level),
-        admission_key=variation_admission_key(run.run_id, child.ordinal),
+        admission_key=key,
+    )
+
+
+def _child_view(child: ItemVariationChildRecord, *, configured: bool) -> ItemVariationRunChildView:
+    if configured:
+        entry = ItemProductionEntry.model_validate(child.target_json)
+        label, settings = entry.label, entry.settings
+    else:
+        label, settings = ItemVariationTarget.model_validate(child.target_json).label, None
+    return ItemVariationRunChildView(
+        ordinal=child.ordinal,
+        source_label=label,
+        state=cast(VariationRunChildState, child.state),
+        registration=(
+            ItemVariationRegistration.model_validate(child.registration_json)
+            if child.registration_json is not None
+            else None
+        ),
+        error_code=child.error_code,
+        hwpx_build_id=child.hwpx_build_id,
+        hwpx_error_code=child.hwpx_error_code,
+        settings=settings,
+        preparation_error_code=child.admission_error_code,
     )
 
 
@@ -85,13 +129,13 @@ class ItemVariationRuns:
 
     @staticmethod
     def _run_identity(
-        owner: str, key: str, list_id: str, value: ItemVariationRunInput
+        owner: str, key: str, list_id: str, value: SupportedItemProductionRun
     ) -> tuple[str, str]:
         run_id = "variationrun_" + content_sha256({"owner": owner, "key": key})[7:39]
         return run_id, content_sha256({"list_id": list_id, "input": value.model_dump(mode="json")})
 
     def replay(
-        self, owner: str, key: str, list_id: str, value: ItemVariationRunInput
+        self, owner: str, key: str, list_id: str, value: SupportedItemProductionRun
     ) -> str | None:
         run_id, intent = self._run_identity(owner, key, list_id, value)
         with self.sessions() as session:
@@ -99,7 +143,13 @@ class ItemVariationRuns:
             return self._replay(row, owner, intent) if row is not None else None
 
     def enqueue(
-        self, owner: str, key: str, list_id: str, *, controls: ItemVariationRunControls
+        self,
+        owner: str,
+        key: str,
+        list_id: str,
+        *,
+        controls: ItemVariationRunControls,
+        prepared_settings: tuple[ItemAuthoringSettings, ...] = (),
     ) -> str:
         """Freeze the requested saved version before any child preparation can start."""
         version = controls.input.list_version
@@ -129,11 +179,40 @@ class ItemVariationRuns:
                     "List has changed",
                     "Open the saved variation list and check its targets before starting.",
                 )
-            value = ItemVariationListInput.model_validate(saved.input_json)
-            if controls.expected_resolution.execution_preset_key != registered_variation_preset_key(
-                value.variation_level
+            value = parse_item_production_list(saved.input_json)
+            entries: tuple[ItemVariationTarget | ItemProductionEntry, ...]
+            if isinstance(value, ItemProductionListInput):
+                if (
+                    not isinstance(controls.input, ItemProductionRunInput)
+                    or controls.preparation is None
+                    or len(value.entries) != len(prepared_settings)
+                ):
+                    raise ApiError(
+                        422,
+                        "ITEM_PRODUCTION_SETTINGS_REQUIRED",
+                        "Settings required",
+                        "Configure every Item before starting.",
+                    )
+                mode, entries = (
+                    value.mode,
+                    tuple(
+                        ItemProductionEntry(source=entry.source, settings=settings)
+                        for entry, settings in zip(value.entries, prepared_settings, strict=True)
+                    ),
+                )
+            else:
+                if isinstance(controls.input, ItemProductionRunInput):
+                    raise ApiError(
+                        422,
+                        "ITEM_PRODUCTION_SETTINGS_REQUIRED",
+                        "Settings required",
+                        "Save a configured list before starting.",
+                    )
+                mode, entries = value.variation_level, value.targets
+            if controls.expected_resolution.execution_preset_key != item_production_preset_key(
+                mode
             ):
-                raise ValueError("variation run preset differs from the saved level")
+                raise ValueError("production run preset differs from the saved mode")
             inserted = session.scalar(
                 insert(ItemVariationRunRecord)
                 .values(
@@ -142,8 +221,8 @@ class ItemVariationRuns:
                     list_id=list_id,
                     list_version=version,
                     title=value.title,
-                    variation_level=value.variation_level,
-                    target_count=len(value.targets),
+                    variation_level=mode,
+                    target_count=len(entries),
                     controls_json=controls.model_dump(mode="json"),
                     intent_sha256=intent,
                 )
@@ -162,7 +241,7 @@ class ItemVariationRuns:
                     target_json=target.model_dump(mode="json"),
                     state="QUEUED",
                 )
-                for ordinal, target in enumerate(value.targets, start=1)
+                for ordinal, target in enumerate(entries, start=1)
             )
         return run_id
 
@@ -182,29 +261,17 @@ class ItemVariationRuns:
             )
             if len(rows) != run.target_count:
                 raise ValueError("variation run order is incomplete")
+            configured = (
+                run.controls_json["input"]["schema_version"] == "item-production-run-input/2.0"
+            )
             return ItemVariationRunView(
                 run_id=run_id,
                 list_id=run.list_id,
                 list_version=run.list_version,
                 title=run.title,
                 created_at=run.created_at,
-                variation_level=cast(VariationLevel, run.variation_level),
-                children=tuple(
-                    ItemVariationRunChildView(
-                        ordinal=child.ordinal,
-                        source_label=ItemVariationTarget.model_validate(child.target_json).label,
-                        state=cast(VariationRunChildState, child.state),
-                        registration=(
-                            ItemVariationRegistration.model_validate(child.registration_json)
-                            if child.registration_json is not None
-                            else None
-                        ),
-                        error_code=child.error_code,
-                        hwpx_build_id=child.hwpx_build_id,
-                        hwpx_error_code=child.hwpx_error_code,
-                    )
-                    for child in rows
-                ),
+                variation_level=cast(ItemProductionMode, run.variation_level),
+                children=tuple(_child_view(child, configured=configured) for child in rows),
             )
 
     def latest(self, owner: str, list_id: str) -> ItemVariationRunView:
@@ -317,6 +384,7 @@ class ItemVariationRuns:
                 child, run = rows[(admission.run_id, admission.ordinal)]
                 token = uuid4().hex
                 child.state, child.claim_token, child.claim_until = "ADMITTING", token, now + lease
+                child.admission_attempts += 1
                 claims.append(
                     VariationClaim(
                         run.operator_id,
@@ -324,6 +392,7 @@ class ItemVariationRuns:
                         now + lease,
                         admission,
                         ItemVariationRunControls.model_validate(run.controls_json),
+                        child.admission_attempts,
                     )
                 )
             return tuple(claims)
@@ -431,6 +500,36 @@ class ItemVariationRuns:
             raise ValueError("admission error code is invalid")
         return self._finish_admission(claim, workflow_id=None, error_code=error_code)
 
+    def record_admission_retry(self, claim: VariationClaim, *, error_code: str) -> bool:
+        """Reclaim the same idempotency key after a bounded, visible delay."""
+        if not _ERROR_CODE.fullmatch(error_code):
+            raise ValueError("admission error code is invalid")
+        if claim.attempt >= MAX_ADMISSION_ATTEMPTS:
+            return self.record_admission_refusal(claim, error_code=error_code)
+        child = ItemVariationChildRecord
+        with self.sessions.begin() as session:
+            return (
+                session.scalar(
+                    update(child)
+                    .where(
+                        child.run_id == claim.admission.run_id,
+                        child.ordinal == claim.admission.ordinal,
+                        child.state == "ADMITTING",
+                        child.claim_token == claim.token,
+                        child.claim_until == claim.expires_at,
+                        child.claim_until > func.clock_timestamp(),
+                    )
+                    .values(
+                        claim_until=func.least(
+                            child.claim_until, func.clock_timestamp() + timedelta(seconds=15)
+                        ),
+                        admission_error_code=error_code,
+                    )
+                    .returning(child.ordinal)
+                )
+                is not None
+            )
+
     def _finish_admission(
         self, claim: VariationClaim, *, workflow_id: str | None, error_code: str | None
     ) -> bool:
@@ -451,6 +550,7 @@ class ItemVariationRuns:
                         state="FAILED" if error_code is not None else "GENERATING",
                         workflow_id=workflow_id,
                         error_code=error_code,
+                        admission_error_code=None,
                         claim_token=None,
                         claim_until=None,
                     )

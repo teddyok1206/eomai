@@ -9,12 +9,13 @@ from eom_web_gui.contracts import StudioIdempotencyKey
 from eom_web_gui.downloads import download_response
 from eom_web_gui.gateways import ApplicationGateway
 from eom_web_gui.item_variation_list_contracts import (
+    ItemProductionPreparationView,
     ListVersion,
-    VariationListInput,
+    SupportedProductionList,
+    SupportedProductionRun,
     VariationListPage,
     VariationListView,
     VariationRunId,
-    VariationRunInput,
     VariationRunView,
 )
 from eom_web_gui.sessions import WebSession
@@ -46,7 +47,7 @@ def install_item_variation_list_routes(
 
     @app.post(prefix, status_code=201)
     async def create(
-        body: VariationListInput,
+        body: SupportedProductionList,
         session: Annotated[WebSession, Depends(require_csrf)],
         idempotency_key: Key,
     ) -> VariationListView:
@@ -55,7 +56,7 @@ def install_item_variation_list_routes(
     @app.put(f"{prefix}/{{list_id}}")
     async def replace(
         list_id: ListId,
-        body: VariationListInput,
+        body: SupportedProductionList,
         session: Annotated[WebSession, Depends(require_csrf)],
         idempotency_key: Key,
         if_match: Annotated[ListVersion, Header()],
@@ -67,11 +68,26 @@ def install_item_variation_list_routes(
     @app.post(f"{prefix}/{{list_id}}/runs", status_code=202)
     async def start_run(
         list_id: ListId,
-        body: VariationRunInput,
+        body: SupportedProductionRun,
         session: Annotated[WebSession, Depends(require_csrf)],
         idempotency_key: Key,
     ) -> VariationRunView:
         return await gateway.start_variation_run(session, list_id, body, idempotency_key)
+
+    @app.post(f"{prefix}/{{list_id}}/preparation", status_code=202)
+    async def prepare(
+        list_id: ListId,
+        session: Annotated[WebSession, Depends(require_csrf)],
+        if_match: Annotated[ListVersion, Header()],
+    ) -> ItemProductionPreparationView:
+        return await gateway.variation_preparation(session, list_id, if_match=if_match)
+
+    @app.get(f"{prefix}/{{list_id}}/preparation")
+    async def preparation(
+        list_id: ListId,
+        session: Annotated[WebSession, Depends(require_session)],
+    ) -> ItemProductionPreparationView:
+        return await gateway.variation_preparation(session, list_id)
 
     @app.get(f"{prefix}/runs/{{run_id}}")
     async def get_run(

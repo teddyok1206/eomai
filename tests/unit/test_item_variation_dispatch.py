@@ -73,6 +73,7 @@ def setup():
         commands=commands,
         queries=queries,
         documents=documents,
+        preparation=Mock(),
         enabled=True,
     )
     operators.inspect_operator.return_value = SimpleNamespace(

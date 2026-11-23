@@ -14,9 +14,13 @@ class ItemVariationListRecord(Base):
     __table_args__ = (
         CheckConstraint(
             "version >= 1 AND jsonb_typeof(input_json)='object' "
-            "AND input_json->>'schema_version'='item-variation-list-input/1.0' "
-            "AND jsonb_array_length(input_json->'targets') BETWEEN 1 AND 50 "
-            "AND octet_length(input_json::text) <= 131072",
+            "AND COALESCE(((input_json->>'schema_version'='item-variation-list-input/1.0' "
+            "AND jsonb_typeof(input_json->'targets')='array' "
+            "AND jsonb_array_length(input_json->'targets') BETWEEN 1 AND 50) "
+            "OR (input_json->>'schema_version'='item-production-list-input/2.0' "
+            "AND jsonb_typeof(input_json->'entries')='array' "
+            "AND jsonb_array_length(input_json->'entries') BETWEEN 1 AND 50)), false) "
+            "AND octet_length(input_json::text) <= 655360",
             name="ck_item_variation_list_input",
         ),
         Index(

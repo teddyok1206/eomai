@@ -1,5 +1,6 @@
 const RESOURCE = "/item-variation-lists";
 const MAX_TARGETS = 50;
+const MODE_LABELS = {NEW: "신규", SHALLOW: "Shallow 변형", DEEP: "Deep 변형"};
 
 export function variationTarget(value, label) {
   const target = {
@@ -33,10 +34,14 @@ export function createItemVariationLists({
   document, api, openDb, openLegacy, openResult, canUse, canStart = () => false, confirm,
 }) {
   const $ = id => document.getElementById(id);
-  let current = null, targets = [], pending = null, recent = [], cursor = null;
+  let current = null, entries = [], pending = null, recent = [], cursor = null;
   let active = false, busy = false, epoch = 0, saveRequest = null, selectedLegacy = null;
-  let run = null, runRequest = null, runTimer = null, loadingUnits = false;
+  let run = null, runRequest = null, runTimer = null, unitRequest = null;
+  let preparation = null, preparationTimer = null;
+  let unitLabels = new Map();
   const runStates = {QUEUED: "대기", ADMITTING: "준비 중", GENERATING: "제작 중", REGISTERED: "등록 완료", FAILED: "실패"};
+  const mode = () => $("variation-list-level").value;
+  const targets = () => entries.flatMap(entry => entry.source ? [entry.source] : []);
 
   function make(tag, text = "") {
     const element = document.createElement(tag);
@@ -57,17 +62,36 @@ export function createItemVariationLists({
   }
   function input() {
     return {
-      schema_version: "item-variation-list-input/1.0",
+      schema_version: "item-production-list-input/2.0",
       title: $("variation-list-title").value.trim(),
-      variation_level: $("variation-list-level").value,
-      targets,
+      mode: mode(),
+      guidance: guidance(),
+      entries: entries.map(({source}) => ({source, settings: null})),
+    };
+  }
+  function editable(saved) {
+    if (saved.schema_version === "item-production-list-input/2.0") {
+      return {schema_version: saved.schema_version, title: saved.title, mode: saved.mode,
+        guidance: saved.guidance ?? null, entries: saved.entries};
+    }
+    return {
+      schema_version: "item-production-list-input/2.0", title: saved.title,
+      mode: saved.variation_level,
+      guidance: null,
+      entries: saved.targets.map(source => ({source, settings: null})),
     };
   }
   function dirty() {
     return current
-      ? JSON.stringify(input()) !== JSON.stringify(current.input)
-      : Boolean(targets.length || $("variation-list-title").value.trim());
+      ? current.input.schema_version !== "item-production-list-input/2.0"
+        || JSON.stringify(input()) !== JSON.stringify(editable(current.input))
+      : Boolean(entries.length || $("variation-list-title").value.trim() || guidance());
   }
+  function guidance() {
+    return $("variation-list-guidance").value.normalize("NFC").replace(/\s+/gu, " ").trim() || null;
+  }
+  const configured = () => preparation?.state === "READY" && preparation.settings.length === entries.length
+    && preparation.list_id === current?.list_id && preparation.list_version === current?.version && !dirty();
   const runPending = () => run?.children.some(child => ["QUEUED", "ADMITTING", "GENERATING"].includes(child.state));
   const outputPending = () => run?.children.some(child => child.state === "REGISTERED"
     && !child.hwpx_error_code && !["SUCCEEDED", "FAILED"].includes(child.hwpx_state));
@@ -75,12 +99,12 @@ export function createItemVariationLists({
     && !["SUCCEEDED", "FAILED"].includes(run.merged_hwpx_state);
   function renderRun() {
     $("variation-run-panel").hidden = !current || (!canStart() && !run);
-    $("variation-run-start").disabled = busy || !current || !canStart() || dirty() || runPending();
-    $("variation-run-unit").disabled = busy || !canStart();
+    $("variation-run-start").disabled = busy || !current || !canStart() || !configured() || dirty() || runPending();
     const completed = run?.children.filter(child => child.state === "REGISTERED").length ?? 0;
     $("variation-run-summary").textContent = run
-      ? `${run.variation_level === "SHALLOW" ? "Shallow" : "Deep"} · ${completed}/${run.children.length}문항 등록`
-      : "저장한 목록으로 변형을 시작할 수 있습니다.";
+      ? `${MODE_LABELS[run.variation_level]} · ${completed}/${run.children.length}문항 등록`
+      : configured() ? "준비된 설정으로 최대 3문항씩 제작합니다."
+        : "설정이 준비되면 제작할 수 있습니다.";
     const merged = $("variation-merged-output");
     merged.replaceChildren();
     if (run?.merged_hwpx_state === "SUCCEEDED") {
@@ -94,11 +118,21 @@ export function createItemVariationLists({
       merged.append(make("small", "목록 순서대로 합본을 만드는 중입니다."));
     }
     $("variation-run-results").replaceChildren(...(run?.children || []).map(child => {
-      const row = make("li", `${child.ordinal}번 · ${child.source_label} · ${runStates[child.state]}`);
-      if (child.error_code) row.append(make("small",
-        child.error_code === "VARIATION_CURRICULUM_REQUIRED"
-          ? "원본 단원 없음: 기준 단원을 선택해 주세요."
-          : `기술 코드: ${child.error_code}`));
+      const row = make("li");
+      const heading = make("div");
+      heading.className = "variation-result-heading";
+      const badge = make("span", runStates[child.state] || "확인 필요");
+      badge.className = `status-badge ${child.state === "FAILED" ? "tone-danger" : child.state === "REGISTERED" ? "tone-success" : "tone-neutral"}`;
+      heading.append(make("strong", `${child.ordinal}번 · ${child.source_label}`), badge);
+      row.append(heading);
+      const code = child.error_code || child.preparation_error_code || child.hwpx_error_code;
+      if (code) {
+        const technical = make("details");
+        technical.className = "technical-details";
+        technical.append(make("summary", child.preparation_error_code && !child.error_code
+          ? "같은 요청을 다시 확인 중" : "오류 정보"), make("small", code));
+        row.append(technical);
+      }
       if (child.registration && openResult) {
         row.append(button("완성 문항 열기", async () => {
           try { await openResult(child.registration); }
@@ -110,13 +144,50 @@ export function createItemVariationLists({
         download.className = "button secondary";
         download.href = `/studio/api/v1/hwpx/builds/${encodeURIComponent(child.hwpx_build_id)}/download`;
         row.append(download);
-      } else if (child.hwpx_error_code) {
-        row.append(make("small", `HWPX 제작 실패 · ${child.hwpx_error_code}`));
-      } else if (child.registration) {
+      } else if (child.registration && !child.hwpx_error_code) {
         row.append(make("small", "HWPX 준비 중"));
       }
       return row;
     }));
+  }
+  function schedulePreparationPoll() {
+    clearTimeout(preparationTimer);
+    if (active && preparation?.state === "PREPARING") {
+      preparationTimer = setTimeout(() => { void refreshPreparation(); }, 5000);
+    }
+  }
+  async function refreshPreparation({start = false} = {}) {
+    if (!active || !current || !canStart() || (start && (busy || dirty()))) return;
+    const {list_id: id, version} = current, generation = epoch;
+    if (start) { busy = true; render(); }
+    try {
+      const view = await api(`${RESOURCE}/${encodeURIComponent(id)}/preparation`, start ? {
+        method: "POST", mutation: true, headers: {"If-Match": `"v${version}"`},
+      } : undefined);
+      if (active && epoch === generation && current?.list_id === id && current.version === version) {
+        preparation = view.list_version === version ? view : null;
+        if (!preparation) message("다른 창에서 목록이 바뀌었습니다. 저장한 목록을 다시 열어주세요.", true);
+      }
+    } catch (error) {
+      if (active && epoch === generation) message(`설정 준비 확인 실패: ${error.message}`, true);
+    } finally {
+      if (start) busy = false;
+      if (active && epoch === generation) { render(); schedulePreparationPoll(); }
+    }
+  }
+  function renderPreparation() {
+    const state = !dirty() ? preparation?.state : null;
+    const ready = state === "READY";
+    $("variation-prepare").disabled = busy || !canStart() || !current || dirty()
+      || ["PREPARING", "READY", "FAILED"].includes(state);
+    $("variation-preparation-message").textContent = !current || dirty()
+      ? "제작 목록을 먼저 저장해 주세요."
+      : state === "PREPARING" ? "출제 도우미가 문항별 설정을 채우고 있습니다."
+      : ready ? `${preparation.settings.length}문항의 설정을 준비했습니다. 목록에서 확인할 수 있습니다.`
+      : state === "FAILED" ? "설정을 준비하지 못했습니다. 목록을 수정해 저장한 뒤 다시 준비해 주세요."
+      : "출제 도우미가 문항을 만들기 전에 단원·난이도·자료 형식을 채웁니다.";
+    $("variation-preparation-error").hidden = state !== "FAILED";
+    $("variation-preparation-error-code").textContent = state === "FAILED" ? preparation.error_code : "";
   }
   function scheduleRunPoll() {
     clearTimeout(runTimer);
@@ -143,31 +214,47 @@ export function createItemVariationLists({
       if (generation === epoch && listId === current?.list_id) scheduleRunPoll();
     }
   }
-  async function loadRunUnits() {
-    const select = $("variation-run-unit");
-    if (loadingUnits || select.options.length > 1 || !canStart()) return;
-    loadingUnits = true;
-    try {
-      const outline = await api("/curriculum/editorial-outline");
-      for (const unit of outline?.units || []) {
-        if (!["LARGE", "MIDDLE"].includes(unit.level)) continue;
-        const option = make("option", `${unit.code} ${unit.label}`);
-        option.value = unit.key;
-        select.append(option);
-      }
-    } catch {
-      // The existing saved-list path stays usable when the curriculum is unavailable.
-    } finally {
-      loadingUnits = false;
-    }
+  function loadUnits() {
+    if (unitLabels.size) return Promise.resolve();
+    if (unitRequest === null) unitRequest = api("/curriculum/editorial-outline").then(outline => {
+      if (!outline?.units?.length) throw new Error("교육과정 목록을 불러오지 못했습니다.");
+      unitLabels = new Map(outline.units.map(unit => [unit.key, unit.label]));
+      if (active) render();
+    }).finally(() => { unitRequest = null; });
+    return unitRequest;
+  }
+  function showSettings(index) {
+    const settings = configured() ? preparation.settings[index] : null;
+    if (!settings) return;
+    $("variation-settings-title").textContent = `${index + 1}번 문항의 출제 설정`;
+    const label = (field, value) => Array.from($("draft-form").elements[field].options)
+      .find(option => option.value === String(value))?.textContent || "—";
+    const material = settings.material_requirement;
+    const pairs = [
+      ["단원", unitLabels.get(settings.curriculum_unit_key) || "분류 이름 불러오는 중"],
+      ["세부 주제", settings.topic || "—"],
+      ["과제 유형", label("task_type", settings.task_type)],
+      ["난이도", label("difficulty", settings.difficulty)],
+      ["자료 형식", label("material_form", material.form)],
+      ...(material.panel_count ? [["자료 수", label("material_panel_count", material.panel_count)]] : []),
+      ...(material.image_supporting_data ? [["그림과 별도 자료", label("image_supporting_data", material.image_supporting_data)]] : []),
+      ["출제 요구", settings.authoring_guidance],
+    ];
+    $("variation-settings-fields").replaceChildren(...pairs.flatMap(([key, value]) => [make("dt", key), make("dd", value)]));
+    $("variation-settings-dialog").showModal();
+  }
+  function addNew() {
+    if (busy || mode() !== "NEW") return;
+    if (entries.length === MAX_TARGETS) { message("한 목록에는 최대 50문항을 담을 수 있습니다.", true); return; }
+    entries = [...entries, {source: null, settings: null}];
+    render();
   }
   async function startRun() {
-    if (!active || busy || !current || dirty() || !canStart() || runPending()) return;
+    if (!active || busy || !current || !configured() || dirty() || !canStart() || runPending()) return;
     const listId = current.list_id;
     const body = {
-      schema_version: "item-variation-run-input/1.0",
+      schema_version: "item-production-run-input/2.0",
       list_version: current.version,
-      curriculum_fallback_key: $("variation-run-unit").value || null,
     };
     const fingerprint = JSON.stringify([listId, body]);
     if (runRequest?.fingerprint !== fingerprint) {
@@ -183,67 +270,92 @@ export function createItemVariationLists({
       if (generation !== epoch) return;
       run = view;
       runRequest = null;
-      message("변형 작업을 접수했습니다. 이 화면을 닫아도 작업은 계속됩니다.");
+      message("문항 제작을 접수했습니다. 이 화면을 닫아도 작업은 계속됩니다.");
       scheduleRunPoll();
     } catch (error) {
-      if (generation === epoch) message(`변형 시작 실패: ${error.message}`, true);
+      if (generation === epoch) message(`제작 시작 실패: ${error.message}`, true);
     } finally {
       busy = false;
       render();
     }
   }
   function order(index, offset) {
-    const reordered = [...targets];
+    const reordered = [...entries];
     [reordered[index], reordered[index + offset]] = [reordered[index + offset], reordered[index]];
-    targets = reordered;
+    entries = reordered;
     render();
   }
   function render() {
+    const ready = configured();
     const rows = $("variation-targets");
     rows.replaceChildren();
-    targets.forEach((target, index) => {
+    entries.forEach(({source}, index) => {
+      const settings = ready ? preparation.settings[index] : null;
       const row = make("tr");
       const number = make("th", `${index + 1}번`);
       number.scope = "row";
       const actions = make("td");
       const remove = button("빼기", () => {
-        targets = targets.filter((_, position) => position !== index);
+        entries = entries.filter((_, position) => position !== index);
         render();
       }, busy);
-      const select = button("1:1 원본 선택", () => {
-        selectedLegacy = target.item_revision_id;
-        render();
-      }, busy || selectedLegacy === target.item_revision_id);
       actions.append(
         button("위", () => order(index, -1), busy || index === 0),
-        button("아래", () => order(index, 1), busy || index === targets.length - 1),
-        remove, select,
+        button("아래", () => order(index, 1), busy || index === entries.length - 1),
+        remove,
       );
-      row.append(number, make("td", target.label), actions);
+      if (source) actions.append(button("1:1 원본 선택", () => {
+        selectedLegacy = source.item_revision_id;
+        render();
+      }, busy || selectedLegacy === source.item_revision_id));
+      const options = make("td");
+      if (settings) {
+        options.append(make("small", unitLabels.get(settings.curriculum_unit_key) || "설정 완료"),
+          button("설정 보기", () => showSettings(index), busy));
+      } else {
+        options.append(make("small", "미준비"));
+      }
+      row.append(number, make("td", source?.label || settings?.topic || "신규 문항"), options, actions);
       rows.append(row);
     });
-    $("variation-target-empty").hidden = targets.length > 0;
-    $("variation-target-count").textContent = `${targets.length}문항`;
+    $("variation-target-empty").hidden = entries.length > 0;
+    $("variation-target-count").textContent = `${entries.length}문항`;
     $("variation-target-pending").hidden = !pending;
     $("variation-target-pending-name").textContent = pending?.label || "";
     $("variation-target-accept").disabled = busy;
     $("variation-target-cancel").disabled = busy;
     $("variation-list-title").disabled = busy;
+    $("variation-list-guidance").disabled = busy;
+    $("variation-guidance-label").textContent = mode() === "NEW" ? "출제 요청" : "추가 요청 (선택)";
+    $("variation-list-guidance").placeholder = mode() === "NEW"
+      ? "예: 지구시스템의 상호작용을 묻는 개념형 2문항" : "예: 원본 난이도는 유지하고 상황을 바꿔주세요";
     $("variation-list-level").disabled = busy;
+    for (const option of $("variation-list-level").options) {
+      option.disabled = Boolean(entries.length && (option.value === "NEW") !== (mode() === "NEW"));
+    }
+    $("variation-level-guide").hidden = mode() === "NEW";
     $("variation-list-new").disabled = busy;
     $("variation-list-db").disabled = busy;
-    $("variation-list-save").disabled = busy || !targets.length || !$("variation-list-title").value.trim() || !dirty();
-    $("variation-list-legacy").disabled = busy || !targets.some(value => value.item_revision_id === selectedLegacy);
+    $("variation-list-db").hidden = mode() === "NEW";
+    $("variation-list-add-new").hidden = mode() !== "NEW";
+    $("variation-list-add-new").disabled = busy || entries.length === MAX_TARGETS;
+    $("variation-list-save").disabled = busy || !entries.length || !$("variation-list-title").value.trim() || !dirty();
+    $("variation-list-legacy").hidden = mode() === "NEW";
+    $("variation-list-legacy").disabled = busy || !targets().some(value => value.item_revision_id === selectedLegacy);
     const saved = $("variation-lists-saved");
+    $("variation-lists-empty").hidden = recent.length > 0;
     saved.replaceChildren(...recent.map(value => {
       const row = make("li");
-      const open = button(`${value.title} · ${value.target_count}문항`, () => openSaved(value.list_id), busy);
+      const open = button("", () => openSaved(value.list_id), busy);
+      open.classList.add("variation-saved-button");
+      open.append(make("strong", value.title), make("small", `${MODE_LABELS[value.variation_level] || "변형"} · ${value.target_count}문항`));
       open.setAttribute("aria-pressed", String(current?.list_id === value.list_id));
       row.append(open);
       return row;
     }));
     $("variation-lists-more").hidden = !cursor;
     $("variation-lists-more").disabled = busy;
+    renderPreparation();
     renderRun();
   }
   async function refresh({append = false} = {}) {
@@ -262,23 +374,30 @@ export function createItemVariationLists({
     }
   }
   function load(view) {
+    if (current?.list_id !== view.list_id || current?.version !== view.version) {
+      preparation = null;
+      clearTimeout(preparationTimer);
+    }
     if (current?.list_id !== view.list_id) {
       run = null;
       runRequest = null;
     }
     current = view;
-    targets = [...view.input.targets];
-    $("variation-list-title").value = view.input.title;
-    $("variation-list-level").value = view.input.variation_level;
+    const saved = editable(view.input);
+    entries = [...saved.entries];
+    $("variation-list-title").value = saved.title;
+    $("variation-list-level").value = saved.mode;
+    $("variation-list-guidance").value = saved.guidance || "";
     selectedLegacy = null;
     saveRequest = null;
   }
   function acceptTarget() {
     if (!pending) return;
+    if (mode() === "NEW") { message("원본은 변형 목록에만 담을 수 있습니다.", true); return; }
     try {
-      const next = addVariationTarget(targets, pending);
-      message(next === targets ? "이미 이 목록에 담긴 문항입니다." : "문항을 담았습니다. 목록 저장을 눌러 확정해 주세요.");
-      targets = next;
+      const previous = targets(), next = addVariationTarget(previous, pending);
+      if (next !== previous) entries = [...entries, {source: pending, settings: null}];
+      message(next === previous ? "이미 이 목록에 담긴 문항입니다." : "원본을 담았습니다. 목록 저장을 눌러 확정해 주세요.");
       pending = null;
     } catch (error) {
       message(error.message, true);
@@ -302,7 +421,10 @@ export function createItemVariationLists({
       const view = await api(`${RESOURCE}/${encodeURIComponent(id)}`);
       if (epoch !== generation) return;
       load(view);
-      if (canStart()) void refreshRun({latest: true});
+      if (canStart()) {
+        void refreshRun({latest: true});
+        void refreshPreparation();
+      }
       if (pending) acceptTarget();
       else message("저장한 목록을 열었습니다.");
     } catch (error) {
@@ -316,14 +438,17 @@ export function createItemVariationLists({
     if (busy || !mayDiscard()) return;
     current = null;
     run = null;
+    preparation = null;
     runRequest = null;
     ++epoch;
     clearTimeout(runTimer);
-    targets = [];
+    clearTimeout(preparationTimer);
+    entries = [];
     selectedLegacy = null;
     saveRequest = null;
     $("variation-list-title").value = "";
     $("variation-list-level").value = "SHALLOW";
+    $("variation-list-guidance").value = "";
     if (pending) acceptTarget();
     else message("새 목록을 작성하세요.");
     render();
@@ -331,22 +456,27 @@ export function createItemVariationLists({
   }
   async function save(event) {
     event.preventDefault();
-    if (busy || !canUse() || !targets.length || !dirty()) return;
+    if (busy || !canUse() || !entries.length || !dirty()) return;
     const body = input(), before = current;
+    if ((body.mode === "NEW" || body.guidance) && (body.guidance?.length || 0) < 10) {
+      message("만들고 싶은 문항이나 추가 요청을 10자 이상 적어주세요.", true);
+      $("variation-list-guidance").focus();
+      return;
+    }
     const fingerprint = JSON.stringify([before?.list_id, before?.version, body]);
     if (saveRequest?.fingerprint !== fingerprint) {
       saveRequest = {fingerprint, key: `studio:variation:${globalThis.crypto.randomUUID()}`};
     }
     busy = true;
     render();
-    message("변형 목록을 저장하고 있습니다.");
+    message("제작 목록을 저장하고 있습니다.");
     try {
       const headers = {"Idempotency-Key": saveRequest.key};
       if (before) headers["If-Match"] = `"v${before.version}"`;
       const path = before ? `${RESOURCE}/${encodeURIComponent(before.list_id)}` : RESOURCE;
       const value = await api(path, {method: before ? "PUT" : "POST", mutation: true, headers, body});
       load(value);
-      message("변형 목록을 저장했습니다.");
+      message("목록을 저장했습니다. 다음으로 ‘설정 준비’를 누르세요.");
       await refresh();
     } catch (error) {
       message(error.code === "ITEM_VARIATION_LIST_VERSION_STALE"
@@ -358,7 +488,7 @@ export function createItemVariationLists({
     }
   }
   async function legacy() {
-    const target = targets.find(value => value.item_revision_id === selectedLegacy);
+    const target = targets().find(value => value.item_revision_id === selectedLegacy);
     if (busy || !target) return;
     busy = true;
     render();
@@ -370,6 +500,9 @@ export function createItemVariationLists({
   $("variation-list-form").addEventListener("input", render);
   $("variation-list-new").addEventListener("click", newList);
   $("variation-list-db").addEventListener("click", openDb);
+  $("variation-list-add-new").addEventListener("click", addNew);
+  $("variation-settings-close").addEventListener("click", () => $("variation-settings-dialog").close());
+  $("variation-prepare").addEventListener("click", () => { void refreshPreparation({start: true}); });
   $("variation-target-accept").addEventListener("click", acceptTarget);
   $("variation-target-cancel").addEventListener("click", () => { pending = null; render(); });
   $("variation-lists-more").addEventListener("click", () => refresh({append: true}));
@@ -381,10 +514,18 @@ export function createItemVariationLists({
       active = true;
       render();
       void refresh();
-      void loadRunUnits();
-      if (current && canStart()) void refreshRun({latest: true});
+      void loadUnits().catch(() => {});
+      if (current && canStart()) {
+        void refreshRun({latest: true});
+        void refreshPreparation();
+      }
     },
-    close() { active = false; clearTimeout(runTimer); },
+    close() {
+      active = false;
+      clearTimeout(runTimer);
+      clearTimeout(preparationTimer);
+      if ($("variation-settings-dialog").open) $("variation-settings-dialog").close();
+    },
     select(value, label) {
       if (!canUse()) return false;
       pending = variationTarget(value, label);

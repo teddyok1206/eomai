@@ -194,14 +194,27 @@ const variation = createItemVariationLists({document, canUse: () => true, canSta
       if (!fixture.variationRun) throw Object.assign(Error('없음'), {code:'ITEM_VARIATION_RUN_NOT_FOUND'});
       return structuredClone(fixture.variationRun);
     }
+    if (path === listPath + '/preparation') {
+      const current = fixture.variationSaved;
+      if (options.method === 'POST') {
+        assertFixture(options.mutation && options.headers['If-Match'] === '"v' + current.version + '"', 'prepare exact version');
+        fixture.variationPreparedVersion = current.version;
+      }
+      const ready = fixture.variationPreparedVersion === current.version;
+      return {list_id: listId, list_version: current.version, state: ready ? 'READY' : 'NOT_STARTED',
+        settings: ready ? current.input.entries.map(() => ({curriculum_unit_key: 'eom.is.large.1',
+          topic: '측정', task_type: 'conceptual', difficulty: 'medium', authoring_guidance: '서로 다른 상황에서 측정값을 비교합니다.',
+          material_requirement: {form: 'TEXT', panel_count: null, image_supporting_data: null}})) : []};
+    }
     if (path === listPath + '/runs') {
       assertFixture(fixture.variationSaved.version === options.body.list_version, 'pinned list version');
-      assertFixture(options.body.curriculum_fallback_key === 'eom.is.large.1', 'explicit unit');
+      assertFixture(fixture.variationPreparedVersion === options.body.list_version, 'prepared settings required');
+      assertFixture(options.body.schema_version === 'item-production-run-input/2.0', 'configured production');
       assertFixture(Boolean(options.headers['Idempotency-Key']), 'idempotent order');
       const current = fixture.variationSaved.input;
-      fixture.variationRun = {run_id: runId, list_id: listId, variation_level: current.variation_level,
+      fixture.variationRun = {run_id: runId, list_id: listId, variation_level: current.mode,
         merged_hwpx_state: 'SUCCEEDED',
-        children: current.targets.map((target, index) => ({ordinal: index+1, source_label: target.label,
+        children: current.entries.map(({source}, index) => ({ordinal: index+1, source_label: source.label,
           hwpx_build_id: 'hwpxbuild_' + String(index+1).repeat(32), hwpx_state: 'SUCCEEDED',
           state: 'REGISTERED', registration: {item_id: 'item_' + 'e'.repeat(32),
             item_revision_id: 'itemrev_' + 'f'.repeat(32)}}))};
@@ -211,7 +224,8 @@ const variation = createItemVariationLists({document, canUse: () => true, canSta
     const previous = fixture.variationSaved;
     if (!options.method) {
       if (path.endsWith(listId)) return structuredClone(previous);
-      return {values: previous ? [{list_id: listId, title: previous.input.title, target_count: previous.input.targets.length}] : [], next_cursor: null};
+      return {values: previous ? [{list_id: listId, title: previous.input.title, variation_level: previous.input.mode,
+        target_count: previous.input.entries.length}] : [], next_cursor: null};
     }
     const key = options.headers['Idempotency-Key'];
     (fixture.variationKeys ||= []).push(key);
@@ -430,9 +444,9 @@ try {
   await page.getByRole('button', {name: '목록 저장'}).click();
   assert.match(await page.locator('#variation-list-message').innerText(), /응답 유실/u);
   await page.getByRole('button', {name: '목록 저장'}).click();
-  await page.getByRole('button', {name: '합성 변형 목록 · 1문항'}).waitFor();
+  await page.getByRole('button', {name: /합성 변형 목록.*1문항/u}).waitFor();
   assert.equal(await page.evaluate(() => new Set(dbFixture.variationKeys).size), 1);
-  await page.getByRole('button', {name: 'DB에서 문항 선택'}).click();
+  await page.getByRole('button', {name: 'DB에서 원본 고르기'}).click();
   await page.locator('#item-db-approval').selectOption('');
 
   // Published items keep exact Graph pointers and open through the existing item preview.
@@ -451,16 +465,23 @@ try {
   assert.match(await page.locator("#item-db-detail").innerText(), /합성 시험 17번/);
   assert.equal(await page.getByRole("button", {name: "1:1 기출변형", exact: true}).count(), 0);
   await page.getByRole("button", {name: "변형 목록에 담기", exact: true}).click();
-  await page.getByRole('button', {name: '합성 변형 목록 · 1문항'}).click();
+  await page.getByRole('button', {name: /합성 변형 목록.*1문항/u}).click();
   assert.deepEqual(await page.locator('#variation-targets th').allTextContents(), ['1번', '2번']);
   await page.locator('#variation-targets tr').nth(1).getByRole('button', {name: '위', exact: true}).click();
   await page.getByRole('button', {name: '목록 저장'}).click();
-  await page.getByRole('button', {name: '합성 변형 목록 · 2문항'}).waitFor();
-  assert.equal(await page.evaluate(() => dbFixture.variationSaved.input.targets[0].item_revision_id), await page.evaluate(() => dbFixture.graph.item_revision_id));
+  await page.getByRole('button', {name: /합성 변형 목록.*2문항/u}).waitFor();
+  assert.equal(await page.evaluate(() => dbFixture.variationSaved.input.entries[0].source.item_revision_id), await page.evaluate(() => dbFixture.graph.item_revision_id));
   assert.equal(await page.locator('#variation-list-level').inputValue(), 'DEEP');
-  await page.locator('#variation-run-unit').selectOption('eom.is.large.1');
-  await page.getByRole('button', {name: '변형 시작', exact: true}).click();
-  await page.getByText('Deep · 2/2문항 등록', {exact: true}).waitFor();
+  const start = page.getByRole('button', {name: '제작 시작', exact: true});
+  assert.equal(await start.isDisabled(), true);
+  await page.getByRole('button', {name: '설정 준비', exact: true}).click();
+  await page.getByText(/2문항의 설정을 준비/u).waitFor();
+  await page.getByRole('button', {name: '설정 보기', exact: true}).first().click();
+  const settings = page.getByRole('dialog', {name: '1번 문항의 출제 설정'});
+  assert.match(await settings.innerText(), /통합과학 단원/u);
+  await settings.getByRole('button', {name: '닫기'}).click();
+  await start.click();
+  await page.getByText('Deep 변형 · 2/2문항 등록', {exact: true}).waitFor();
   assert.equal(await page.getByRole('link', {name:'HWPX 다운로드', exact:true}).count(), 2);
   assert.equal(await page.getByRole('link', {name:'합본 HWPX 다운로드'}).getAttribute('href'),
     '/studio/api/v1/item-variation-lists/runs/variationrun_' + 'e'.repeat(32) + '/hwpx');
@@ -469,7 +490,7 @@ try {
   await page.locator('#variation-targets tr').first().getByRole('button', {name: '1:1 원본 선택'}).click();
   await page.getByRole("button", {name: "선택한 기출을 기존 1:1로 열기"}).click();
   assert.equal(await page.evaluate(() => window.dbFixture.variations.length), 1);
-  await page.getByRole('button', {name: 'DB에서 문항 선택'}).click();
+  await page.getByRole('button', {name: 'DB에서 원본 고르기'}).click();
   await page.getByRole("button", {name: "같은 연도·월 찾기"}).click();
   assert.equal(await page.locator("#item-db-graph-number").inputValue(), "");
   await rows.first().getByRole("button").click();

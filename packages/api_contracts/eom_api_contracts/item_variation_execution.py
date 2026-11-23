@@ -11,7 +11,12 @@ from pydantic import Field, model_validator
 from referencing import Registry, Resource
 
 from eom_api_contracts.common import ApiModel, UtcDatetime
-from eom_api_contracts.item_variation_lists import ItemVariationTarget, VariationLevel
+from eom_api_contracts.item_variation_lists import (
+    ItemAuthoringSettings,
+    ItemProductionMode,
+    ItemVariationTarget,
+    VariationLevel,
+)
 from eom_api_contracts.workflows import WorkflowExpectedResolutionV1
 
 VariationRunId = Annotated[str, Field(pattern=r"^variationrun_[0-9a-f]{32}$")]
@@ -53,14 +58,63 @@ class ItemVariationRunInput(ApiModel):
         return self
 
 
+_PRODUCTION_RUN_VALIDATOR = Draft202012Validator(
+    json.loads(
+        _SCHEMA_ROOT.joinpath("item-production-run-input-v2.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+)
+
+
+class ItemProductionRunInput(ApiModel):
+    schema_version: Literal["item-production-run-input/2.0"]
+    list_version: int = Field(strict=True, ge=1)
+
+    @model_validator(mode="after")
+    def validate_run_wire(self) -> Self:
+        if not _PRODUCTION_RUN_VALIDATOR.is_valid(self.model_dump(mode="json")):
+            raise ValueError("invalid configured Item production run")
+        return self
+
+
+SupportedItemProductionRun = Annotated[
+    ItemVariationRunInput | ItemProductionRunInput, Field(discriminator="schema_version")
+]
+
+
+class ItemProductionPreparationView(ApiModel):
+    list_id: str = Field(pattern=r"^variationlist_[0-9a-f]{32}$")
+    list_version: int = Field(ge=1)
+    state: Literal["NOT_STARTED", "PREPARING", "READY", "FAILED"]
+    settings: tuple[ItemAuthoringSettings, ...] = Field(default=(), max_length=50)
+    error_code: str | None = None
+
+
+class ItemProductionPreparationRef(ApiModel):
+    workflow_id: VariationWorkflowId
+    artifact_revision_id: str = Field(pattern=r"^rev_[0-9a-f]{32}$")
+    artifact_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+
 class ItemVariationRunControls(ApiModel):
     """Server-selected release and accepted authentication references, never credentials."""
 
     expected_resolution: WorkflowExpectedResolutionV1
-    input: ItemVariationRunInput
+    input: SupportedItemProductionRun
     session_id: str = Field(pattern=r"^apisession_[0-9a-f]{32}$")
     request_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,127}$")
     authenticated_at: UtcDatetime
+    corpus_key: Literal["integrated-science-textbooks"] | None = None
+    preparation: ItemProductionPreparationRef | None = None
+
+    @model_validator(mode="after")
+    def require_configured_corpus(self) -> Self:
+        if isinstance(self.input, ItemProductionRunInput) != (self.corpus_key is not None):
+            raise ValueError("configured orders must pin the verified textbook corpus")
+        if isinstance(self.input, ItemProductionRunInput) != (self.preparation is not None):
+            raise ValueError("configured orders must pin their successful settings artifact")
+        return self
 
 
 class ItemVariationRunChildView(ApiModel):
@@ -72,6 +126,8 @@ class ItemVariationRunChildView(ApiModel):
     hwpx_build_id: VariationBuildId | None = None
     hwpx_state: VariationHwpxState | None = None
     hwpx_error_code: str | None = None
+    settings: ItemAuthoringSettings | None = None
+    preparation_error_code: str | None = None
 
 
 class ItemVariationRunView(ApiModel):
@@ -79,7 +135,7 @@ class ItemVariationRunView(ApiModel):
     list_id: str = Field(pattern=r"^variationlist_[0-9a-f]{32}$")
     list_version: int = Field(ge=1)
     title: str = Field(min_length=1, max_length=120)
-    variation_level: VariationLevel
+    variation_level: ItemProductionMode
     created_at: UtcDatetime
     children: tuple[ItemVariationRunChildView, ...] = Field(min_length=1, max_length=50)
     merged_hwpx_state: Literal["REQUESTED", "SUCCEEDED", "FAILED"] | None = None
@@ -102,6 +158,23 @@ class ItemVariationAdmission(ApiModel):
             raise ValueError("admission key differs from the run and ordinal")
         if not _ADMISSION_VALIDATOR.is_valid(self.model_dump(mode="json")):
             raise ValueError("invalid item variation admission")
+        return self
+
+
+class ItemProductionAdmission(ApiModel):
+    run_id: VariationRunId
+    ordinal: int = Field(strict=True, ge=1, le=50)
+    mode: ItemProductionMode
+    source: ItemVariationTarget | None
+    settings: ItemAuthoringSettings
+    admission_key: VariationAdmissionKey
+
+    @model_validator(mode="after")
+    def validate_admission_identity(self) -> Self:
+        if self.admission_key != variation_admission_key(self.run_id, self.ordinal):
+            raise ValueError("admission key differs from the run and ordinal")
+        if (self.mode == "NEW") != (self.source is None):
+            raise ValueError("only a variation may have an original Item")
         return self
 
 

@@ -7,7 +7,7 @@ import unicodedata
 from datetime import datetime, timedelta
 from enum import StrEnum
 from itertools import pairwise
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from eom_catalog_contracts import (
     AnchorId,
@@ -79,7 +79,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -103,6 +105,11 @@ from eom_workflow.document_review import (
 from eom_workflow.inference_transfer import (
     InferenceTransferPairWorkerRequest,
     InferenceTransferPairWorkerRequestV11,
+)
+from eom_workflow.item_production_settings import (
+    ItemProductionSettingsOutput,
+    ItemProductionSettingsWork,
+    ItemProductionSettingsWorkerRequest,
 )
 from eom_workflow.kakao_concept_request import KakaoConceptWorkerRequest
 from eom_workflow.material_learning_request import (
@@ -495,6 +502,7 @@ class WorkflowRequest(FrozenModel):
         "PDF_DOCUMENT_REVIEW_REQUEST",
         "PAIRED_DOCUMENT_REVIEW_REQUEST",
         "EXTERNAL_ITEM_LEARNING_REQUEST",
+        "ITEM_PRODUCTION_SETTINGS_REQUEST",
     ]
     image_mode: Literal["skip", "required"]
     content_pack: ContentPackSelection | None = None
@@ -537,14 +545,37 @@ class WorkflowRequest(FrozenModel):
     external_item_learning_work: CreativeLearningWorkInput | None = None
     legacy_editorial_compatibility_request: LegacyItemEditorialCompatibilityRequest | None = None
     customer_support_case: CustomerSupportCase | None = None
+    item_production_settings: ItemProductionSettingsWork | None = None
     pdf_document_review_request: PdfDocumentReviewRequest | None = None
     document_review_textbook_evidence: ReviewTextbookEvidence | None = None
     paired_document_review_request: (
         PairedDocumentReviewRequestV2 | PairedDocumentReviewRequest | None
     ) = None
 
+    @model_serializer(mode="wrap")
+    def preserve_historical_request_wire(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        # Existing request hashes and retrieval bindings include explicit JSON nulls.
+        # Never add the new settings key to those historical request documents.
+        document = cast(dict[str, Any], handler(self))
+        if self.item_production_settings is None:
+            document.pop("item_production_settings", None)
+        return document
+
     @model_validator(mode="after")
     def validate_catalog_request(self) -> WorkflowRequest:
+        if self.request_name == "ITEM_PRODUCTION_SETTINGS_REQUEST":
+            if (
+                self.item_production_settings is None
+                or self.image_mode != "skip"
+                or self.model_fields_set
+                - {"request_name", "image_mode", "item_production_settings"}
+            ):
+                raise ValueError("settings preparation accepts only its exact work input")
+            return self
+        if self.item_production_settings is not None:
+            raise ValueError("only settings preparation may include its work input")
         if self.request_name == "EXTERNAL_ITEM_LEARNING_REQUEST":
             if (
                 self.external_item_learning_work is None
@@ -899,6 +930,7 @@ class WorkflowRequest(FrozenModel):
         self,
     ) -> (
         WorkerRequest
+        | ItemProductionSettingsWorkerRequest
         | KnowledgeAnalysisWorkerRequest
         | LegacyItemExtractionWorkerRequest
         | ExternalItemLearningWorkerRequest
@@ -910,6 +942,8 @@ class WorkflowRequest(FrozenModel):
         | PairedDocumentReviewWorkerRequestV3
         | PairedDocumentReviewWorkerRequest
     ):
+        if self.item_production_settings is not None:
+            return ItemProductionSettingsWorkerRequest(work=self.item_production_settings)
         if self.external_item_learning_work is not None:
             return ExternalItemLearningWorkerRequest(work_input=self.external_item_learning_work)
         if self.paired_document_review_request is not None:
@@ -958,6 +992,8 @@ class WorkflowRequest(FrozenModel):
             raise ValueError("PDF document review worker request is missing its pinned request")
         if self.request_name == "PAIRED_DOCUMENT_REVIEW_REQUEST":
             raise ValueError("paired document review worker request is missing its pinned request")
+        if self.request_name == "ITEM_PRODUCTION_SETTINGS_REQUEST":
+            raise ValueError("settings preparation is missing its pinned work input")
         return WorkerRequest(request_name=self.request_name, image_mode=self.image_mode)
 
 
@@ -1153,6 +1189,7 @@ class RoleWorkerInput(FrozenModel):
         "workflow-role/1.39.0",
         "workflow-role/1.40.0",
         "workflow-role/1.41.0",
+        "workflow-role/1.42.0",
     ] = "workflow-role/1.0.1"
     job_id: JobId
     workflow_id: WorkflowId
@@ -1161,6 +1198,7 @@ class RoleWorkerInput(FrozenModel):
     role: Literal["authoring", "image", "review", "item_management", "support"]
     request: (
         WorkerRequest
+        | ItemProductionSettingsWorkerRequest
         | KnowledgeAnalysisWorkerRequest
         | LegacyItemExtractionWorkerRequest
         | ExternalItemLearningWorkerRequest
@@ -1187,6 +1225,7 @@ class RoleWorkerInput(FrozenModel):
         cls, value: object
     ) -> (
         WorkerRequest
+        | ItemProductionSettingsWorkerRequest
         | KnowledgeAnalysisWorkerRequest
         | LegacyItemExtractionWorkerRequest
         | ExternalItemLearningWorkerRequest
@@ -1208,6 +1247,8 @@ class RoleWorkerInput(FrozenModel):
             value = value.model_dump(mode="json")
         if not isinstance(value, dict):
             raise ValueError("worker request must be an object")
+        if value.get("request_name") == "ITEM_PRODUCTION_SETTINGS_REQUEST":
+            return ItemProductionSettingsWorkerRequest.model_validate(value)
         if value.get("request_name") == "KNOWLEDGE_ANALYSIS_REQUEST":
             return KnowledgeAnalysisWorkerRequest.model_validate(value)
         if value.get("request_name") == "LEGACY_ITEM_EXTRACTION_REQUEST":
@@ -1388,6 +1429,7 @@ class RoleResultBase(FrozenModel):
         "workflow-role/1.39.0",
         "workflow-role/1.40.0",
         "workflow-role/1.41.0",
+        "workflow-role/1.42.0",
     ] = "workflow-role/1.0.1"
     job_id: JobId
     workflow_id: WorkflowId
@@ -1395,6 +1437,12 @@ class RoleResultBase(FrozenModel):
     status: Literal["ok"] = "ok"
     artifact: ArtifactSpec
     completed_at: UtcDatetime
+
+
+class ItemProductionSettingsRoleResult(RoleResultBase):
+    protocol_version: Literal["workflow-role/1.42.0"] = "workflow-role/1.42.0"
+    role: Literal["authoring"] = "authoring"
+    output: ItemProductionSettingsOutput
 
 
 class KakaoConceptRoleResultHeader(RoleResultBase):
@@ -3266,4 +3314,5 @@ RoleResult = (
     | PairedDocumentReviewRoleResultV3
     | PairedDocumentReviewRoleResultV4
     | KakaoConceptRoleResultHeader
+    | ItemProductionSettingsRoleResult
 )

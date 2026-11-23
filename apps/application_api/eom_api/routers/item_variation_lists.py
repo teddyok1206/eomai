@@ -3,11 +3,15 @@
 from typing import Annotated
 
 from eom_api_contracts import ListResponse, SingleResponse
-from eom_api_contracts.item_variation_execution import ItemVariationRunInput, ItemVariationRunView
+from eom_api_contracts.item_variation_execution import (
+    ItemProductionPreparationView,
+    ItemVariationRunView,
+    SupportedItemProductionRun,
+)
 from eom_api_contracts.item_variation_lists import (
-    ItemVariationListInput,
     ItemVariationListSummary,
     ItemVariationListView,
+    SupportedItemProductionList,
 )
 from eom_hwpx_contracts.variation_merge import VariationHwpxDownloadRequest
 from eom_operator_identity import PermissionKey
@@ -38,7 +42,7 @@ RunId = Annotated[str, Path(pattern=r"^variationrun_[0-9a-f]{32}$")]
 def create_list(
     request: Request,
     response: Response,
-    body: ItemVariationListInput,
+    body: SupportedItemProductionList,
     authentication: Auth,
     item_read: ItemRead,
     idempotency_key: IdempotencyKey,
@@ -107,7 +111,7 @@ def replace_list(
     request: Request,
     response: Response,
     list_id: ListId,
-    body: ItemVariationListInput,
+    body: SupportedItemProductionList,
     authentication: Auth,
     item_read: ItemRead,
     expected_version: ExpectedVersion,
@@ -119,6 +123,54 @@ def replace_list(
     )
     response.headers["ETag"] = etag(result.version)
     return one(request, result)
+
+
+@router.post(
+    "/{list_id}/preparation",
+    status_code=202,
+    operation_id="item_production_preparation_start",
+    response_model=SingleResponse[ItemProductionPreparationView],
+    dependencies=_PERMISSION,
+    openapi_extra={
+        "x-eom-additional-permissions": [
+            PermissionKey.ITEM_READ.value,
+            PermissionKey.KNOWLEDGE_GRAPH_RETRIEVE.value,
+        ]
+    },
+)
+def prepare_list(
+    request: Request,
+    list_id: ListId,
+    authentication: Auth,
+    item_read: ItemRead,
+    graph_read: GraphRead,
+    expected_version: ExpectedVersion,
+) -> SingleResponse[ItemProductionPreparationView]:
+    del authentication, item_read, graph_read
+    value = request.app.state.services.item_production_preparation.prepare(
+        context(request).actor(), list_id=list_id, list_version=expected_version
+    )
+    return one(request, value)
+
+
+@router.get(
+    "/{list_id}/preparation",
+    operation_id="item_production_preparation_read",
+    response_model=SingleResponse[ItemProductionPreparationView],
+    dependencies=_PERMISSION,
+    openapi_extra=_ADDITIONAL,
+)
+def read_preparation(
+    request: Request,
+    list_id: ListId,
+    authentication: Auth,
+    item_read: ItemRead,
+) -> SingleResponse[ItemProductionPreparationView]:
+    del authentication, item_read
+    value = request.app.state.services.item_production_preparation.read(
+        context(request).actor().actor_id, list_id
+    )
+    return one(request, value)
 
 
 @router.post(
@@ -138,7 +190,7 @@ def replace_list(
 def start_run(
     request: Request,
     list_id: ListId,
-    body: ItemVariationRunInput,
+    body: SupportedItemProductionRun,
     authentication: Auth,
     item_read: ItemRead,
     graph_read: GraphRead,

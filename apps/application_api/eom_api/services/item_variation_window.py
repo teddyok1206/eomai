@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Literal
 
 from eom_api_contracts.item_variation_execution import (
+    ItemProductionAdmission,
     ItemVariationAdmission,
     ItemVariationIndividualOutput,
     ItemVariationRegistration,
@@ -13,11 +14,12 @@ from eom_api_contracts.item_variation_execution import (
 
 MAX_ACTIVE_VARIATIONS = 3
 GenerationState = Literal["QUEUED", "ADMITTING", "GENERATING", "REGISTERED", "FAILED"]
+SupportedAdmission = ItemVariationAdmission | ItemProductionAdmission
 
 
 @dataclass(frozen=True, slots=True)
 class VariationWindowEntry:
-    admission: ItemVariationAdmission
+    admission: SupportedAdmission
     state: GenerationState
     claim_until: datetime | None = None
 
@@ -32,7 +34,7 @@ def choose_variation_admissions(
     ordered_entries: Iterable[VariationWindowEntry],
     *,
     now: datetime,
-) -> tuple[ItemVariationAdmission, ...]:
+) -> tuple[SupportedAdmission, ...]:
     """Called within the allocator transaction, over one ordered global snapshot.
 
     Expired admissions already consume capacity: reissue the same command first.
@@ -40,8 +42,8 @@ def choose_variation_admissions(
     """
     if now.utcoffset() is None:
         raise ValueError("observed time must be timezone-aware")
-    expired: list[ItemVariationAdmission] = []
-    next_queued: list[ItemVariationAdmission] = []
+    expired: list[SupportedAdmission] = []
+    next_queued: list[SupportedAdmission] = []
     seen: set[tuple[str, int]] = set()
     active = 0
     for entry in ordered_entries:
@@ -62,7 +64,7 @@ def choose_variation_admissions(
 
 
 def ordered_variation_assembly(
-    admitted: tuple[ItemVariationAdmission, ...],
+    admitted: tuple[SupportedAdmission, ...],
     outputs: Iterable[tuple[int, ItemVariationIndividualOutput]],
 ) -> tuple[ItemVariationRegistration, ...] | None:
     """Return only a complete, distinct set of registered results in original order."""
@@ -76,7 +78,14 @@ def ordered_variation_assembly(
     items: set[str] = set()
     workflows: set[str] = set()
     builds: set[str] = set()
-    source_ids = {child.target.item_id for child in admitted}
+    source_ids = {
+        source.item_id
+        for child in admitted
+        if (
+            source := (child.source if isinstance(child, ItemProductionAdmission) else child.target)
+        )
+        is not None
+    }
     for ordinal, output in outputs:
         item = output.registration
         if (

@@ -9,7 +9,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urldefrag
+from urllib.parse import urldefrag, urlsplit
 
 from jsonschema import Draft202012Validator
 
@@ -181,7 +181,7 @@ def audit_references(documents: tuple[SchemaDocument, ...]) -> int:
             target_uri, fragment = urldefrag(ref)
             if not target_uri:
                 target = document
-            elif "://" in target_uri:
+            elif urlsplit(target_uri).scheme:
                 try:
                     target = by_id[target_uri]
                 except KeyError as exc:

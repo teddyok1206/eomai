@@ -5,23 +5,34 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from eom_api_contracts.item_variation_execution import (
+    ItemProductionAdmission,
+    ItemProductionRunInput,
     ItemVariationRegistration,
     ItemVariationRunControls,
-    ItemVariationRunInput,
     ItemVariationRunView,
+    SupportedItemProductionRun,
 )
+from eom_api_contracts.item_variation_lists import ItemProductionListInput
+from eom_api_contracts.workflows import WorkflowStartRequest
 from eom_catalog_contracts import (
     IntegratedScienceCurriculumContractError,
-    resolve_integrated_science_curriculum_scope,
 )
 from eom_catalog_contracts.item_origin import OriginItemRevisionPointer
 from eom_catalog_contracts.registered_item_variation_source import RegisteredVariationSelectionQuery
 from eom_content_pack import ContentPackError
 from eom_identity_service.service import OperatorService
-from eom_operator_identity import ActorContext, ActorSource, ActorType, OperatorStatus
+from eom_operator_identity import (
+    ActorContext,
+    ActorSource,
+    ActorType,
+    OperatorStatus,
+    PermissionKey,
+)
 from eom_operator_identity.errors import IdentityError
+from eom_orchestrator.database import recoverable_database_error_code
 from eom_workflow.control_plane import RegisteredVariationPlanInput
 from eom_workflow_runner.errors import WorkflowError
+from sqlalchemy.exc import SQLAlchemyError
 
 from eom_api.errors import ApiError
 from eom_api.services.catalog_application_client import (
@@ -29,8 +40,10 @@ from eom_api.services.catalog_application_client import (
     CatalogApplicationClientError,
 )
 from eom_api.services.command_adapter import CommandAdapter
+from eom_api.services.item_production_preparation import ItemProductionPreparation
 from eom_api.services.item_variation_documents import ItemVariationDocuments
 from eom_api.services.item_variation_generation_request import (
+    configured_item_production_request,
     registered_variation_request,
     variation_occurrence,
 )
@@ -39,6 +52,13 @@ from eom_api.services.item_variation_runs import ItemVariationRuns, VariationCla
 from eom_api.services.query_adapter import QueryAdapter
 
 _LOG = logging.getLogger(__name__)
+_RETRYABLE_CATALOG_ERRORS = frozenset(
+    {
+        "CATALOG_APPLICATION_UNAVAILABLE",
+        "KNOWLEDGE_RETRIEVAL_ARTIFACT_COMMIT_FAILED",
+        "VARIATION_SOURCE_UNAVAILABLE",
+    }
+)
 
 
 class ItemVariationGeneration:
@@ -52,15 +72,17 @@ class ItemVariationGeneration:
         commands: CommandAdapter,
         queries: QueryAdapter,
         documents: ItemVariationDocuments,
+        preparation: ItemProductionPreparation,
         enabled: bool,
     ) -> None:
         self.runs, self.lists, self.operators = runs, lists, operators
         self.catalog, self.commands, self.queries = catalog, commands, queries
         self.documents = documents
+        self.preparation = preparation
         self.enabled = enabled
 
     def start(
-        self, actor: ActorContext, *, key: str, list_id: str, value: ItemVariationRunInput
+        self, actor: ActorContext, *, key: str, list_id: str, value: SupportedItemProductionRun
     ) -> ItemVariationRunView:
         existing = self.runs.replay(actor.actor_id, key, list_id, value)
         if existing is not None:
@@ -87,22 +109,50 @@ class ItemVariationGeneration:
                 "List has changed",
                 "Open the saved list again before starting.",
             )
-        if value.curriculum_fallback_key is not None:
-            try:
-                resolve_integrated_science_curriculum_scope(value.curriculum_fallback_key)
-            except IntegratedScienceCurriculumContractError as exc:
-                raise ApiError(
-                    422,
-                    "VARIATION_CURRICULUM_REQUIRED",
-                    "Invalid curriculum unit",
-                    "Choose a unit from the curriculum outline.",
-                ) from exc
-        # Pack admission is unit-independent. This provisional brief resolves no evidence and
-        # is never executed, persisted, or used in lieu of an original's curriculum selection.
-        provisional = registered_variation_request(
-            level=saved.input.variation_level, unit_key="eom.is.large.1"
-        )
-        expected = self.commands.pin_registered_variation_release(provisional)
+        if not isinstance(value, ItemProductionRunInput) or not isinstance(
+            saved.input, ItemProductionListInput
+        ):
+            raise ApiError(
+                422,
+                "ITEM_PRODUCTION_SETTINGS_REQUIRED",
+                "Settings required",
+                "Set every Item's authoring options and save the list before starting.",
+            )
+        prepared = self.preparation.observe(actor.actor_id, saved)
+        if prepared.reference is None or prepared.view.state != "READY":
+            raise ApiError(
+                409,
+                "ITEM_PRODUCTION_SETTINGS_REQUIRED",
+                "Settings required",
+                "Wait for the slot to prepare settings for this exact saved list before starting.",
+            )
+        settings = prepared.view.settings
+        graph = self.queries.integrated_science_graph_capability()
+        if not graph.graph_grounding_available:
+            raise ApiError(
+                409,
+                "CURRICULUM_GRAPH_UNAVAILABLE",
+                "Curriculum unavailable",
+                "The reviewed textbook Graph is not available.",
+            )
+        # Validate the entire order before reserving a single task. Release dependencies are
+        # common to the mode; each child's actual editorial options remain in its own row.
+        try:
+            requests = tuple(
+                configured_item_production_request(
+                    mode=saved.input.mode, settings=setting, corpus_key=graph.corpus_key
+                )
+                for setting in settings
+                if setting is not None
+            )
+        except IntegratedScienceCurriculumContractError as exc:
+            raise ApiError(
+                422,
+                "VARIATION_CURRICULUM_REQUIRED",
+                "Invalid curriculum unit",
+                "Choose a unit from the curriculum outline.",
+            ) from exc
+        expected = self.commands.pin_item_production_release(requests[0])
         run_id = self.runs.enqueue(
             actor.actor_id,
             key,
@@ -113,7 +163,10 @@ class ItemVariationGeneration:
                 session_id=actor.session_id,
                 request_id=actor.request_id,
                 authenticated_at=actor.authentication_time,
+                corpus_key=graph.corpus_key,
+                preparation=prepared.reference,
             ),
+            prepared_settings=settings,
         )
         return self.read(actor.actor_id, run_id)
 
@@ -130,33 +183,64 @@ class ItemVariationGeneration:
             self.runs.record_admission_refusal(claim, error_code="VARIATION_OPERATOR_INELIGIBLE")
         except (ApiError, CatalogApplicationClientError) as error:
             code = str(error.error_code if isinstance(error, ApiError) else error.code)
-            if (isinstance(error, ApiError) and error.status < 500) or code.endswith("INVALID"):
+            if code in _RETRYABLE_CATALOG_ERRORS or (
+                isinstance(error, ApiError) and error.status >= 500
+            ):
+                self.runs.record_admission_retry(claim, error_code=code)
+            else:
                 self.runs.record_admission_refusal(claim, error_code=code)
-            # A lost answer/disconnect may have followed commit. Reclaim the same operation key.
         except (ContentPackError, WorkflowError) as error:
             self.runs.record_admission_refusal(claim, error_code=str(error.code))
+        except SQLAlchemyError as error:
+            if (database_code := recoverable_database_error_code(error)) is not None:
+                self.runs.record_admission_retry(claim, error_code=database_code)
+            else:
+                self.runs.record_admission_refusal(
+                    claim, error_code="ITEM_PRODUCTION_ADMISSION_FAILED"
+                )
 
     def _start_workflow(self, claim: VariationClaim) -> None:
         spec, controls = claim.admission, claim.controls
+        occurrence = variation_occurrence(spec.run_id, spec.ordinal)
+        request: WorkflowStartRequest | None = None
+        if isinstance(spec, ItemProductionAdmission):
+            if controls.corpus_key is None:
+                raise ValueError("configured production has no pinned corpus")
+            request = configured_item_production_request(
+                mode=spec.mode,
+                settings=spec.settings,
+                corpus_key=controls.corpus_key,
+                expected=controls.expected_resolution,
+                occurrence=occurrence,
+            )
+            if spec.mode == "NEW":
+                actor = self._actor(claim)
+                _, workflow_id, _ = self.commands.start_workflow(
+                    request, actor, idempotency_key=spec.admission_key
+                )
+                self.runs.record_admission(claim, workflow_id=workflow_id)
+                return
+            source, level = spec.source, spec.mode
+            if source is None:
+                raise ValueError("configured variation has no pinned original")
+        else:
+            source, level = spec.target, spec.variation_level
         target = OriginItemRevisionPointer(
-            item_id=spec.target.item_id,
-            item_revision_id=spec.target.item_revision_id,
-            item_manifest_sha256=spec.target.item_manifest_sha256,
+            item_id=source.item_id,
+            item_revision_id=source.item_revision_id,
+            item_manifest_sha256=source.item_manifest_sha256,
         )
         accepted = self.commands.observe_accepted_registered_variation(
             idempotency_key=spec.admission_key,
             operator_id=claim.operator_id,
-            level=spec.variation_level,
+            level=level,
             target=target,
             expected=controls.expected_resolution,
         )
         if accepted is not None:
             self.runs.record_admission(claim, workflow_id=accepted)
             return
-        operator = self.operators.inspect_operator(claim.operator_id)
-        if operator.status is not OperatorStatus.ACTIVE or operator.must_change_password:
-            self.runs.record_admission_refusal(claim, error_code="VARIATION_OPERATOR_INELIGIBLE")
-            return
+        actor = self._actor(claim)
         original = self.catalog.select_registered_variation_source(
             RegisteredVariationSelectionQuery(
                 actor_id=claim.operator_id,
@@ -164,41 +248,67 @@ class ItemVariationGeneration:
             )
         )
         if original.source is None:
-            if original.error_code != "VARIATION_SOURCE_UNAVAILABLE":
+            code = original.error_code or "VARIATION_SOURCE_INVALID"
+            if code in _RETRYABLE_CATALOG_ERRORS:
+                self.runs.record_admission_retry(claim, error_code=code)
+            else:
+                self.runs.record_admission_refusal(claim, error_code=code)
+            return
+        if request is None:
+            if isinstance(controls.input, ItemProductionRunInput):
+                raise ValueError("legacy admission has configured run controls")
+            unit = original.curriculum_unit_key or controls.input.curriculum_fallback_key
+            if unit is None:
                 self.runs.record_admission_refusal(
-                    claim, error_code=original.error_code or "VARIATION_SOURCE_INVALID"
+                    claim, error_code="VARIATION_CURRICULUM_REQUIRED"
                 )
-            return
-        unit = original.curriculum_unit_key or controls.input.curriculum_fallback_key
-        if unit is None:
-            self.runs.record_admission_refusal(claim, error_code="VARIATION_CURRICULUM_REQUIRED")
-            return
-        request = registered_variation_request(
-            level=spec.variation_level,
-            unit_key=unit,
-            expected=controls.expected_resolution,
-            occurrence=variation_occurrence(spec.run_id, spec.ordinal),
-        )
-        actor = ActorContext(
-            actor_type=ActorType.OPERATOR,
-            operator_id=claim.operator_id,
-            session_id=controls.session_id,
-            request_id=controls.request_id,
-            authentication_time=controls.authenticated_at,
-            permissions=frozenset(operator.effective_permissions),
-            source=ActorSource.APPLICATION_API,
-        )
+                return
+            request = registered_variation_request(
+                level=level,
+                unit_key=unit,
+                expected=controls.expected_resolution,
+                occurrence=occurrence,
+            )
         _, workflow_id, _ = self.commands.start_registered_item_variation(
             request,
             actor,
             idempotency_key=spec.admission_key,
             variation=RegisteredVariationPlanInput(
                 actor_id=claim.operator_id,
-                level=spec.variation_level,
+                level=level,
                 source=original.source,
             ),
         )
         self.runs.record_admission(claim, workflow_id=workflow_id)
+
+    def _actor(self, claim: VariationClaim) -> ActorContext:
+        operator = self.operators.inspect_operator(claim.operator_id)
+        permissions = frozenset(operator.effective_permissions)
+        if (
+            operator.status is not OperatorStatus.ACTIVE
+            or operator.must_change_password
+            or not {
+                PermissionKey.WORKFLOW_START,
+                PermissionKey.ITEM_READ,
+                PermissionKey.KNOWLEDGE_GRAPH_RETRIEVE,
+                PermissionKey.HWPX_BUILD_CREATE,
+            }.issubset(permissions)
+        ):
+            raise ApiError(
+                403,
+                "VARIATION_OPERATOR_INELIGIBLE",
+                "Operator not eligible",
+                "The original operator no longer has access.",
+            )
+        return ActorContext(
+            actor_type=ActorType.OPERATOR,
+            operator_id=claim.operator_id,
+            session_id=claim.controls.session_id,
+            request_id=claim.controls.request_id,
+            authentication_time=claim.controls.authenticated_at,
+            permissions=permissions,
+            source=ActorSource.APPLICATION_API,
+        )
 
     def _observe(self) -> None:
         for workflow_id in self.runs.generating():

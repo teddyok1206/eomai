@@ -79,6 +79,7 @@ from eom_api.services.item_db_similarity import ItemDbSimilarityApplicationServi
 from eom_api.services.item_db_similarity_client import CatalogItemDbSimilarityClient
 from eom_api.services.item_db_similarity_searches import ItemDbSimilaritySearchApplication
 from eom_api.services.item_db_similarity_store import ItemDbSimilaritySearchStore
+from eom_api.services.item_production_preparation import ItemProductionPreparation
 from eom_api.services.item_similarity_preparation import ItemSimilarityStartPreparationService
 from eom_api.services.item_similarity_publication_client import (
     CatalogItemSimilarityPublicationClient,
@@ -282,6 +283,13 @@ class AppServices:
             self.operators,
             VariationMergeQueue(engine),
         )
+        self.item_production_preparation = ItemProductionPreparation(
+            engine,
+            lists=self.item_variation_lists,
+            catalog=self.catalog_application,
+            commands=self.commands,
+            enabled=settings.item_variation_generation_enabled,
+        )
         self.item_variation_generation = ItemVariationGeneration(
             runs=self.item_variation_runs,
             lists=self.item_variation_lists,
@@ -290,6 +298,7 @@ class AppServices:
             commands=self.commands,
             queries=self.queries,
             documents=self.item_variation_documents,
+            preparation=self.item_production_preparation,
             enabled=settings.item_variation_generation_enabled,
         )
         self.rate_limiter = BoundedRateLimiter(settings.rate_limit.maximum_buckets)

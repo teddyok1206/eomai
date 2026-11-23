@@ -158,10 +158,11 @@ from eom_web_gui.item_preview_projection import (
     resolve_content_capability,
 )
 from eom_web_gui.item_variation_list_contracts import (
-    VariationListInput,
+    ItemProductionPreparationView,
+    SupportedProductionList,
+    SupportedProductionRun,
     VariationListPage,
     VariationListView,
-    VariationRunInput,
     VariationRunView,
 )
 from eom_web_gui.kakao_archive_contracts import (
@@ -1272,19 +1273,23 @@ class ApplicationGateway(Protocol):
     async def write_variation_list(
         self,
         session: WebSession,
-        value: VariationListInput,
+        value: SupportedProductionList,
         key: str,
         *,
         target: tuple[str, str] | None = None,
     ) -> VariationListView: ...
 
     async def start_variation_run(
-        self, session: WebSession, list_id: str, value: VariationRunInput, key: str
+        self, session: WebSession, list_id: str, value: SupportedProductionRun, key: str
     ) -> VariationRunView: ...
 
     async def read_variation_run(self, session: WebSession, run_id: str) -> VariationRunView: ...
 
     async def latest_variation_run(self, session: WebSession, list_id: str) -> VariationRunView: ...
+
+    async def variation_preparation(
+        self, session: WebSession, list_id: str, *, if_match: str | None = None
+    ) -> ItemProductionPreparationView: ...
 
     async def download_variation_run(self, session: WebSession, run_id: str) -> HwpxDownload: ...
 
@@ -4072,7 +4077,7 @@ class HttpApplicationGateway:
     async def write_variation_list(
         self,
         session: WebSession,
-        value: VariationListInput,
+        value: SupportedProductionList,
         key: str,
         *,
         target: tuple[str, str] | None = None,
@@ -4106,7 +4111,7 @@ class HttpApplicationGateway:
             raise GatewayError(status=502, code="ITEM_VARIATION_RUN_RESPONSE_INVALID") from error
 
     async def start_variation_run(
-        self, session: WebSession, list_id: str, value: VariationRunInput, key: str
+        self, session: WebSession, list_id: str, value: SupportedProductionRun, key: str
     ) -> VariationRunView:
         response = await self._authorized(
             session,
@@ -4136,6 +4141,23 @@ class HttpApplicationGateway:
             f"/api/v1/item-variation-lists/runs/{run_id}/hwpx",
             maximum_bytes=256 * 1024**2,
         )
+
+    async def variation_preparation(
+        self, session: WebSession, list_id: str, *, if_match: str | None = None
+    ) -> ItemProductionPreparationView:
+        response = await self._authorized(
+            session,
+            "POST" if if_match else "GET",
+            f"/api/v1/item-variation-lists/{list_id}/preparation",
+            headers={"If-Match": if_match} if if_match else None,
+        )
+        try:
+            value = ItemProductionPreparationView.model_validate(self._data(response))
+            if value.list_id != list_id or (if_match and if_match != f'"v{value.list_version}"'):
+                raise ValueError("preparation belongs to another list or version")
+            return value
+        except (ValueError, TypeError, KeyError) as error:
+            raise GatewayError(status=502, code="ITEM_PRODUCTION_SETTINGS_INVALID") from error
 
     async def item_db_similarity_search(
         self,

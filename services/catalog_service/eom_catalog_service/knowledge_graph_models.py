@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from eom_orchestrator.models import Base
 from sqlalchemy import (
@@ -311,6 +312,25 @@ class EducationRetrievalAccessPolicyRevisionRecord(Base):
     canonical_document: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
     created_by: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ItemProductionEvidencePreparationRecord(Base):
+    """Sealed metadata for a publish attempt that may cross a process interruption."""
+
+    __tablename__ = "item_production_evidence_preparations"
+    __table_args__ = (
+        CheckConstraint(
+            "outer_request_sha256 ~ '^sha256:[0-9a-f]{64}$' "
+            "AND jsonb_typeof(command_json) = 'object' "
+            "AND octet_length(command_json::text) <= 16384",
+            name="ck_item_production_evidence_preparation",
+        ),
+    )
+
+    idempotency_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    outer_request_sha256: Mapped[str] = mapped_column(String(71), nullable=False)
+    command_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    prepared_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class EducationRetrievalRequestRecord(Base):

@@ -87,6 +87,11 @@ from eom_workflow.inference_transfer_workflow import (
     InferenceTransferWorkflowRequest,
     InferenceTransferWorkflowRequestV11,
 )
+from eom_workflow.item_production_settings import (
+    SETTINGS_DEFINITION_KEY,
+    SETTINGS_RESULT_SCHEMA,
+    ItemProductionSettingsWorkerRequest,
+)
 from eom_workflow.kakao_concept_plan import KakaoConceptExecutionPlan
 from eom_workflow.kakao_concept_request import (
     CONCEPT_RESULT_SCHEMA,
@@ -266,6 +271,7 @@ _EVIDENCE_ACCESS_PLAN_SCHEMA_VERSIONS = POST_REGISTRATION_GROUNDED_PLAN_SCHEMAS 
 
 WorkflowRoleRequest = (
     WorkerRequest
+    | ItemProductionSettingsWorkerRequest
     | KnowledgeAnalysisWorkerRequest
     | LegacyItemExtractionWorkerRequest
     | ExternalItemLearningWorkerRequest
@@ -757,6 +763,44 @@ class Orchestrator:
     ) -> JobRecord:
         if (prompt_path is None) == (prompt_text is None):
             raise ValueError("exactly one workflow prompt source is required")
+        settings = (
+            request.work if isinstance(request, ItemProductionSettingsWorkerRequest) else None
+        )
+        if (settings is not None) != (result_schema == SETTINGS_RESULT_SCHEMA):
+            raise ControlPlaneError("CONTROL_ITEM_SETTINGS_OWNER_MISMATCH", "settings role differs")
+
+        def reauthorize_settings() -> None:
+            if settings is None:
+                return
+            if (
+                role != "authoring"
+                or step_key != "prepare"
+                or upstream_artifacts
+                or execution_tier != "PRIMARY"
+                or self.registered_variation_reader is None
+            ):
+                raise ControlPlaneError(
+                    "CONTROL_ITEM_SETTINGS_OWNER_MISMATCH", "settings work lacks its fixed role"
+                )
+            with self.sessions() as session:
+                plan = session.scalar(
+                    select(ResolvedExecutionPlanRecord).where(
+                        ResolvedExecutionPlanRecord.workflow_id == workflow_id
+                    )
+                )
+                if (
+                    plan is None
+                    or plan.canonical_document.get("workflow_definition_key")
+                    != SETTINGS_DEFINITION_KEY
+                ):
+                    raise ControlPlaneError(
+                        "CONTROL_PLAN_MISSING", "settings work requires its released plan"
+                    )
+                self.registered_variation_reader.authorize_settings(
+                    session, workflow_id=workflow_id, work=settings
+                )
+
+        reauthorize_settings()
         is_concept = isinstance(request, KakaoConceptWorkerRequest)
 
         def reauthorize_concepts() -> None:
@@ -1330,8 +1374,11 @@ class Orchestrator:
                                     else None
                                 ),
                                 registered_variation_reader=(
-                                    self.registered_variation_reader if variation_stage else None
+                                    self.registered_variation_reader
+                                    if variation_stage or settings is not None
+                                    else None
                                 ),
+                                item_settings=settings,
                             )
                         event_data: dict[str, object] = dict(evidence.event_data())
                         if (
@@ -1429,6 +1476,7 @@ class Orchestrator:
 
             if recovery_state is not JobState.VALIDATING_RESULT:
                 self._transition(job_id, JobState.VALIDATING_RESULT, "WORKER_RESULT_RECEIVED")
+            reauthorize_settings()
             raw_result = load_worker_result(run.result_path, run.result_path.parent)
             result = validate_role_result_for_request(raw_result, role, result_schema, worker_input)
             if (

@@ -679,6 +679,8 @@ def test_closed_callback_enum_and_bootstrap_relative_source_are_not_generic_fram
         "MIGRATION_UPGRADE_0097_FROM_0096",
         "MIGRATION_VERIFY_0098",
         "MIGRATION_UPGRADE_0098_FROM_0097",
+        "MIGRATION_VERIFY_0099",
+        "MIGRATION_UPGRADE_0099_FROM_0098",
         "API_ROLE_BOOTSTRAP",
         "CATALOG_ROLE_RECONCILE",
         "HWPX_ROLE_RECONCILE",

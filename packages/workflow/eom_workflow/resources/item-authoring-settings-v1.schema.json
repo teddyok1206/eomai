@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/workflow/item-authoring-settings/1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["curriculum_unit_key", "topic", "task_type", "difficulty", "material_requirement", "authoring_guidance"],
+  "properties": {
+    "curriculum_unit_key": {"type": "string", "pattern": "^eom\\.is\\.(large\\.[1-6]|middle\\.[1-6]-[1-7])$"},
+    "topic": {"anyOf": [{"type": "null"}, {"type": "string", "minLength": 1, "maxLength": 160}]},
+    "task_type": {"enum": ["calculation", "conceptual", "data_interpretation"]},
+    "difficulty": {"enum": ["easy", "medium", "hard"]},
+    "material_requirement": {"$ref": "eom://schemas/workflow/content-team-material-requirement/2.0"},
+    "authoring_guidance": {"type": "string", "minLength": 10, "maxLength": 2000}
+  }
+}

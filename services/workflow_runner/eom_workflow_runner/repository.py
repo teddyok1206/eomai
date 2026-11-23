@@ -36,6 +36,7 @@ from eom_workflow.identifiers import (
 )
 from eom_workflow.inference_transfer import TRANSFER_PAIR_WORKFLOW_KEY
 from eom_workflow.inference_transfer_workflow import InferenceTransferWorkflowRequest
+from eom_workflow.item_production_settings import SETTINGS_DEFINITION_KEY, SETTINGS_ROLE_PROTOCOL
 from eom_workflow.kakao_concept_request import KakaoConceptWorkflowRequest
 from eom_workflow.local_embedding_request_v2 import (
     LOCAL_EMBEDDING_REQUEST_TYPES,
@@ -763,6 +764,10 @@ def workflow_request_storage_document(
         # bounded application snapshot is not the legacy exclude_none projection.
         return request.model_dump(mode="json")
     document = request.model_dump(mode="json", exclude_none=True)
+    if request.item_production_settings is not None:
+        document["item_production_settings"] = request.item_production_settings.model_dump(
+            mode="json"
+        )
     if request.analysis_request is not None:
         document["analysis_request"] = request.analysis_request.model_dump(mode="json")
     if request.pdf_document_review_request is not None:
@@ -1135,6 +1140,20 @@ def create_workflow_instance(
     material_learning_authorizer: MaterialLearningSourceAuthorizer | None = None,
     kakao_concept_authorizer: KakaoConceptSourceAuthorizer | None = None,
 ) -> tuple[WorkflowInstanceRecord, bool]:
+    settings = request.item_production_settings if isinstance(request, WorkflowRequest) else None
+    if (settings is not None or definition.definition_key == SETTINGS_DEFINITION_KEY) and (
+        settings is None
+        or not isinstance(request, WorkflowRequest)
+        or definition.definition_key != SETTINGS_DEFINITION_KEY
+        or definition.definition_version != "1.0.0"
+        or _stored_role_protocol(definition) != SETTINGS_ROLE_PROTOCOL
+        or actor_type != "human"
+        or actor_id != settings.operator_id
+    ):
+        raise WorkflowError(
+            WorkflowErrorCode.WORKFLOW_REQUEST_INVALID,
+            "settings preparation requires its exact definition and list owner",
+        )
     if (
         isinstance(request, KakaoConceptWorkflowRequest)
         or definition.definition_key == KAKAO_CONCEPT_WORKFLOW_KEY

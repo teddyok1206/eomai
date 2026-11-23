@@ -70,6 +70,13 @@ Graph나 벡터 없이 원본 revision/manifest/member를 검증한다. 이 모�
 파일을 요청한다. API의 옵트인 실행 설정과 공개된 두 프리셋이 있어야 실제 실행된다.
 브라우저 닫기·재조회는 새 작업을 만들지 않는다.
 
+신규 및 변형의 설정 준비는 API `item_production_preparation.py` → 기존 Runner의
+`item-production-settings` 정의 → 공유 authoring slot → 검증된 `settings` Artifact다.
+목록의 정확한 버전·소유자·입력 해시와 결과 pointer를 확인한 뒤만 기존 출제에 전달한다.
+변형의 정확한 원문 JSON은 기존 Registry workspace reader가 준비 단계에 한해 별도로 읽는다.
+실제 출제부터는 기존 교과서 GraphRAG·등록·HWPX 경로를 그대로 쓴다. GUI는 `목록 → 설정 →
+제작과 다운로드`로 나뉜다. 활성화·실제 출제 증거는 운영 문서를 본다.
+
 ## 프롬프트와 문항 구성
 
 콘텐츠팀장 원문과 연동/투영 지침은 구분한다. 원문 참고 파일은 검증된 reference로
