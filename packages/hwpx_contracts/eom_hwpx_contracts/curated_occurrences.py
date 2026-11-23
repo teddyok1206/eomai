@@ -169,9 +169,7 @@ class CuratedOccurrenceRenderRequest(StrictModel):
 
 
 class CuratedQualifiedOccurrenceRenderRequest(CuratedOccurrenceRenderRequest):
-    schema_version: Literal["curated-hwpx-render-request/4.1"] = (  # type: ignore[assignment]
-        "curated-hwpx-render-request/4.1"
-    )
+    schema_version: Literal["curated-hwpx-render-request/4.1"] = "curated-hwpx-render-request/4.1"  # type: ignore[assignment]
     converter: NativeHwpConverterSnapshotV2  # type: ignore[assignment]
 
 
