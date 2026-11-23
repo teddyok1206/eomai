@@ -25,6 +25,7 @@ from eom_operator_identity.errors import IdentityError
 from eom_orchestrator.artifact_publication_lock import artifact_publication_lock
 from eom_orchestrator.database import transaction
 from eom_orchestrator.models import ArtifactRevisionRecord, JobEventRecord, JobRecord
+from eom_orchestrator.repository import IdempotencyConflict
 from eom_orchestrator.state_machine import JobState, record_job_observation, transition_job
 from sqlalchemy import Engine, select
 
@@ -71,6 +72,15 @@ class VariationMergeDelivery:
                 nas_artifact_root=self.settings.nas_artifact_root,
             ),
         )
+
+    def request(self, order: VariationHwpxMergeOrder) -> str:
+        self._authorize(order.operator_id, PermissionKey.HWPX_BUILD_CREATE)
+        try:
+            return self.queue.request(order)
+        except IdempotencyConflict as exc:
+            raise HwpxManagerError(
+                HwpxManagerErrorCode.HWPX_RESULT_INVALID, "submitted merge order differs"
+            ) from exc
 
     def process_next(self) -> MergeObservation | None:
         job_id = self.queue.next_job()

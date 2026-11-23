@@ -13,7 +13,7 @@ from pathlib import Path
 
 from eom_catalog_service.item_origin_models import AssessmentOccurrenceRevisionRecord
 from eom_catalog_service.registry_service import RegistryService
-from eom_hwpx_contracts.variation_merge import VariationHwpxDownloadRequest
+from eom_hwpx_contracts.variation_merge import VariationHwpxDownloadRequest, VariationHwpxMergeOrder
 from eom_identity_service.models import OperatorRecord
 from eom_orchestrator.database import build_engine
 from sqlalchemy import Engine
@@ -186,6 +186,14 @@ def serve(interval_seconds: float) -> int:
                         "variation delivery is not enabled",
                     )
                 return variation_service.secure_download(request)
+
+            def request_variation_merge(self, order: VariationHwpxMergeOrder) -> str:
+                if variation_service is None:
+                    raise HwpxManagerError(
+                        HwpxManagerErrorCode.HWPX_BUILDER_UNAVAILABLE,
+                        "variation delivery is not enabled",
+                    )
+                return variation_service.request(order)
 
         download_server = HwpxDownloadServer(DownloadResolver())
         server_thread = threading.Thread(

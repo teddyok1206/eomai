@@ -282,6 +282,7 @@ class AppServices:
             self.hwpx_capability,
             self.operators,
             VariationMergeQueue(engine),
+            self.hwpx_downloads.request_variation_merge,
         )
         self.item_production_preparation = ItemProductionPreparation(
             engine,

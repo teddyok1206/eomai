@@ -1621,6 +1621,12 @@ with zipfile.ZipFile(platform_wheel) as archive:
         "eom_hwpx_manager/renderer_recovery.py",
         "eom_hwpx_manager/runner.py",
         "eom_hwpx_manager/runtime_privileges.py",
+        "eom_hwpx_manager/variation_merge_delivery.py",
+        "eom_hwpx_manager/variation_merge_queue.py",
+        "eom_hwpx_contracts/variation_merge.py",
+        "eom_hwpx_contracts/schemas/variation-hwpx-merge-order-v1.schema.json",
+        "eom_hwpx_contracts/schemas/variation-hwpx-merge-receipt-v1.schema.json",
+        "eom_hwpx_contracts/schemas/variation-hwpx-download-v1.schema.json",
     }
     if missing := identity_recovery_runtime - names:
         raise SystemExit(f"identity recovery runtime missing from wheel: {sorted(missing)}")

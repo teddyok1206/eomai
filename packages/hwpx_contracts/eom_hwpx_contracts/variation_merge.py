@@ -11,6 +11,7 @@ from pydantic import Field, model_validator
 from eom_hwpx_contracts.models import StrictModel
 
 MERGE_PROTOCOL: Final = "variation-hwpx-merge-order/1.0"
+MERGE_RECEIPT_PROTOCOL: Final = "variation-hwpx-merge-receipt/1.0"
 _SCHEMA = (
     files("eom_hwpx_contracts")
     .joinpath("schemas", "variation-hwpx-merge-order-v1.schema.json")
@@ -18,6 +19,13 @@ _SCHEMA = (
 )
 MERGE_PROTOCOL_SHA256 = sha256_bytes(_SCHEMA)
 _VALIDATOR = Draft202012Validator(json.loads(_SCHEMA))
+_RECEIPT_VALIDATOR = Draft202012Validator(
+    json.loads(
+        files("eom_hwpx_contracts")
+        .joinpath("schemas", "variation-hwpx-merge-receipt-v1.schema.json")
+        .read_bytes()
+    )
+)
 _DOWNLOAD_VALIDATOR = Draft202012Validator(
     json.loads(
         files("eom_hwpx_contracts")
@@ -50,6 +58,25 @@ class VariationHwpxMergeOrder(StrictModel):
         ):
             raise ValueError("invalid variation merge order")
         return self
+
+
+class VariationHwpxMergeReceipt(StrictModel):
+    schema_version: Literal["variation-hwpx-merge-receipt/1.0"] = MERGE_RECEIPT_PROTOCOL
+    status: Literal["ACCEPTED", "ERROR"]
+    job_id: str | None = None
+    error_code: str | None = None
+
+    @model_validator(mode="after")
+    def valid_receipt(self) -> Self:
+        if not _RECEIPT_VALIDATOR.is_valid(self.model_dump(mode="json", exclude_none=True)):
+            raise ValueError("invalid variation merge receipt")
+        return self
+
+
+def parse_variation_merge_receipt(raw: bytes) -> VariationHwpxMergeReceipt:
+    value = json.loads(raw)
+    _RECEIPT_VALIDATOR.validate(value)
+    return VariationHwpxMergeReceipt.model_validate(value)
 
 
 class VariationHwpxDownloadRequest(StrictModel):

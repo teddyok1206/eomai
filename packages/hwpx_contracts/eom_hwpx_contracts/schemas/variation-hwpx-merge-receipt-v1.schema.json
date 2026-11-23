@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/hwpx/variation-hwpx-merge-receipt/1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "status"],
+  "properties": {
+    "schema_version": {"const": "variation-hwpx-merge-receipt/1.0"},
+    "status": {"enum": ["ACCEPTED", "ERROR"]},
+    "job_id": {"type": "string", "pattern": "^job_[0-9a-f]{32}$"},
+    "error_code": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]{2,127}$"}
+  },
+  "oneOf": [
+    {"properties": {"status": {"const": "ACCEPTED"}}, "required": ["job_id"], "not": {"required": ["error_code"]}},
+    {"properties": {"status": {"const": "ERROR"}}, "required": ["error_code"], "not": {"required": ["job_id"]}}
+  ]
+}

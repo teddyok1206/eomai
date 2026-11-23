@@ -67,7 +67,9 @@ Graph나 벡터 없이 원본 revision/manifest/member를 검증한다. 이 모�
 
 `item_variation_generation.py`는 저장 목록→고정 주문→최대 3개 공유 Workflow를
 연결한다. `item_variation_documents.py`는 등록 이후 기존 HWPX Manager에 순번별 개별
-파일을 요청한다. API의 옵트인 실행 설정과 공개된 두 프리셋이 있어야 실제 실행된다.
+파일을 요청한다. 합본은 권한이 제한된 기존 Manager 소켓에 개별 출력 포인터만 제출하고,
+Manager가 동일 목록에 대해 하나의 Job을 발행한다. API DB 역할은 공용 Job을 생성하지
+않는다. API의 옵트인 실행 설정과 공개된 두 프리셋이 있어야 실제 실행된다.
 브라우저 닫기·재조회는 새 작업을 만들지 않는다.
 
 신규 및 변형의 설정 준비는 API `item_production_preparation.py` → 기존 Runner의

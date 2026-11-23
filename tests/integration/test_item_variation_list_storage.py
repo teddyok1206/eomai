@@ -38,7 +38,7 @@ from eom_hwpx_contracts.variation_merge import (
     VariationHwpxDownloadRequest,
     VariationHwpxMergeOrder,
 )
-from eom_hwpx_manager.errors import HwpxManagerError
+from eom_hwpx_manager.errors import HwpxManagerError, HwpxManagerErrorCode
 from eom_hwpx_manager.settings import HwpxSettings
 from eom_hwpx_manager.variation_merge_delivery import VariationMergeDelivery
 from eom_identifiers import canonical_json_bytes, sha256_file
@@ -51,7 +51,6 @@ from eom_orchestrator.models import (
     ProtocolVersionRecord,
     WorkerSlotRecord,
 )
-from eom_orchestrator.repository import IdempotencyConflict
 from sqlalchemy import URL, create_engine, inspect
 from sqlalchemy.orm import Session
 
@@ -501,10 +500,12 @@ def test_real_native_combined_job_recovers_result_without_rendering_twice(dispos
     )
     service._authorize = Mock()
 
-    job = service.queue.request(order)
-    assert service.queue.request(order) == job
-    with pytest.raises(IdempotencyConflict):
-        service.queue.request(order.model_copy(update={"sources": order.sources[::-1]}))
+    job = service.request(order)
+    assert service.request(order) == job
+    with pytest.raises(HwpxManagerError) as conflict:
+        service.request(order.model_copy(update={"sources": order.sources[::-1]}))
+    assert conflict.value.code is HwpxManagerErrorCode.HWPX_RESULT_INVALID
+    assert service._authorize.call_count == 3
     with pytest.raises(SimulatedManagerExit):
         service.process_next()
     pending = service.queue.read(job, owner=owner, run_id=order.run_id)

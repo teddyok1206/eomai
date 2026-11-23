@@ -1,5 +1,6 @@
 """Use the official single-item HWPX queue after each variation registers."""
 
+from collections.abc import Callable
 from typing import cast
 
 from eom_api_contracts.hwpx import HwpxBuildOptions
@@ -24,9 +25,11 @@ class ItemVariationDocuments:
         capability: HwpxCapabilityService,
         operators: OperatorService,
         merge: VariationMergeQueue,
+        request_merge: Callable[[VariationHwpxMergeOrder], str],
     ) -> None:
         self.runs, self.hwpx, self.capability, self.operators = runs, hwpx, capability, operators
         self.merge = merge
+        self.request_merge = request_merge
 
     def request_available(self) -> None:
         orders = self.runs.ready_for_output()
@@ -166,13 +169,18 @@ class ItemVariationDocuments:
                     sha256=row.output_sha256,
                 )
             )
-        job_id = self.merge.request(
-            VariationHwpxMergeOrder(
-                run_id=run_id,
-                operator_id=owner,
-                sources=tuple(ordered),
+        try:
+            job_id = self.request_merge(
+                VariationHwpxMergeOrder(
+                    run_id=run_id,
+                    operator_id=owner,
+                    sources=tuple(ordered),
+                )
             )
-        )
+        except HwpxManagerError as exc:
+            if exc.code is not HwpxManagerErrorCode.HWPX_BUILDER_UNAVAILABLE:
+                self.runs.record_merge(owner, run_id, error_code=exc.code.value)
+            return
         self.runs.record_merge(owner, run_id, job_id=job_id)
 
     def merged_download_id(self, owner: str, run_id: str) -> str:

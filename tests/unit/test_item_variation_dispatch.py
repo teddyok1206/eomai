@@ -143,7 +143,7 @@ def test_registration_requests_one_existing_native_build_at_list_position(setup)
         True,
     )
     docs = ItemVariationDocuments(
-        coordinator.runs, manager, capability, coordinator.operators, Mock()
+        coordinator.runs, manager, capability, coordinator.operators, Mock(), Mock()
     )
     coordinator.runs.ready_for_output.return_value = (order,)
     coordinator.runs.ready_for_merge.return_value = ()
@@ -153,3 +153,52 @@ def test_registration_requests_one_existing_native_build_at_list_position(setup)
     assert kwargs["renderer"] == "auto" and kwargs["options"]["item_number"] == 2
     assert kwargs["idempotency_key"] == order.key
     coordinator.runs.record_output.assert_called_once_with(order, build_id="hwpxbuild_" + "b" * 32)
+
+
+def test_merge_submission_retries_same_order_after_manager_disconnect(setup):
+    from eom_hwpx_manager.errors import HwpxManagerError, HwpxManagerErrorCode
+
+    coordinator, claim, _variation = setup
+    owner = claim.operator_id
+    build_ids = tuple("hwpxbuild_" + digit * 32 for digit in "bc")
+    item_revisions = tuple("itemrev_" + digit * 32 for digit in "de")
+    coordinator.runs.get.return_value = SimpleNamespace(
+        children=tuple(
+            SimpleNamespace(
+                hwpx_build_id=build_id,
+                registration=SimpleNamespace(item_revision_id=revision),
+            )
+            for build_id, revision in zip(build_ids, item_revisions, strict=True)
+        )
+    )
+    hwpx = Mock()
+    hwpx.read_owned_builds.return_value = {
+        build_id: SimpleNamespace(
+            build_id=build_id,
+            item_revision_id=revision,
+            state="SUCCEEDED",
+            validation_state="PASS",
+            output_artifact_id="artifact_" + "a" * 32,
+            output_artifact_revision_id="rev_" + revision[-32:],
+            output_sha256="sha256:" + "b" * 64,
+        )
+        for build_id, revision in zip(build_ids, item_revisions, strict=True)
+    }
+    job_id = "job_" + "c" * 32
+    request_merge = Mock(
+        side_effect=(
+            HwpxManagerError(HwpxManagerErrorCode.HWPX_BUILDER_UNAVAILABLE, "disconnected"),
+            job_id,
+        )
+    )
+    docs = ItemVariationDocuments(
+        coordinator.runs, hwpx, Mock(), coordinator.operators, Mock(), request_merge
+    )
+    docs._merge(_RUN, owner)
+    coordinator.runs.record_merge.assert_not_called()
+    docs._merge(_RUN, owner)
+    coordinator.runs.record_merge.assert_called_once_with(owner, _RUN, job_id=job_id)
+    first, second = (call.args[0] for call in request_merge.call_args_list)
+    assert first == second
+    assert first.operator_id == owner
+    assert tuple(item.build_id for item in first.sources) == build_ids

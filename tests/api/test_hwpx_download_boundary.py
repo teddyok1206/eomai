@@ -4,10 +4,18 @@ import os
 import socket
 import threading
 from pathlib import Path
+from uuid import uuid4
 
+import pytest
 from eom_api.services.hwpx_download_client import HwpxDownloadClient
+from eom_hwpx_contracts.variation_merge import (
+    VariationHwpxDocument,
+    VariationHwpxDownloadRequest,
+    VariationHwpxMergeOrder,
+)
 from eom_hwpx_manager.application_service import SecureHwpxDownload
 from eom_hwpx_manager.download_server import HwpxDownloadServer
+from eom_hwpx_manager.errors import HwpxManagerError, HwpxManagerErrorCode
 from eom_identifiers import sha256_file
 
 BUILD_ID = "hwpxbuild_" + "a" * 32
@@ -17,6 +25,7 @@ class FixtureDownloadService:
     def __init__(self, output: Path) -> None:
         self.output = output
         self.requested: list[str] = []
+        self.merge: VariationHwpxMergeOrder | None = None
 
     def secure_download(self, build_id: str) -> SecureHwpxDownload:
         self.requested.append(build_id)
@@ -30,6 +39,19 @@ class FixtureDownloadService:
     def secure_curated_download(self, build_id: str) -> SecureHwpxDownload:
         return self.secure_download(build_id)
 
+    def secure_variation_download(
+        self, request: VariationHwpxDownloadRequest
+    ) -> SecureHwpxDownload:
+        return self.secure_download(request.build_id)
+
+    def request_variation_merge(self, order: VariationHwpxMergeOrder) -> str:
+        if self.merge is not None and self.merge != order:
+            raise HwpxManagerError(
+                HwpxManagerErrorCode.HWPX_RESULT_INVALID, "fixture order changed"
+            )
+        self.merge = order
+        return "job_" + "a" * 32
+
 
 def test_application_api_streams_through_private_manager_socket(tmp_path: Path) -> None:
     runtime = tmp_path / "run"
@@ -40,7 +62,7 @@ def test_application_api_streams_through_private_manager_socket(tmp_path: Path) 
     output.write_bytes(b"TEST_ONLY_VALIDATED_HWPX")
     service = FixtureDownloadService(output)
     server = HwpxDownloadServer(
-        service,  # type: ignore[arg-type]
+        service,
         socket_path=socket_path,
         allowed_uid=os.geteuid(),
         expected_gid=os.getegid(),
@@ -106,7 +128,7 @@ def test_manager_rejects_non_protocol_request_without_file_access(tmp_path: Path
     output.write_bytes(b"TEST_ONLY_VALIDATED_HWPX")
     service = FixtureDownloadService(output)
     server = HwpxDownloadServer(
-        service,  # type: ignore[arg-type]
+        service,
         socket_path=runtime / "manager.sock",
         allowed_uid=os.geteuid(),
         expected_gid=os.getegid(),
@@ -122,6 +144,59 @@ def test_manager_rejects_non_protocol_request_without_file_access(tmp_path: Path
         connection.close()
         assert b"HWPX_DOWNLOAD_REQUEST_INVALID" in header
         assert service.requested == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_variation_merge_transfers_only_exact_order_to_matching_peer(
+    tmp_path: Path, allowed: bool
+) -> None:
+    runtime = tmp_path / "run"
+    runtime.mkdir()
+    runtime.chmod(0o750)
+    socket_path = runtime / "manager.sock"
+    service = FixtureDownloadService(tmp_path / "unused.hwpx")
+    server = HwpxDownloadServer(
+        service,
+        socket_path=socket_path,
+        allowed_uid=os.geteuid() if allowed else os.geteuid() + 1,
+        expected_gid=os.getegid(),
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        request = VariationHwpxMergeOrder(
+            run_id="variationrun_" + uuid4().hex,
+            operator_id="operator_" + uuid4().hex,
+            sources=tuple(
+                VariationHwpxDocument(
+                    build_id="hwpxbuild_" + uuid4().hex,
+                    item_revision_id="itemrev_" + uuid4().hex,
+                    artifact_id="artifact_" + uuid4().hex,
+                    artifact_revision_id="rev_" + uuid4().hex,
+                    sha256="sha256:" + "a" * 64,
+                )
+                for _ in range(50)
+            ),
+        )
+        client = HwpxDownloadClient(socket_path)
+        if not allowed:
+            with pytest.raises(HwpxManagerError) as denied:
+                client.request_variation_merge(request)
+            assert denied.value.code is HwpxManagerErrorCode.HWPX_BUILDER_UNAVAILABLE
+            assert service.merge is None
+            return
+        job = client.request_variation_merge(request)
+        assert service.merge == request
+        assert client.request_variation_merge(request) == job
+        with pytest.raises(HwpxManagerError) as conflict:
+            client.request_variation_merge(
+                request.model_copy(update={"sources": request.sources[::-1]})
+            )
+        assert conflict.value.code is HwpxManagerErrorCode.HWPX_RESULT_INVALID
     finally:
         server.shutdown()
         server.server_close()
