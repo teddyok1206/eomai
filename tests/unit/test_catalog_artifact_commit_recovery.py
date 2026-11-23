@@ -9,6 +9,7 @@ from eom_catalog_service.settings import CatalogSettings
 from eom_identifiers import content_sha256, sha256_file
 from eom_orchestrator.database import transaction
 from eom_orchestrator.models import ArtifactRevisionRecord, JobEventRecord, JobRecord
+from eom_orchestrator.repository import IdempotencyConflict
 from eom_orchestrator.state_machine import JobState, record_job_observation, transition_job
 from eom_protocol.artifact_commit_intent import CatalogArtifactRecoveryBasis
 from sqlalchemy import func, select
@@ -84,6 +85,31 @@ def interrupt(service, args, monkeypatch, *, after_nas=False):
             == 0
         )
         return job
+
+
+def test_evidence_request_time_cannot_be_reassigned_after_catalog_commit_started(
+    catalog_service, tmp_path, monkeypatch
+):
+    args = arguments(tmp_path)
+    request_id = "retrieval_" + "6" * 32
+
+    def context_request(timestamp):
+        return {
+            "retrieval_request_id": request_id,
+            "request_sha256": content_sha256(
+                {"retrieval_request_id": request_id, "requested_at": timestamp}
+            ),
+        }
+
+    args["request"] = context_request("2026-11-23T16:25:16.123456Z")
+    job = interrupt(catalog_service, args, monkeypatch)
+    with pytest.raises(IdempotencyConflict):
+        catalog_service.commit_file_set(
+            **(args | {"request": context_request("2026-11-23T16:35:18.123456Z")})
+        )
+    with catalog_service.sessions() as session:
+        assert session.get(JobRecord, job.job_id).status == "COMMITTING"
+    assert catalog_service.commit_file_set(**args).job_id == job.job_id
 
 
 @pytest.mark.parametrize("after_nas", [False, True])
