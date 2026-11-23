@@ -27,6 +27,20 @@ from eom_identifiers import sha256_file
 from eom_orchestrator.models import ArtifactRecord, ArtifactRevisionRecord
 
 
+def test_native_hwp_converter_pin_is_explicit_and_validated(monkeypatch):
+    key = "EOM_HWPX_NATIVE_CONVERTER_BUNDLE_SHA256"
+    monkeypatch.delenv(key, raising=False)
+    assert HwpxSettings.from_environment().native_hwp_converter_bundle_sha256 == (
+        HwpxSettings().native_hwp_converter_bundle_sha256
+    )
+    replacement = "sha256:" + "a" * 64
+    monkeypatch.setenv(key, replacement)
+    assert HwpxSettings.from_environment().native_hwp_converter_bundle_sha256 == replacement
+    monkeypatch.setenv(key, "latest")
+    with pytest.raises(ValueError, match="invalid installed native HWP converter bundle digest"):
+        HwpxSettings.from_environment()
+
+
 def test_hwpx_build_state_machine_happy_path() -> None:
     path = (
         HwpxBuildState.CREATED,

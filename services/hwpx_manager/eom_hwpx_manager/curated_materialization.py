@@ -39,7 +39,7 @@ from eom_hwpx_contracts.curated_occurrences import (
     parse_curated_build_input,
     parse_mixed_render_request,
 )
-from eom_hwpx_contracts.native_item import NativeItemRenderRequest
+from eom_hwpx_contracts.native_item import NativeItemImage, NativeItemRenderRequest
 from eom_hwpx_contracts.validation import parse_json_object
 from eom_identifiers import content_sha256, sha256_bytes
 from eom_protocol.artifact_members import ArtifactMemberPointer as SourceMember
@@ -99,6 +99,35 @@ def _read(path: Path, pointer: ArtifactMemberPointer) -> bytes:
     if sha256_bytes(raw) != pointer.expected_sha256:
         _invalid("curated source changed between pointer resolution and materialization")
     return raw
+
+
+def _staged_png_dimensions(path: Path) -> tuple[int, int]:
+    # Read only the IHDR of the exact, already hash-verified local member.
+    # The Builder independently validates the PNG, its bytes and its geometry.
+    with path.open("rb") as stream:
+        header = stream.read(24)
+    if len(header) != 24 or header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR":
+        _invalid("curated image does not have a valid PNG header")
+    width = int.from_bytes(header[16:20], "big")
+    height = int.from_bytes(header[20:24], "big")
+    if not (1 <= width <= 10000 and 1 <= height <= 10000 and width * height <= 25_000_000):
+        _invalid("curated PNG dimensions exceed the supported image bound")
+    return width, height
+
+
+def _with_staged_png_geometry(
+    document: NativeItemRenderRequestV2, workspace: Path, sizes: dict[str, tuple[int, int]]
+) -> NativeItemRenderRequestV2:
+    body = []
+    for block in document.body:
+        if isinstance(block, NativeItemImage) and block.media_type == "image/png":
+            if block.local_file not in sizes:
+                sizes[block.local_file] = _staged_png_dimensions(workspace / block.local_file)
+            width, height = sizes[block.local_file]
+            if (block.width_px, block.height_px) != (width, height):
+                block = block.model_copy(update={"width_px": width, "height_px": height})
+        body.append(block)
+    return document.model_copy(update={"body": tuple(body)})
 
 
 class CuratedInputMaterializer:
@@ -199,7 +228,7 @@ class CuratedInputMaterializer:
         if len(paths) != len(unique):
             _invalid("curated Artifact member resolution is incomplete")
         resolved = dict(zip(unique, paths, strict=True))
-        segments: list[CuratedNativeSegment | CuratedCanonicalSegment | _EditorialStage] = []
+        segments: list[CuratedNativeSegment | NativeItemRenderRequest | _EditorialStage] = []
         canonical: list[NativeItemRenderRequest] = []
         editorial: list[ContentTeamOutputExpectation] = []
         image_stage: list[tuple[str, ArtifactMemberPointer]] = []
@@ -252,23 +281,7 @@ class CuratedInputMaterializer:
                     if occurrences
                     else NativeItemRenderRequest,
                 )
-                canonical.append(projection.document)
-                name = f"input/items/{position:03d}/native-item.json"
-                target = self.adapter.write_json(
-                    workspace, name, projection.document.model_dump(mode="json")
-                )
-                raw = read_stable_regular_file(target, max_bytes=2 * 1024 * 1024)
-                segments.append(
-                    canonical_type(
-                        position=position,
-                        item_revision_id=placement.item_revision_id,
-                        source_sha256=placement.source_content.sha256,
-                        effective_content_sha256=placement.display_content.sha256,
-                        blueprint_file=name,
-                        blueprint_sha256=sha256_bytes(raw),
-                        blueprint_size_bytes=len(raw),
-                    )
-                )
+                segments.append(projection.document)
                 for native_image in projection.images:
                     image_stage.append(
                         (
@@ -358,7 +371,30 @@ class CuratedInputMaterializer:
         finished: list[
             CuratedNativeSegment | CuratedCanonicalSegment | CuratedEditorialSegment
         ] = []
+        png_sizes: dict[str, tuple[int, int]] = {}
         for segment in segments:
+            if isinstance(segment, NativeItemRenderRequest):
+                document = (
+                    _with_staged_png_geometry(segment, workspace, png_sizes)
+                    if isinstance(segment, NativeItemRenderRequestV2)
+                    else segment
+                )
+                canonical.append(document)
+                name = f"input/items/{document.item_number:03d}/native-item.json"
+                target = self.adapter.write_json(workspace, name, document.model_dump(mode="json"))
+                raw = read_stable_regular_file(target, max_bytes=2 * 1024 * 1024)
+                finished.append(
+                    canonical_type(
+                        position=document.item_number,
+                        item_revision_id=document.item_revision_id,
+                        source_sha256=document.source_sha256,
+                        effective_content_sha256=document.effective_content_sha256,
+                        blueprint_file=name,
+                        blueprint_sha256=sha256_bytes(raw),
+                        blueprint_size_bytes=len(raw),
+                    )
+                )
+                continue
             if not isinstance(segment, _EditorialStage):
                 finished.append(segment)
                 continue

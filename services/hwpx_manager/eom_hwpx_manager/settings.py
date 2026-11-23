@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
+
+_REVIEWED_NATIVE_HWP_CONVERTER_BUNDLE = (
+    "sha256:dd88564a9f0c569264eb4b87820b7bdf04dcd9b2990c414f3301ec51be9713fb"
+)
 
 
 @dataclass(frozen=True)
@@ -35,13 +40,16 @@ class HwpxSettings:
         "sha256:dc1c9e254a31fc235824eddbb366a5fac52a4d03e3b334bd5e325fb52391ea91"
     )
     timeout_seconds: int = 180
-    native_hwp_converter_bundle_sha256: str = (
-        "sha256:dd88564a9f0c569264eb4b87820b7bdf04dcd9b2990c414f3301ec51be9713fb"
-    )
+    native_hwp_converter_bundle_sha256: str = _REVIEWED_NATIVE_HWP_CONVERTER_BUNDLE
     memory_max: str = "1G"
 
     @classmethod
     def from_environment(cls) -> HwpxSettings:
+        converter_bundle = os.environ.get(
+            "EOM_HWPX_NATIVE_CONVERTER_BUNDLE_SHA256", _REVIEWED_NATIVE_HWP_CONVERTER_BUNDLE
+        )
+        if re.fullmatch(r"sha256:[0-9a-f]{64}", converter_bundle) is None:
+            raise ValueError("invalid installed native HWP converter bundle digest")
         return cls(
             builder_binary=Path(
                 os.environ.get("EOM_HWPX_BUILDER", "/srv/eom/conda/envs/eom-hwpx/bin/eom-hwpx")
@@ -95,4 +103,5 @@ class HwpxSettings:
                 "sha256:dc1c9e254a31fc235824eddbb366a5fac52a4d03e3b334bd5e325fb52391ea91",
             ),
             timeout_seconds=int(os.environ.get("EOM_HWPX_TIMEOUT_SECONDS", "180")),
+            native_hwp_converter_bundle_sha256=converter_bundle,
         )

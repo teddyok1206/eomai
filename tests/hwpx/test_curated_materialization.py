@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from eom_catalog_contracts import ImageBlock
 from eom_catalog_contracts.creative_visual_derivation import derive_creative_visual_content
 from eom_hwpx_builder.archive import read_package
 from eom_hwpx_builder.content_team_renderer import prepare_content_team_runtime
@@ -25,6 +26,7 @@ from eom_hwpx_contracts.curated_occurrences import (
     CuratedNativeOccurrenceInput,
     blank_occurrence_input,
 )
+from eom_hwpx_contracts.native_item import NativeItemImage
 from eom_hwpx_contracts.native_item_semantics import expected_native_item_events
 from eom_hwpx_manager.adapter import copy_stable_regular_file
 from eom_hwpx_manager.curated_materialization import CuratedInputMaterializer
@@ -166,7 +168,7 @@ def component(pointer, *, kind="ITEM_CONTENT", ordinal=0, metadata=None):
     )
 
 
-def cohort(tmp_path, handoff):
+def cohort(tmp_path, handoff, *, old_image_dimensions=False):
     source_root = tmp_path / "source"
     mixed, _plans = stage_mixed(source_root, handoff)
     members = Members()
@@ -194,6 +196,17 @@ def cohort(tmp_path, handoff):
             content, projection, data = content_and_projection(
                 repeated_image=position == 2, body=(0, 1, 4) if position == 3 else None
             )
+            if old_image_dimensions:
+                content = content.model_copy(
+                    update={
+                        "body": tuple(
+                            block.model_copy(update={"width_px": 1340, "height_px": 1880})
+                            if isinstance(block, ImageBlock)
+                            else block
+                            for block in content.body
+                        )
+                    }
+                )
             canonical[position] = content
             raw = canonical_json_bytes(content.model_dump(mode="json"))
             path = save(source_root, f"registered/{position:03d}.json", raw)
@@ -349,6 +362,34 @@ def test_materialization_runs_real_mixed_builder_with_exact_inputs_and_shared_pn
     assert built.section_source_positions == (1, 2, 3, 4, 5)
     assert built.input_plan_sha256 == result.request.input_plan_sha256
     assert built.output_sha256 == sha256_file(workspace / "output/assembled.hwpx")
+
+
+def test_occurrence_stages_verified_png_dimensions_for_builder_and_acceptance(
+    tmp_path, handoff_bytes
+):
+    service, plan, workspace, canonical = cohort(tmp_path, handoff_bytes, old_image_dimensions=True)
+    scope = CuratedHwpxBuildInputV2.model_validate(
+        {
+            **plan.model_dump(
+                exclude={"schema_version", "profile", "renderer_version", "placements"}
+            ),
+            "placements": [
+                {**placement.model_dump(), "placement_id": f"placement_{placement.position:032x}"}
+                for placement in plan.placements
+            ],
+        }
+    )
+    staged = service.stage(workspace, build_id=BUILD_ID, inputs=scope)
+    original = [node for node in canonical[2].body if isinstance(node, ImageBlock)]
+    actual = [node for node in staged.canonical_items[0].body if isinstance(node, NativeItemImage)]
+    assert len(original) == len(actual) == 2
+    assert {(node.width_px, node.height_px) for node in original} == {(1340, 1880)}
+    assert {(node.width_px, node.height_px) for node in actual} == {(321, 189)}
+    assert [node.sha256 for node in actual] == [node.artifact.sha256 for node in original]
+    service.adapter.write_json(workspace, "request.json", staged.request.model_dump(mode="json"))
+    built = render_curated_workspace(workspace / "request.json", workspace / "result.json")
+    assert built.status == "SUCCEEDED"
+    assert verify_curated_output(workspace, staged, built).sha256 == built.output_sha256
 
 
 @pytest.mark.parametrize(
