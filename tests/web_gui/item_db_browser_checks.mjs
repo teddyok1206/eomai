@@ -487,6 +487,10 @@ try {
     '/studio/api/v1/item-variation-lists/runs/variationrun_' + 'e'.repeat(32) + '/hwpx');
   await page.getByRole('button', {name: '완성 문항 열기'}).first().click();
   assert.equal(await page.evaluate(() => dbFixture.variationResult.item_revision_id), 'itemrev_' + 'f'.repeat(32));
+  await page.setViewportSize({width: 390, height: 844});
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390,
+    "the production table may scroll inside its panel but must not widen the whole page");
+  await page.setViewportSize({width: 1600, height: 1000});
   await page.locator('#variation-targets tr').first().getByRole('button', {name: '1:1 원본 선택'}).click();
   await page.getByRole("button", {name: "선택한 기출을 기존 1:1로 열기"}).click();
   assert.equal(await page.evaluate(() => window.dbFixture.variations.length), 1);

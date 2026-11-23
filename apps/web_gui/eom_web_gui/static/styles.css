@@ -441,19 +441,23 @@ html[data-ui-mode="engine"] .nav-group-label { font-family: "JetBrains Mono", "S
 .variation-target-table tbody th { position: static; }
 .variation-target-table td:last-child { min-width: 120px; }
 .variation-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(225px, 29%); gap: 16px; align-items: start; max-width: 1160px; margin-inline: auto; }
-.variation-workflow { display: grid; gap: 16px; min-width: 0; }
+.variation-workflow { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .variation-panel-content { padding: 14px 17px; }
 .variation-panel-content > p:first-child { margin-top: 0; }
 .variation-panel-content :is(ul, ol):empty, .variation-panel-content > div:empty, .variation-panel-content > p:empty { display: none; }
 .variation-saved-button { width: 100%; display: grid; justify-content: start; gap: 3px; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .variation-saved-button[aria-pressed="true"] { color: var(--eom-primary); background: var(--eom-blue-50); }
 .variation-saved-button > small { color: var(--eom-text-muted); }
+.variation-saved-panel ul { display: grid; gap: 6px; list-style: none; margin: 0 0 8px; padding: 0; }
 .variation-result-heading { display: flex; align-items: center; gap: 8px; justify-content: space-between; flex-wrap: wrap; margin-block-end: 5px; }
 .variation-settings-dialog { width: min(540px, calc(100% - 32px)); padding: 0; }
 .variation-settings-fields { display: grid; grid-template-columns: minmax(90px, 24%) minmax(0, 1fr); gap: 10px 14px; padding: 14px 17px; margin: 0; }
 .variation-settings-fields dt { color: var(--eom-text-muted); }
 .variation-settings-fields dd { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 950px) { .variation-workspace { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 700px) {
+  .variation-panel-content .draft-form { grid-template-columns: minmax(0, 1fr); padding-inline: 0; }
+}
 .item-db-detail-panel { min-width: 0; position: sticky; top: 90px; max-height: calc(100dvh - 120px); overflow-y: auto; }
 .item-db-result-heading { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .item-db-unit-path { margin: 0; color: var(--eom-text-muted); }
