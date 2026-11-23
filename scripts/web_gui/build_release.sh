@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPOSITORY_ROOT="/home/eom/EOM"
+CANONICAL_REPOSITORY_ROOT="/home/eom/EOM"
 EXPECTED_BRANCHES=("main" "feat/web-gui-v0" "feat/hwpx-application-api-v0")
 BUILD_PYTHON="/srv/eom/conda/envs/eom-api/bin/python"
 RUNTIME_PYTHON="/srv/eom/conda/envs/eom-web/bin/python"
-CLOSURE_HELPER="${REPOSITORY_ROOT}/scripts/web_gui/wheel_closure.py"
-RUNTIME_LOCK="${REPOSITORY_ROOT}/infra/conda/eom-web.requirements.lock"
-
 fail() {
   printf 'ERROR: %s\n' "$1" >&2
   exit 1
 }
 
 [[ "$(id -un)" == "eom" ]] || fail "release builds must run as eom"
-[[ "$(git -C "${REPOSITORY_ROOT}" rev-parse --show-toplevel)" == "${REPOSITORY_ROOT}" ]] || \
-  fail "repository root mismatch"
+REPOSITORY_ROOT="$(git rev-parse --show-toplevel)"
+[[ "$(git -C "${REPOSITORY_ROOT}" rev-parse --path-format=absolute --git-common-dir)" == \
+   "$(git -C "${CANONICAL_REPOSITORY_ROOT}" rev-parse --path-format=absolute --git-common-dir)" ]] || \
+  fail "build checkout must belong to the EOM repository"
+CLOSURE_HELPER="${REPOSITORY_ROOT}/scripts/web_gui/wheel_closure.py"
+RUNTIME_LOCK="${REPOSITORY_ROOT}/infra/conda/eom-web.requirements.lock"
 CURRENT_BRANCH="$(git -C "${REPOSITORY_ROOT}" branch --show-current)"
 branch_allowed=false
 for candidate in "${EXPECTED_BRANCHES[@]}"; do
@@ -24,6 +25,7 @@ for candidate in "${EXPECTED_BRANCHES[@]}"; do
     break
   fi
 done
+[[ "${CURRENT_BRANCH}" != hotfix/* ]] || branch_allowed=true
 [[ "${branch_allowed}" == true ]] || fail "branch mismatch"
 [[ -z "$(git -C "${REPOSITORY_ROOT}" status --porcelain)" ]] || \
   fail "working tree must be clean before release build"
