@@ -18,6 +18,7 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from eom_api.errors import ApiError
+from eom_api.runtime_privileges import UPDATE_COLUMN_PRIVILEGES
 from eom_api.services.item_variation_lists import ItemVariationLists
 from eom_api.services.item_variation_runs import ItemVariationRuns
 from eom_api_contracts.item_variation_execution import (
@@ -131,6 +132,42 @@ def disposable():
         with admin.begin() as connection:
             connection.exec_driver_sql(f"DROP SCHEMA {schema} CASCADE")
         admin.dispose()
+
+
+@pytest.fixture
+def disposable_api(disposable):
+    owner_engine, actors = disposable
+    role = "variation_api_" + uuid4().hex
+    tables = ("item_variation_lists", "item_variation_runs", "item_variation_run_children")
+    allowed_updates = dict(UPDATE_COLUMN_PRIVILEGES)
+    with owner_engine.begin() as connection:
+        schema = connection.exec_driver_sql("SELECT current_schema()").scalar_one()
+        assert re.fullmatch(r"variationtest_[a-f0-9]{32}", schema)
+        connection.exec_driver_sql(f"CREATE ROLE {role} NOLOGIN")
+        connection.exec_driver_sql(f"GRANT USAGE ON SCHEMA {schema} TO {role}")
+        for table in tables:
+            columns = ", ".join(allowed_updates[table])
+            connection.exec_driver_sql(f"GRANT SELECT, INSERT ON {table} TO {role}")
+            connection.exec_driver_sql(f"GRANT UPDATE ({columns}) ON {table} TO {role}")
+    engine = create_engine(
+        owner_engine.url,
+        connect_args={"options": f"-csearch_path={schema},pg_catalog -crole={role}"},
+    )
+    try:
+        with engine.connect() as connection:
+            assert connection.exec_driver_sql("SELECT current_user").scalar_one() == role
+            assert not connection.exec_driver_sql(
+                "SELECT has_column_privilege(current_user, 'item_variation_run_children', "
+                "'target_json', 'UPDATE') OR "
+                "has_column_privilege(current_user, 'item_variation_runs', 'controls_json', "
+                "'UPDATE') OR has_table_privilege(current_user, 'jobs', 'INSERT')"
+            ).scalar_one()
+        yield engine, actors
+    finally:
+        engine.dispose()
+        with owner_engine.begin() as connection:
+            connection.exec_driver_sql(f"DROP OWNED BY {role}")
+            connection.exec_driver_sql(f"DROP ROLE {role}")
 
 
 def test_parallel_creation_converges_and_preserves_owner_and_order(disposable):
@@ -259,8 +296,8 @@ def test_concurrent_replacements_require_version_and_replay_only_winner(disposab
     assert conflict.value.status == 409
 
 
-def test_durable_three_child_window_reclaims_old_identity_and_frees_slots(disposable):
-    engine, (owner, other) = disposable
+def test_durable_three_child_window_reclaims_old_identity_and_frees_slots(disposable_api):
+    engine, (owner, other) = disposable_api
     lists = ItemVariationLists(engine, b"disposable-cursor", lambda _: None)
     value = ItemVariationListInput.model_validate(
         _payload() | {"targets": [_target(key) for key in "12345"]}
@@ -361,6 +398,15 @@ def test_durable_three_child_window_reclaims_old_identity_and_frees_slots(dispos
     assert store.record_admission_refusal(
         next_claims[1], error_code="ITEM_VARIATION_TARGET_UNAVAILABLE"
     )
+    assert store.record_admission_retry(
+        next_claims[2], error_code="CATALOG_APPLICATION_UNAVAILABLE"
+    )
+    assert store.get(owner, run_id).children[4].preparation_error_code == (
+        "CATALOG_APPLICATION_UNAVAILABLE"
+    )
+    merge_id = "job_" + "e" * 32
+    assert store.record_merge(owner, run_id, job_id=merge_id)
+    assert store.merge_pointer(owner, run_id) == (merge_id, None)
 
 
 def test_real_native_combined_job_recovers_result_without_rendering_twice(disposable, tmp_path):
