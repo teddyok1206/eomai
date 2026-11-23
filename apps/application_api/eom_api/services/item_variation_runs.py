@@ -9,6 +9,11 @@ from uuid import uuid4
 from eom_api_contracts.item_variation_execution import (
     ItemVariationAdmission,
     ItemVariationRegistration,
+    ItemVariationRunChildView,
+    ItemVariationRunControls,
+    ItemVariationRunInput,
+    ItemVariationRunView,
+    VariationRunChildState,
     variation_admission_key,
 )
 from eom_api_contracts.item_variation_lists import (
@@ -18,6 +23,7 @@ from eom_api_contracts.item_variation_lists import (
 )
 from eom_identifiers import content_sha256
 from eom_orchestrator.database import build_session_factory
+from eom_workflow.control_plane import registered_variation_preset_key
 from sqlalchemy import Engine, Result, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -35,6 +41,7 @@ from eom_api.services.item_variation_window import (
 _ALLOCATOR_FENCE = int(content_sha256("item-variation-generation-window/1")[-15:], 16)
 _ACTIVE = ("ADMITTING", "GENERATING")
 _WORKFLOW_ID = re.compile(r"workflow_[0-9a-f]{32}")
+_HWPX_ID = re.compile(r"hwpxbuild_[0-9a-f]{32}")
 _ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]{1,127}")
 
 
@@ -44,6 +51,19 @@ class VariationClaim:
     token: str
     expires_at: datetime
     admission: ItemVariationAdmission
+    controls: ItemVariationRunControls
+
+
+@dataclass(frozen=True, slots=True)
+class VariationOutputOrder:
+    operator_id: str
+    run_id: str
+    ordinal: int
+    registration: ItemVariationRegistration
+
+    @property
+    def key(self) -> str:
+        return f"variation:{self.run_id.removeprefix('variationrun_')}:{self.ordinal}:hwpx"
 
 
 def _admission(
@@ -62,10 +82,27 @@ class ItemVariationRuns:
     def __init__(self, engine: Engine) -> None:
         self.sessions = build_session_factory(engine)
 
-    def enqueue(self, owner: str, key: str, list_id: str, *, version: int) -> str:
-        """Freeze the requested saved version before any child preparation can start."""
+    @staticmethod
+    def _run_identity(
+        owner: str, key: str, list_id: str, value: ItemVariationRunInput
+    ) -> tuple[str, str]:
         run_id = "variationrun_" + content_sha256({"owner": owner, "key": key})[7:39]
-        intent = content_sha256({"list_id": list_id, "version": version})
+        return run_id, content_sha256({"list_id": list_id, "input": value.model_dump(mode="json")})
+
+    def replay(
+        self, owner: str, key: str, list_id: str, value: ItemVariationRunInput
+    ) -> str | None:
+        run_id, intent = self._run_identity(owner, key, list_id, value)
+        with self.sessions() as session:
+            row = session.get(ItemVariationRunRecord, run_id)
+            return self._replay(row, owner, intent) if row is not None else None
+
+    def enqueue(
+        self, owner: str, key: str, list_id: str, *, controls: ItemVariationRunControls
+    ) -> str:
+        """Freeze the requested saved version before any child preparation can start."""
+        version = controls.input.list_version
+        run_id, intent = self._run_identity(owner, key, list_id, controls.input)
         with self.sessions.begin() as session:
             saved = session.scalar(
                 select(ItemVariationListRecord)
@@ -92,6 +129,10 @@ class ItemVariationRuns:
                     "Open the saved variation list and check its targets before starting.",
                 )
             value = ItemVariationListInput.model_validate(saved.input_json)
+            if controls.expected_resolution.execution_preset_key != registered_variation_preset_key(
+                value.variation_level
+            ):
+                raise ValueError("variation run preset differs from the saved level")
             inserted = session.scalar(
                 insert(ItemVariationRunRecord)
                 .values(
@@ -102,6 +143,7 @@ class ItemVariationRuns:
                     title=value.title,
                     variation_level=value.variation_level,
                     target_count=len(value.targets),
+                    controls_json=controls.model_dump(mode="json"),
                     intent_sha256=intent,
                 )
                 .on_conflict_do_nothing(index_elements=["run_id"])
@@ -122,6 +164,66 @@ class ItemVariationRuns:
                 for ordinal, target in enumerate(value.targets, start=1)
             )
         return run_id
+
+    def get(self, owner: str, run_id: str) -> ItemVariationRunView:
+        with self.sessions() as session:
+            run = session.get(ItemVariationRunRecord, run_id)
+            if run is None or run.operator_id != owner:
+                raise ApiError(
+                    404, "ITEM_VARIATION_RUN_NOT_FOUND", "Run not found", "No owned run exists."
+                )
+            rows = tuple(
+                session.scalars(
+                    select(ItemVariationChildRecord)
+                    .where(ItemVariationChildRecord.run_id == run_id)
+                    .order_by(ItemVariationChildRecord.ordinal)
+                )
+            )
+            if len(rows) != run.target_count:
+                raise ValueError("variation run order is incomplete")
+            return ItemVariationRunView(
+                run_id=run_id,
+                list_id=run.list_id,
+                list_version=run.list_version,
+                title=run.title,
+                created_at=run.created_at,
+                variation_level=cast(VariationLevel, run.variation_level),
+                children=tuple(
+                    ItemVariationRunChildView(
+                        ordinal=child.ordinal,
+                        source_label=ItemVariationTarget.model_validate(child.target_json).label,
+                        state=cast(VariationRunChildState, child.state),
+                        registration=(
+                            ItemVariationRegistration.model_validate(child.registration_json)
+                            if child.registration_json is not None
+                            else None
+                        ),
+                        error_code=child.error_code,
+                        hwpx_build_id=child.hwpx_build_id,
+                        hwpx_error_code=child.hwpx_error_code,
+                    )
+                    for child in rows
+                ),
+            )
+
+    def latest(self, owner: str, list_id: str) -> ItemVariationRunView:
+        with self.sessions() as session:
+            run_id = session.scalar(
+                select(ItemVariationRunRecord.run_id)
+                .where(
+                    ItemVariationRunRecord.operator_id == owner,
+                    ItemVariationRunRecord.list_id == list_id,
+                )
+                .order_by(
+                    ItemVariationRunRecord.created_at.desc(), ItemVariationRunRecord.run_id.desc()
+                )
+                .limit(1)
+            )
+        if run_id is None:
+            raise ApiError(
+                404, "ITEM_VARIATION_RUN_NOT_FOUND", "Run not found", "No owned run exists."
+            )
+        return self.get(owner, run_id)
 
     @staticmethod
     def _replay(row: ItemVariationRunRecord, owner: str, intent: str) -> str:
@@ -160,8 +262,87 @@ class ItemVariationRuns:
                 child, run = rows[(admission.run_id, admission.ordinal)]
                 token = uuid4().hex
                 child.state, child.claim_token, child.claim_until = "ADMITTING", token, now + lease
-                claims.append(VariationClaim(run.operator_id, token, now + lease, admission))
+                claims.append(
+                    VariationClaim(
+                        run.operator_id,
+                        token,
+                        now + lease,
+                        admission,
+                        ItemVariationRunControls.model_validate(run.controls_json),
+                    )
+                )
             return tuple(claims)
+
+    def generating(self) -> tuple[str, ...]:
+        with self.sessions() as session:
+            return tuple(
+                workflow_id
+                for workflow_id in session.scalars(
+                    select(ItemVariationChildRecord.workflow_id)
+                    .where(
+                        ItemVariationChildRecord.state == "GENERATING",
+                        ItemVariationChildRecord.workflow_id.is_not(None),
+                    )
+                    .limit(MAX_ACTIVE_VARIATIONS)
+                )
+                if workflow_id is not None
+            )
+
+    def ready_for_output(self) -> tuple[VariationOutputOrder, ...]:
+        child = ItemVariationChildRecord
+        with self.sessions() as session:
+            rows = session.execute(
+                select(child, ItemVariationRunRecord.operator_id)
+                .join(ItemVariationRunRecord, child.run_id == ItemVariationRunRecord.run_id)
+                .where(
+                    child.state == "REGISTERED",
+                    child.hwpx_build_id.is_(None),
+                    child.hwpx_error_code.is_(None),
+                )
+                .order_by(child.queued_at, child.run_id, child.ordinal)
+                .limit(MAX_ACTIVE_VARIATIONS)
+            )
+            return tuple(
+                VariationOutputOrder(
+                    owner,
+                    row.run_id,
+                    row.ordinal,
+                    ItemVariationRegistration.model_validate(row.registration_json),
+                )
+                for row, owner in rows
+            )
+
+    def record_output(
+        self,
+        order: VariationOutputOrder,
+        *,
+        build_id: str | None = None,
+        error_code: str | None = None,
+    ) -> bool:
+        if (
+            (build_id is None) == (error_code is None)
+            or (build_id is not None and not _HWPX_ID.fullmatch(build_id))
+            or (error_code is not None and not _ERROR_CODE.fullmatch(error_code))
+        ):
+            raise ValueError("invalid variation output acknowledgement")
+        child = ItemVariationChildRecord
+        with self.sessions.begin() as session:
+            return (
+                session.scalar(
+                    update(child)
+                    .where(
+                        child.run_id == order.run_id,
+                        child.ordinal == order.ordinal,
+                        child.state == "REGISTERED",
+                        child.workflow_id == order.registration.workflow_id,
+                        child.hwpx_build_id.is_(None),
+                        child.hwpx_error_code.is_(None),
+                    )
+                    .values(hwpx_build_id=build_id, hwpx_error_code=error_code)
+                    .returning(child.ordinal)
+                )
+                is not None
+            )
 
     @staticmethod
     def _queue_rows(

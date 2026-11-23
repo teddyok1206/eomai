@@ -352,6 +352,23 @@ class HwpxApplicationService:
             session.expunge(record)
             return record
 
+    def read_owned_builds(
+        self, build_ids: tuple[str, ...], *, operator_id: str
+    ) -> dict[str, HwpxApplicationBuildRecord]:
+        """Batch metadata only; file delivery still uses the authenticated download boundary."""
+        if not build_ids:
+            return {}
+        if len(build_ids) > 50:
+            raise ValueError("too many HWPX builds in one observation")
+        with self.sessions() as session:
+            rows = session.scalars(
+                select(HwpxApplicationBuildRecord).where(
+                    HwpxApplicationBuildRecord.build_id.in_(build_ids),
+                    HwpxApplicationBuildRecord.created_by_operator_id == operator_id,
+                )
+            )
+            return {row.build_id: row for row in rows}
+
     def recover_interrupted(self) -> ItemRecoveryResult:
         """Startup-only reconciliation; never relaunch or rewrite a terminal build."""
         with self.sessions() as session:

@@ -29,10 +29,14 @@ export function addVariationTarget(targets, target) {
   return [...targets, target];
 }
 
-export function createItemVariationLists({document, api, openDb, openLegacy, canUse, confirm}) {
+export function createItemVariationLists({
+  document, api, openDb, openLegacy, openResult, canUse, canStart = () => false, confirm,
+}) {
   const $ = id => document.getElementById(id);
   let current = null, targets = [], pending = null, recent = [], cursor = null;
   let active = false, busy = false, epoch = 0, saveRequest = null, selectedLegacy = null;
+  let run = null, runRequest = null, runTimer = null, loadingUnits = false;
+  const runStates = {QUEUED: "대기", ADMITTING: "준비 중", GENERATING: "제작 중", REGISTERED: "등록 완료", FAILED: "실패"};
 
   function make(tag, text = "") {
     const element = document.createElement(tag);
@@ -63,6 +67,116 @@ export function createItemVariationLists({document, api, openDb, openLegacy, can
     return current
       ? JSON.stringify(input()) !== JSON.stringify(current.input)
       : Boolean(targets.length || $("variation-list-title").value.trim());
+  }
+  const runPending = () => run?.children.some(child => ["QUEUED", "ADMITTING", "GENERATING"].includes(child.state));
+  const outputPending = () => run?.children.some(child => child.state === "REGISTERED"
+    && !child.hwpx_error_code && !["SUCCEEDED", "FAILED"].includes(child.hwpx_state));
+  function renderRun() {
+    $("variation-run-panel").hidden = !current || (!canStart() && !run);
+    $("variation-run-start").disabled = busy || !current || !canStart() || dirty() || runPending();
+    $("variation-run-unit").disabled = busy || !canStart();
+    const completed = run?.children.filter(child => child.state === "REGISTERED").length ?? 0;
+    $("variation-run-summary").textContent = run
+      ? `${run.variation_level === "SHALLOW" ? "Shallow" : "Deep"} · ${completed}/${run.children.length}문항 등록`
+      : "저장한 목록으로 변형을 시작할 수 있습니다.";
+    $("variation-run-results").replaceChildren(...(run?.children || []).map(child => {
+      const row = make("li", `${child.ordinal}번 · ${child.source_label} · ${runStates[child.state]}`);
+      if (child.error_code) row.append(make("small",
+        child.error_code === "VARIATION_CURRICULUM_REQUIRED"
+          ? "원본 단원 없음: 기준 단원을 선택해 주세요."
+          : `기술 코드: ${child.error_code}`));
+      if (child.registration && openResult) {
+        row.append(button("완성 문항 열기", async () => {
+          try { await openResult(child.registration); }
+          catch (error) { message(`완성 문항을 열지 못했습니다: ${error.message}`, true); }
+        }));
+      }
+      if (child.hwpx_state === "SUCCEEDED" && child.hwpx_build_id) {
+        const download = make("a", "HWPX 다운로드");
+        download.className = "button secondary";
+        download.href = `/studio/api/v1/hwpx/builds/${encodeURIComponent(child.hwpx_build_id)}/download`;
+        row.append(download);
+      } else if (child.hwpx_error_code) {
+        row.append(make("small", `HWPX 제작 실패 · ${child.hwpx_error_code}`));
+      } else if (child.registration) {
+        row.append(make("small", "HWPX 준비 중"));
+      }
+      return row;
+    }));
+  }
+  function scheduleRunPoll() {
+    clearTimeout(runTimer);
+    if (active && (runPending() || outputPending())) runTimer = setTimeout(() => { void refreshRun(); }, 5000);
+  }
+  async function refreshRun({latest = false} = {}) {
+    const listId = current?.list_id, generation = epoch, runId = run?.run_id;
+    if (!listId || (!latest && !runId) || !active) return;
+    const path = latest
+      ? `${RESOURCE}/${encodeURIComponent(listId)}/runs/latest`
+      : `${RESOURCE}/runs/${encodeURIComponent(runId)}`;
+    try {
+      const view = await api(path);
+      if (active && generation === epoch && listId === current?.list_id) {
+        run = view;
+        renderRun();
+      }
+    } catch (error) {
+      if (active && generation === epoch && listId === current?.list_id
+        && error.code !== "ITEM_VARIATION_RUN_NOT_FOUND") {
+        message(`변형 상태 조회 실패: ${error.message}`, true);
+      }
+    } finally {
+      if (generation === epoch && listId === current?.list_id) scheduleRunPoll();
+    }
+  }
+  async function loadRunUnits() {
+    const select = $("variation-run-unit");
+    if (loadingUnits || select.options.length > 1 || !canStart()) return;
+    loadingUnits = true;
+    try {
+      const outline = await api("/curriculum/editorial-outline");
+      for (const unit of outline?.units || []) {
+        if (!["LARGE", "MIDDLE"].includes(unit.level)) continue;
+        const option = make("option", `${unit.code} ${unit.label}`);
+        option.value = unit.key;
+        select.append(option);
+      }
+    } catch {
+      // The existing saved-list path stays usable when the curriculum is unavailable.
+    } finally {
+      loadingUnits = false;
+    }
+  }
+  async function startRun() {
+    if (!active || busy || !current || dirty() || !canStart() || runPending()) return;
+    const listId = current.list_id;
+    const body = {
+      schema_version: "item-variation-run-input/1.0",
+      list_version: current.version,
+      curriculum_fallback_key: $("variation-run-unit").value || null,
+    };
+    const fingerprint = JSON.stringify([listId, body]);
+    if (runRequest?.fingerprint !== fingerprint) {
+      runRequest = {fingerprint, key: `studio:variation-run:${globalThis.crypto.randomUUID()}`};
+    }
+    const generation = ++epoch;
+    busy = true;
+    render();
+    try {
+      const view = await api(`${RESOURCE}/${encodeURIComponent(listId)}/runs`, {
+        method: "POST", mutation: true, body, headers: {"Idempotency-Key": runRequest.key},
+      });
+      if (generation !== epoch) return;
+      run = view;
+      runRequest = null;
+      message("변형 작업을 접수했습니다. 이 화면을 닫아도 작업은 계속됩니다.");
+      scheduleRunPoll();
+    } catch (error) {
+      if (generation === epoch) message(`변형 시작 실패: ${error.message}`, true);
+    } finally {
+      busy = false;
+      render();
+    }
   }
   function order(index, offset) {
     const reordered = [...targets];
@@ -116,6 +230,7 @@ export function createItemVariationLists({document, api, openDb, openLegacy, can
     }));
     $("variation-lists-more").hidden = !cursor;
     $("variation-lists-more").disabled = busy;
+    renderRun();
   }
   async function refresh({append = false} = {}) {
     if (!canUse()) return;
@@ -133,6 +248,10 @@ export function createItemVariationLists({document, api, openDb, openLegacy, can
     }
   }
   function load(view) {
+    if (current?.list_id !== view.list_id) {
+      run = null;
+      runRequest = null;
+    }
     current = view;
     targets = [...view.input.targets];
     $("variation-list-title").value = view.input.title;
@@ -169,6 +288,7 @@ export function createItemVariationLists({document, api, openDb, openLegacy, can
       const view = await api(`${RESOURCE}/${encodeURIComponent(id)}`);
       if (epoch !== generation) return;
       load(view);
+      if (canStart()) void refreshRun({latest: true});
       if (pending) acceptTarget();
       else message("저장한 목록을 열었습니다.");
     } catch (error) {
@@ -181,6 +301,10 @@ export function createItemVariationLists({document, api, openDb, openLegacy, can
   function newList() {
     if (busy || !mayDiscard()) return;
     current = null;
+    run = null;
+    runRequest = null;
+    ++epoch;
+    clearTimeout(runTimer);
     targets = [];
     selectedLegacy = null;
     saveRequest = null;
@@ -236,10 +360,17 @@ export function createItemVariationLists({document, api, openDb, openLegacy, can
   $("variation-target-cancel").addEventListener("click", () => { pending = null; render(); });
   $("variation-lists-more").addEventListener("click", () => refresh({append: true}));
   $("variation-list-legacy").addEventListener("click", legacy);
+  $("variation-run-start").addEventListener("click", startRun);
 
   return {
-    open() { active = true; render(); void refresh(); },
-    close() { active = false; },
+    open() {
+      active = true;
+      render();
+      void refresh();
+      void loadRunUnits();
+      if (current && canStart()) void refreshRun({latest: true});
+    },
+    close() { active = false; clearTimeout(runTimer); },
     select(value, label) {
       if (!canUse()) return false;
       pending = variationTarget(value, label);

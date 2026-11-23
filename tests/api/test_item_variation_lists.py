@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 from eom_api.app import create_app
 from eom_api.dependencies import get_authentication
+from eom_api_contracts.item_variation_execution import ItemVariationRunInput, ItemVariationRunView
 from eom_api_contracts.item_variation_lists import ItemVariationListInput, ItemVariationListView
 from eom_operator_identity import PermissionKey
 from fastapi import Request
@@ -88,6 +89,58 @@ def test_save_and_edit_bind_ownership_and_revision_headers(access):
     )
     assert result.status_code == 200 and result.headers["ETag"] == '"v2"'
     store.replace.assert_called_once_with(_OWNER, _LIST, 1, _KEY, _view().input)
+
+
+def test_start_run_separates_saved_list_permission_and_observes_without_resubmitting(access):
+    client, _store, permissions = access
+    services = client.app.state.services
+    payload = {
+        "schema_version": "item-variation-run-input/1.0",
+        "list_version": 1,
+        "curriculum_fallback_key": "eom.is.large.1",
+    }
+    run = ItemVariationRunView(
+        run_id="variationrun_" + "f" * 32,
+        list_id=_LIST,
+        list_version=1,
+        title="두 문항",
+        variation_level="DEEP",
+        created_at=datetime.now(UTC),
+        children=(
+            {
+                "ordinal": 1,
+                "source_label": "기출",
+                "state": "QUEUED",
+                "registration": None,
+                "error_code": None,
+            },
+        ),
+    )
+    services.item_variation_generation = Mock()
+    services.item_variation_generation.start.return_value = run
+    services.item_variation_generation.read.return_value = run
+    path = f"{_ROOT}/{_LIST}/runs"
+    assert client.post(path, headers={"Idempotency-Key": _KEY}, json=payload).status_code == 403
+    services.item_variation_generation.start.assert_not_called()
+    permissions.update(
+        {
+            PermissionKey.KNOWLEDGE_GRAPH_RETRIEVE,
+            PermissionKey.HWPX_BUILD_CREATE,
+            PermissionKey.WORKFLOW_READ,
+        }
+    )
+    accepted = client.post(path, headers={"Idempotency-Key": _KEY}, json=payload)
+    assert accepted.status_code == 202
+    args, kwargs = services.item_variation_generation.start.call_args
+    assert args[0].actor_id == _OWNER
+    assert kwargs == {
+        "list_id": _LIST,
+        "key": _KEY,
+        "value": ItemVariationRunInput.model_validate(payload),
+    }
+    assert client.get(f"{_ROOT}/runs/{run.run_id}").json()["data"] == accepted.json()["data"]
+    services.item_variation_generation.read.assert_called_once_with(_OWNER, run.run_id)
+    assert services.item_variation_generation.start.call_count == 1
 
 
 @pytest.mark.parametrize(

@@ -1,5 +1,7 @@
 """Pointer-only command and observation values for multi-variation orchestration."""
 
+from __future__ import annotations
+
 import json
 from importlib.resources import files
 from typing import Annotated, Literal, Self
@@ -8,8 +10,9 @@ from jsonschema import Draft202012Validator
 from pydantic import Field, model_validator
 from referencing import Registry, Resource
 
-from eom_api_contracts.common import ApiModel
+from eom_api_contracts.common import ApiModel, UtcDatetime
 from eom_api_contracts.item_variation_lists import ItemVariationTarget, VariationLevel
+from eom_api_contracts.workflows import WorkflowExpectedResolutionV1
 
 VariationRunId = Annotated[str, Field(pattern=r"^variationrun_[0-9a-f]{32}$")]
 VariationAdmissionKey = Annotated[str, Field(pattern=r"^variation:[0-9a-f]{32}:[0-9]{1,2}:start$")]
@@ -29,6 +32,56 @@ _ADMISSION_VALIDATOR = Draft202012Validator(
         _TARGET_SCHEMA["$id"], Resource.from_contents(_TARGET_SCHEMA)
     ),
 )
+_RUN_VALIDATOR = Draft202012Validator(
+    json.loads(
+        _SCHEMA_ROOT.joinpath("item-variation-run-input-v1.schema.json").read_text(encoding="utf-8")
+    )
+)
+VariationRunChildState = Literal["QUEUED", "ADMITTING", "GENERATING", "REGISTERED", "FAILED"]
+VariationHwpxState = Literal["REQUESTED", "RUNNING", "VALIDATING", "SUCCEEDED", "FAILED"]
+
+
+class ItemVariationRunInput(ApiModel):
+    schema_version: Literal["item-variation-run-input/1.0"] = "item-variation-run-input/1.0"
+    list_version: int = Field(strict=True, ge=1)
+    curriculum_fallback_key: str | None
+
+    @model_validator(mode="after")
+    def validate_run_wire(self) -> Self:
+        if not _RUN_VALIDATOR.is_valid(self.model_dump(mode="json")):
+            raise ValueError("invalid item variation run")
+        return self
+
+
+class ItemVariationRunControls(ApiModel):
+    """Server-selected release and accepted authentication references, never credentials."""
+
+    expected_resolution: WorkflowExpectedResolutionV1
+    input: ItemVariationRunInput
+    session_id: str = Field(pattern=r"^apisession_[0-9a-f]{32}$")
+    request_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,127}$")
+    authenticated_at: UtcDatetime
+
+
+class ItemVariationRunChildView(ApiModel):
+    ordinal: int = Field(ge=1, le=50)
+    source_label: str = Field(min_length=1, max_length=512)
+    state: VariationRunChildState
+    registration: ItemVariationRegistration | None
+    error_code: str | None
+    hwpx_build_id: VariationBuildId | None = None
+    hwpx_state: VariationHwpxState | None = None
+    hwpx_error_code: str | None = None
+
+
+class ItemVariationRunView(ApiModel):
+    run_id: VariationRunId
+    list_id: str = Field(pattern=r"^variationlist_[0-9a-f]{32}$")
+    list_version: int = Field(ge=1)
+    title: str = Field(min_length=1, max_length=120)
+    variation_level: VariationLevel
+    created_at: UtcDatetime
+    children: tuple[ItemVariationRunChildView, ...] = Field(min_length=1, max_length=50)
 
 
 class ItemVariationAdmission(ApiModel):

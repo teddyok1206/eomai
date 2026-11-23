@@ -24,10 +24,18 @@ class ItemVariationRunRecord(Base):
     __table_args__ = (
         CheckConstraint(
             "list_version >= 1 AND target_count BETWEEN 1 AND 50 "
-            "AND variation_level IN ('SHALLOW', 'DEEP')",
+            "AND variation_level IN ('SHALLOW', 'DEEP') "
+            "AND jsonb_typeof(controls_json) = 'object' "
+            "AND octet_length(controls_json::text) <= 4096",
             name="ck_item_variation_run_order",
         ),
-        Index("ix_item_variation_runs_owner", "operator_id", text("created_at DESC"), "run_id"),
+        Index(
+            "ix_item_variation_runs_owner_list",
+            "operator_id",
+            "list_id",
+            text("created_at DESC"),
+            text("run_id DESC"),
+        ),
     )
 
     run_id: Mapped[str] = mapped_column(String(45), primary_key=True)
@@ -41,6 +49,7 @@ class ItemVariationRunRecord(Base):
     title: Mapped[str] = mapped_column(String(120), nullable=False)
     variation_level: Mapped[str] = mapped_column(String(7), nullable=False)
     target_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    controls_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     intent_sha256: Mapped[str] = mapped_column(String(71), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -63,7 +72,9 @@ class ItemVariationChildRecord(Base):
             "AND (state = 'FAILED') = (error_code IS NOT NULL) "
             "AND (state = 'REGISTERED') = (registration_json IS NOT NULL) "
             "AND (state NOT IN ('GENERATING','REGISTERED') OR workflow_id IS NOT NULL) "
-            "AND (state NOT IN ('QUEUED','ADMITTING') OR workflow_id IS NULL)",
+            "AND (state NOT IN ('QUEUED','ADMITTING') OR workflow_id IS NULL) "
+            "AND ((hwpx_build_id IS NULL AND hwpx_error_code IS NULL) OR state = 'REGISTERED') "
+            "AND (hwpx_build_id IS NULL OR hwpx_error_code IS NULL)",
             name="ck_item_variation_child_state",
         ),
         Index(
@@ -72,6 +83,15 @@ class ItemVariationChildRecord(Base):
             "run_id",
             "ordinal",
             postgresql_where=text("state = 'QUEUED'"),
+        ),
+        Index(
+            "ix_item_variation_child_output",
+            "queued_at",
+            "run_id",
+            "ordinal",
+            postgresql_where=text(
+                "state = 'REGISTERED' AND hwpx_build_id IS NULL AND hwpx_error_code IS NULL"
+            ),
         ),
         Index(
             "ix_item_variation_child_active",
@@ -97,3 +117,5 @@ class ItemVariationChildRecord(Base):
         JSONB(none_as_null=True), nullable=True
     )
     error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    hwpx_build_id: Mapped[str | None] = mapped_column(String(42), nullable=True)
+    hwpx_error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)

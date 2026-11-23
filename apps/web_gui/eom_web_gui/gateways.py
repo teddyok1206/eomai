@@ -161,6 +161,8 @@ from eom_web_gui.item_variation_list_contracts import (
     VariationListInput,
     VariationListPage,
     VariationListView,
+    VariationRunInput,
+    VariationRunView,
 )
 from eom_web_gui.kakao_archive_contracts import (
     BindingCommand,
@@ -1275,6 +1277,14 @@ class ApplicationGateway(Protocol):
         *,
         target: tuple[str, str] | None = None,
     ) -> VariationListView: ...
+
+    async def start_variation_run(
+        self, session: WebSession, list_id: str, value: VariationRunInput, key: str
+    ) -> VariationRunView: ...
+
+    async def read_variation_run(self, session: WebSession, run_id: str) -> VariationRunView: ...
+
+    async def latest_variation_run(self, session: WebSession, list_id: str) -> VariationRunView: ...
 
     async def item_db_similarity_search(
         self,
@@ -4078,6 +4088,44 @@ class HttpApplicationGateway:
             headers=headers,
         )
         return self._variation_list_view(response, target[0] if target is not None else None)
+
+    @classmethod
+    def _variation_run_view(
+        cls, response: httpx.Response, *, list_id: str | None = None, run_id: str | None = None
+    ) -> VariationRunView:
+        try:
+            value = VariationRunView.model_validate(cls._data(response))
+            if (list_id is not None and value.list_id != list_id) or (
+                run_id is not None and value.run_id != run_id
+            ):
+                raise ValueError("variation run identity differs")
+            return value
+        except (ValueError, TypeError, KeyError) as error:
+            raise GatewayError(status=502, code="ITEM_VARIATION_RUN_RESPONSE_INVALID") from error
+
+    async def start_variation_run(
+        self, session: WebSession, list_id: str, value: VariationRunInput, key: str
+    ) -> VariationRunView:
+        response = await self._authorized(
+            session,
+            "POST",
+            f"/api/v1/item-variation-lists/{list_id}/runs",
+            json=value.model_dump(mode="json"),
+            headers={"Idempotency-Key": key},
+        )
+        return self._variation_run_view(response, list_id=list_id)
+
+    async def read_variation_run(self, session: WebSession, run_id: str) -> VariationRunView:
+        response = await self._authorized(
+            session, "GET", f"/api/v1/item-variation-lists/runs/{run_id}"
+        )
+        return self._variation_run_view(response, run_id=run_id)
+
+    async def latest_variation_run(self, session: WebSession, list_id: str) -> VariationRunView:
+        response = await self._authorized(
+            session, "GET", f"/api/v1/item-variation-lists/{list_id}/runs/latest"
+        )
+        return self._variation_run_view(response, list_id=list_id)
 
     async def item_db_similarity_search(
         self,

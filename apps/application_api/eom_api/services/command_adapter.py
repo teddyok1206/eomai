@@ -21,6 +21,7 @@ from eom_api_contracts.workflows import (
     ContentTeamItemBriefRequestV5,
     KnowledgeItemBriefRequestV2,
     WorkflowActionRequest,
+    WorkflowExpectedResolutionV1,
     WorkflowStartRequest,
 )
 from eom_catalog_contracts import (
@@ -44,6 +45,7 @@ from eom_catalog_contracts import (
     derive_item_content_material_requirement_v2,
     resolve_integrated_science_curriculum_scope,
 )
+from eom_catalog_contracts.item_origin import OriginItemRevisionPointer
 from eom_catalog_service.content_pack_service import ContentPackService
 from eom_catalog_service.registry_service import RegistryService
 from eom_catalog_service.usage_service import UsageLedgerService
@@ -79,6 +81,7 @@ from eom_workflow import (
 )
 from eom_workflow.control_plane import (
     REGISTERED_VARIATION_PRESET_KEYS,
+    RegisteredVariationLevel,
     RegisteredVariationPlanInput,
     ResolvedExecutionPlanV43,
     WorkerRole,
@@ -368,6 +371,110 @@ class CommandAdapter:
         )
         assert isinstance(result, tuple)
         return result
+
+    def pin_registered_variation_release(
+        self, request: WorkflowStartRequest
+    ) -> WorkflowExpectedResolutionV1:
+        """Read the current released authoring controls without retrieving or launching."""
+        normalized = _workflow_request_from_api(request)
+        if normalized.execution_preset_key not in REGISTERED_VARIATION_PRESET_KEYS:
+            raise ValueError("not a registered variation preset")
+        assert normalized.execution_preset_key is not None
+        assert normalized.educational_retrieval is not None
+        with self.sessions() as session:
+            definition = admitted_workflow_definition(
+                session,
+                definition_key=request.definition_key,
+                definition_version=request.definition_version,
+            )
+            if definition is None:
+                raise ApiError(
+                    409,
+                    "WORKFLOW_DEFINITION_NOT_FOUND",
+                    "Workflow definition not found",
+                    "The compatible variation workflow is not active.",
+                )
+            compiled = compile_definition_data(
+                definition.canonical_definition,
+                definition.source_path,
+                {"authoring", "image", "review", "item_management"},
+            )
+            protocols = {
+                result_schema_protocol(step.result_schema)
+                for step in compiled.definition.steps
+                if isinstance(step, AgentStep)
+            }
+            if len(protocols) != 1:
+                raise ApiError(
+                    409,
+                    "WORKFLOW_DEFINITION_INVALID",
+                    "Workflow definition invalid",
+                    "The variation workflow has inconsistent role protocols.",
+                )
+            try:
+                preset = current_knowledge_backed_preset(
+                    session,
+                    preset_key=normalized.execution_preset_key,
+                    workflow_role_schema_version=str(next(iter(protocols))),
+                )
+                validate_educational_retrieval_policy(preset, normalized.educational_retrieval)
+            except ControlPlaneError as exc:
+                raise ApiError(
+                    409,
+                    exc.code,
+                    "Variation preset unavailable",
+                    "Publish the selected Shallow or Deep preset before starting.",
+                ) from exc
+            context = self.catalog.bind_request(
+                normalized,
+                definition_key=request.definition_key,
+                definition_version=request.definition_version,
+                session=session,
+            )
+            require_current_item_authoring_pack(normalized, context)
+            return WorkflowExpectedResolutionV1.model_validate(
+                selected_workflow_resolution(
+                    definition=definition,
+                    runtime_context=context,
+                    preset=preset,
+                    preset_key=normalized.execution_preset_key,
+                ).model_dump(mode="json")
+            )
+
+    def observe_accepted_registered_variation(
+        self,
+        *,
+        idempotency_key: str,
+        operator_id: str,
+        level: RegisteredVariationLevel,
+        target: OriginItemRevisionPointer,
+        expected: WorkflowExpectedResolutionV1,
+    ) -> str | None:
+        """Recover a committed receipt without reopening the source or running the workflow."""
+        with self.sessions() as session:
+            row = session.scalar(
+                select(WorkflowInstanceRecord).where(
+                    WorkflowInstanceRecord.idempotency_key == idempotency_key
+                )
+            )
+            if row is None:
+                return None
+            plan = self._registered_variation_plan(session, row)
+            if (
+                row.created_actor_type != "human"
+                or row.created_actor_id != operator_id
+                or plan is None
+                or plan.registered_variation.actor_id != operator_id
+                or plan.registered_variation.level != level
+                or plan.registered_variation.source.target != target
+                or row.runtime_context.get("accepted_resolution")
+                != expected.model_dump(mode="json")
+            ):
+                raise WorkflowError(
+                    WorkflowErrorCode.WORKFLOW_COMMAND_DUPLICATE,
+                    "registered variation admission receipt differs",
+                )
+            return row.workflow_id
 
     def _start_workflow(
         self,
@@ -1688,6 +1795,18 @@ class CommandAdapter:
         workflow: WorkflowInstanceRecord,
         variation: RegisteredVariationPlanInput,
     ) -> None:
+        plan = CommandAdapter._registered_variation_plan(session, workflow)
+        if plan is None or plan.registered_variation != variation:
+            raise WorkflowError(
+                WorkflowErrorCode.WORKFLOW_COMMAND_DUPLICATE,
+                "workflow idempotency key was reused for another variation",
+            )
+
+    @staticmethod
+    def _registered_variation_plan(
+        session: Session,
+        workflow: WorkflowInstanceRecord,
+    ) -> ResolvedExecutionPlanV43 | None:
         pin = workflow.runtime_context.get("execution_plan")
         record = (
             session.get(ResolvedExecutionPlanRecord, pin["plan_id"])
@@ -1708,13 +1827,9 @@ class CommandAdapter:
                 and plan.preset_revision_id
                 == record.preset_revision_id
                 == pin.get("preset_revision_id")
-                and plan.registered_variation == variation
             ):
-                return
-        raise WorkflowError(
-            WorkflowErrorCode.WORKFLOW_COMMAND_DUPLICATE,
-            "workflow idempotency key was reused for another variation",
-        )
+                return plan
+        return None
 
     @staticmethod
     def _require_expected_definition(

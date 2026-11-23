@@ -15,8 +15,13 @@ from alembic.operations import Operations
 from eom_api.errors import ApiError
 from eom_api.services.item_variation_lists import ItemVariationLists
 from eom_api.services.item_variation_runs import ItemVariationRuns
-from eom_api_contracts.item_variation_execution import ItemVariationRegistration
+from eom_api_contracts.item_variation_execution import (
+    ItemVariationRegistration,
+    ItemVariationRunControls,
+    ItemVariationRunInput,
+)
 from eom_api_contracts.item_variation_lists import ItemVariationListInput
+from eom_api_contracts.workflows import WorkflowExpectedResolutionV1
 from eom_identity_service.models import OperatorRecord
 from sqlalchemy import URL, create_engine, inspect
 from sqlalchemy.orm import Session
@@ -145,7 +150,29 @@ def test_durable_three_child_window_reclaims_old_identity_and_frees_slots(dispos
     )
     saved = lists.create(owner, "run-list", value)
     store = ItemVariationRuns(engine)
-    run_id = store.enqueue(owner, "same-run", saved.list_id, version=saved.version)
+    controls = ItemVariationRunControls(
+        expected_resolution=WorkflowExpectedResolutionV1(
+            workflow_definition_key="generic-item-development",
+            workflow_definition_version="1.16.0",
+            workflow_definition_sha256="sha256:" + "1" * 64,
+            content_pack_release_id="packrel_" + "2" * 32,
+            content_pack_key="generated-knowledge-item",
+            content_pack_version="1.20.19",
+            content_pack_bundle_sha256="sha256:" + "3" * 64,
+            content_pack_source_tree_sha256="sha256:" + "4" * 64,
+            execution_preset_id="execpreset_" + "5" * 32,
+            execution_preset_revision_id="execpresetrev_" + "6" * 32,
+            execution_preset_key="registered-item-variation-" + value.variation_level.lower(),
+            execution_preset_content_sha256="sha256:" + "7" * 64,
+        ),
+        input=ItemVariationRunInput(
+            list_version=saved.version, curriculum_fallback_key="eom.is.large.1"
+        ),
+        session_id="apisession_" + "8" * 32,
+        request_id="webreq_fixture",
+        authenticated_at=datetime.now(UTC),
+    )
+    run_id = store.enqueue(owner, "same-run", saved.list_id, controls=controls)
     newer = lists.replace(
         owner,
         saved.list_id,
@@ -153,13 +180,19 @@ def test_durable_three_child_window_reclaims_old_identity_and_frees_slots(dispos
         "edit-while-running",
         value.model_copy(update={"targets": value.targets[::-1]}),
     )
-    assert store.enqueue(owner, "same-run", saved.list_id, version=1) == run_id
+    assert store.enqueue(owner, "same-run", saved.list_id, controls=controls) == run_id
+    assert store.replay(owner, "same-run", saved.list_id, controls.input) == run_id
+    assert store.get(owner, run_id).list_version == 1
+    assert store.latest(owner, saved.list_id).run_id == run_id
+    with pytest.raises(ApiError) as unrelated:
+        store.get(other, run_id)
+    assert unrelated.value.status == 404
     assert newer.version == 2
     with pytest.raises(ApiError) as stale:
-        store.enqueue(owner, "new-run-but-stale", saved.list_id, version=1)
+        store.enqueue(owner, "new-run-but-stale", saved.list_id, controls=controls)
     assert stale.value.status == 412
     with pytest.raises(ApiError) as unauthorized:
-        store.enqueue(other, "cant-start", saved.list_id, version=2)
+        store.enqueue(other, "cant-start", saved.list_id, controls=controls)
     assert unauthorized.value.status == 404
 
     barrier = Barrier(3)
@@ -175,6 +208,9 @@ def test_durable_three_child_window_reclaims_old_identity_and_frees_slots(dispos
     assert sorted(map(len, reservations)) == [0, 0, 3]
     first = next(result for result in reservations if result)
     assert tuple(claim.admission.target for claim in first) == value.targets[:3]
+    assert all(
+        claim.controls.expected_resolution == controls.expected_resolution for claim in first
+    )
     assert all(claim.admission.run_id == run_id for claim in first)
 
     workflows = tuple("workflow_" + uuid4().hex for _ in range(4))
@@ -189,6 +225,13 @@ def test_durable_three_child_window_reclaims_old_identity_and_frees_slots(dispos
     )
     assert store.record_registration(registered)
     assert store.record_registration(registered)
+    (order,) = store.ready_for_output()
+    assert order.registration == registered
+    build_id = "hwpxbuild_" + "a" * 32
+    assert store.record_output(order, build_id=build_id)
+    assert not store.record_output(order, build_id="hwpxbuild_" + "b" * 32)
+    assert not store.ready_for_output()
+    assert store.get(owner, run_id).children[0].hwpx_build_id == build_id
     assert store.record_workflow_failure(workflows[1], "WORKER_RESULT_INVALID")
     assert store.record_workflow_failure(workflows[1], "WORKER_RESULT_INVALID")
     assert not store.record_workflow_failure(workflows[0], "WORKER_RESULT_INVALID")

@@ -331,6 +331,16 @@
                   <div class="wide"><div class="item-db-table-wrap"><table class="item-db-table variation-target-table" aria-label="변형 대상"><thead><tr><th scope="col">순서</th><th scope="col">문항</th><th scope="col">순서 및 편집</th></tr></thead><tbody id="variation-targets"></tbody></table></div><p id="variation-target-empty" class="empty-state">아직 담은 문항이 없습니다.</p></div>
                   <div class="heading-actions wide"><button id="variation-list-save" class="button primary" type="submit" disabled>목록 저장</button><button id="variation-list-legacy" class="button quiet" type="button" disabled>선택한 기출을 기존 1:1로 열기</button></div>
                 </form>
+                <section id="variation-run-panel" class="item-db-detail-section" hidden>
+                  <h3>변형 실행</h3>
+                  <label>원본 단원이 없을 때 기준
+                    <select id="variation-run-unit"><option value="">선택하지 않음</option></select>
+                  </label>
+                  <p class="muted-label">원본에 기록된 단원을 우선 사용합니다. 최대 3문항씩 진행되며 창을 닫아도 계속됩니다.</p>
+                  <button id="variation-run-start" class="button secondary" type="button" disabled>변형 시작</button>
+                  <p id="variation-run-summary" role="status" aria-live="polite"></p>
+                  <ol id="variation-run-results" class="curated-output-records"></ol>
+                </section>
                 <p id="variation-list-message" class="form-message" role="status" aria-live="polite"></p>
               </section>
               <aside class="panel">

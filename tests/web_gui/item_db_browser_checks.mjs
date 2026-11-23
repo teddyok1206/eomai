@@ -180,11 +180,32 @@ function show(view) {
   if (view === 'multi-generate') variation.open();
   else variation.close();
 }
-const variation = createItemVariationLists({document, canUse: () => true, confirm: () => true,
+const variation = createItemVariationLists({document, canUse: () => true, canStart: () => true, confirm: () => true,
   openDb: () => show('item-db'), openLegacy: value => fixture.variations.push(value),
+  openResult: value => {fixture.variationResult = value;},
   api: async (path, options = {}) => {
     const listId = 'variationlist_' + 'a'.repeat(32);
-    if (path !== '/item-variation-lists' && path !== '/item-variation-lists/' + listId) throw Error(path);
+    const listPath = '/item-variation-lists/' + listId;
+    const runId = 'variationrun_' + 'e'.repeat(32);
+    if (path === '/curriculum/editorial-outline') {
+      return {units: [{key:'eom.is.large.1', level:'LARGE', code:'1', label:'통합과학 단원'}]};
+    }
+    if (path === listPath + '/runs/latest' || path === '/item-variation-lists/runs/' + runId) {
+      if (!fixture.variationRun) throw Object.assign(Error('없음'), {code:'ITEM_VARIATION_RUN_NOT_FOUND'});
+      return structuredClone(fixture.variationRun);
+    }
+    if (path === listPath + '/runs') {
+      assertFixture(fixture.variationSaved.version === options.body.list_version, 'pinned list version');
+      assertFixture(options.body.curriculum_fallback_key === 'eom.is.large.1', 'explicit unit');
+      assertFixture(Boolean(options.headers['Idempotency-Key']), 'idempotent order');
+      const current = fixture.variationSaved.input;
+      fixture.variationRun = {run_id: runId, list_id: listId, variation_level: current.variation_level,
+        children: current.targets.map((target, index) => ({ordinal: index+1, source_label: target.label,
+          state: 'REGISTERED', registration: {item_id: 'item_' + 'e'.repeat(32),
+            item_revision_id: 'itemrev_' + 'f'.repeat(32)}}))};
+      return structuredClone(fixture.variationRun);
+    }
+    if (path !== '/item-variation-lists' && path !== listPath) throw Error(path);
     const previous = fixture.variationSaved;
     if (!options.method) {
       if (path.endsWith(listId)) return structuredClone(previous);
@@ -435,6 +456,11 @@ try {
   await page.getByRole('button', {name: '합성 변형 목록 · 2문항'}).waitFor();
   assert.equal(await page.evaluate(() => dbFixture.variationSaved.input.targets[0].item_revision_id), await page.evaluate(() => dbFixture.graph.item_revision_id));
   assert.equal(await page.locator('#variation-list-level').inputValue(), 'DEEP');
+  await page.locator('#variation-run-unit').selectOption('eom.is.large.1');
+  await page.getByRole('button', {name: '변형 시작', exact: true}).click();
+  await page.getByText('Deep · 2/2문항 등록', {exact: true}).waitFor();
+  await page.getByRole('button', {name: '완성 문항 열기'}).first().click();
+  assert.equal(await page.evaluate(() => dbFixture.variationResult.item_revision_id), 'itemrev_' + 'f'.repeat(32));
   await page.locator('#variation-targets tr').first().getByRole('button', {name: '1:1 원본 선택'}).click();
   await page.getByRole("button", {name: "선택한 기출을 기존 1:1로 열기"}).click();
   assert.equal(await page.evaluate(() => window.dbFixture.variations.length), 1);

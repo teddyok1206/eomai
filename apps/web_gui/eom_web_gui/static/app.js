@@ -170,7 +170,10 @@ const canUseVariationLists = () => ["item:read", "workflow:start"].every(
   permission => hasPermission(state.operator, permission));
 const variationLists = createItemVariationLists({
   document, api, canUse: canUseVariationLists, confirm: text => window.confirm(text),
+  canStart: () => ["item:read", "workflow:start", "workflow:read", "knowledge_graph:retrieve", "hwpx:build_create"]
+    .every(permission => hasPermission(state.operator, permission)),
   openDb: () => showView("item-db"),
+  openResult: item => openStudioWorkbenchItem({...item, next_action: "OPEN_ITEM"}),
   async openLegacy(target) {
     const source = await api(`/item-db/registrations/${encodeURIComponent(target.item_revision_id)}/graph?`
       + new URLSearchParams({manifest_sha256: target.item_manifest_sha256, source_class: "PAST_EXAM"}));

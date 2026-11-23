@@ -3,6 +3,7 @@
 from typing import Annotated
 
 from eom_api_contracts import ListResponse, SingleResponse
+from eom_api_contracts.item_variation_execution import ItemVariationRunInput, ItemVariationRunView
 from eom_api_contracts.item_variation_lists import (
     ItemVariationListInput,
     ItemVariationListSummary,
@@ -17,8 +18,11 @@ from eom_api.routers.common import context, many, one
 router = APIRouter(prefix="/item-variation-lists", tags=["item-production"])
 ListId = Annotated[str, Path(pattern=r"^variationlist_[0-9a-f]{32}$")]
 ItemRead = Annotated[object, Depends(require_permission(PermissionKey.ITEM_READ))]
+GraphRead = Annotated[object, Depends(require_permission(PermissionKey.KNOWLEDGE_GRAPH_RETRIEVE))]
+HwpxCreate = Annotated[object, Depends(require_permission(PermissionKey.HWPX_BUILD_CREATE))]
 _PERMISSION = [Depends(require_permission(PermissionKey.WORKFLOW_START))]
 _ADDITIONAL = {"x-eom-additional-permissions": [PermissionKey.ITEM_READ.value]}
+RunId = Annotated[str, Path(pattern=r"^variationrun_[0-9a-f]{32}$")]
 
 
 @router.post(
@@ -113,3 +117,77 @@ def replace_list(
     )
     response.headers["ETag"] = etag(result.version)
     return one(request, result)
+
+
+@router.post(
+    "/{list_id}/runs",
+    status_code=202,
+    operation_id="item_variation_run_start",
+    response_model=SingleResponse[ItemVariationRunView],
+    dependencies=_PERMISSION,
+    openapi_extra={
+        "x-eom-additional-permissions": [
+            PermissionKey.ITEM_READ.value,
+            PermissionKey.KNOWLEDGE_GRAPH_RETRIEVE.value,
+            PermissionKey.HWPX_BUILD_CREATE.value,
+        ],
+    },
+)
+def start_run(
+    request: Request,
+    list_id: ListId,
+    body: ItemVariationRunInput,
+    authentication: Auth,
+    item_read: ItemRead,
+    graph_read: GraphRead,
+    hwpx_create: HwpxCreate,
+    idempotency_key: IdempotencyKey,
+) -> SingleResponse[ItemVariationRunView]:
+    del authentication, item_read, graph_read, hwpx_create
+    value = request.app.state.services.item_variation_generation.start(
+        context(request).actor(),
+        key=idempotency_key,
+        list_id=list_id,
+        value=body,
+    )
+    return one(request, value)
+
+
+@router.get(
+    "/runs/{run_id}",
+    operation_id="item_variation_run_get",
+    response_model=SingleResponse[ItemVariationRunView],
+    dependencies=[Depends(require_permission(PermissionKey.WORKFLOW_READ))],
+    openapi_extra=_ADDITIONAL,
+)
+def get_run(
+    request: Request,
+    run_id: RunId,
+    authentication: Auth,
+    item_read: ItemRead,
+) -> SingleResponse[ItemVariationRunView]:
+    del authentication, item_read
+    value = request.app.state.services.item_variation_generation.read(
+        context(request).actor().actor_id, run_id
+    )
+    return one(request, value)
+
+
+@router.get(
+    "/{list_id}/runs/latest",
+    operation_id="item_variation_run_latest",
+    response_model=SingleResponse[ItemVariationRunView],
+    dependencies=[Depends(require_permission(PermissionKey.WORKFLOW_READ))],
+    openapi_extra=_ADDITIONAL,
+)
+def latest_run(
+    request: Request,
+    list_id: ListId,
+    authentication: Auth,
+    item_read: ItemRead,
+) -> SingleResponse[ItemVariationRunView]:
+    del authentication, item_read
+    value = request.app.state.services.item_variation_generation.latest(
+        context(request).actor().actor_id, list_id
+    )
+    return one(request, value)

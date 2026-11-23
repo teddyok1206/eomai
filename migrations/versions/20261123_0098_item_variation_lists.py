@@ -59,20 +59,23 @@ def upgrade() -> None:
         sa.Column("title", sa.String(120), nullable=False),
         sa.Column("variation_level", sa.String(7), nullable=False),
         sa.Column("target_count", sa.Integer(), nullable=False),
+        sa.Column("controls_json", postgresql.JSONB(), nullable=False),
         sa.Column("intent_sha256", sa.String(71), nullable=False),
         sa.Column(
             "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
         ),
         sa.CheckConstraint(
             "list_version >= 1 AND target_count BETWEEN 1 AND 50 "
-            "AND variation_level IN ('SHALLOW', 'DEEP')",
+            "AND variation_level IN ('SHALLOW', 'DEEP') "
+            "AND jsonb_typeof(controls_json) = 'object' "
+            "AND octet_length(controls_json::text) <= 4096",
             name="ck_item_variation_run_order",
         ),
     )
     op.create_index(
-        "ix_item_variation_runs_owner",
+        "ix_item_variation_runs_owner_list",
         "item_variation_runs",
-        ["operator_id", sa.text("created_at DESC"), "run_id"],
+        ["operator_id", "list_id", sa.text("created_at DESC"), sa.text("run_id DESC")],
     )
     op.create_table(
         "item_variation_run_children",
@@ -93,6 +96,8 @@ def upgrade() -> None:
         sa.Column("workflow_id", sa.String(41), nullable=True),
         sa.Column("registration_json", postgresql.JSONB(none_as_null=True), nullable=True),
         sa.Column("error_code", sa.String(128), nullable=True),
+        sa.Column("hwpx_build_id", sa.String(42), nullable=True),
+        sa.Column("hwpx_error_code", sa.String(128), nullable=True),
         sa.UniqueConstraint("workflow_id", name="uq_item_variation_child_workflow"),
         sa.CheckConstraint(
             "ordinal BETWEEN 1 AND 50 AND octet_length(target_json::text) <= 4096 "
@@ -106,7 +111,9 @@ def upgrade() -> None:
             "AND (state = 'FAILED') = (error_code IS NOT NULL) "
             "AND (state = 'REGISTERED') = (registration_json IS NOT NULL) "
             "AND (state NOT IN ('GENERATING','REGISTERED') OR workflow_id IS NOT NULL) "
-            "AND (state NOT IN ('QUEUED','ADMITTING') OR workflow_id IS NULL)",
+            "AND (state NOT IN ('QUEUED','ADMITTING') OR workflow_id IS NULL) "
+            "AND ((hwpx_build_id IS NULL AND hwpx_error_code IS NULL) OR state = 'REGISTERED') "
+            "AND (hwpx_build_id IS NULL OR hwpx_error_code IS NULL)",
             name="ck_item_variation_child_state",
         ),
     )
@@ -115,6 +122,14 @@ def upgrade() -> None:
         "item_variation_run_children",
         ["queued_at", "run_id", "ordinal"],
         postgresql_where=sa.text("state = 'QUEUED'"),
+    )
+    op.create_index(
+        "ix_item_variation_child_output",
+        "item_variation_run_children",
+        ["queued_at", "run_id", "ordinal"],
+        postgresql_where=sa.text(
+            "state = 'REGISTERED' AND hwpx_build_id IS NULL AND hwpx_error_code IS NULL"
+        ),
     )
     op.create_index(
         "ix_item_variation_child_active",

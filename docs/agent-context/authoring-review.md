@@ -65,6 +65,11 @@ Graph나 벡터 없이 원본 revision/manifest/member를 검증한다. 이 모�
 교과서 Evidence는 바뀌지 않는다. 두 프리셋은 게시된 경우 관리자 모델 설정에 개별로
 나타난다. 다중 실행의 스케줄러 연결 및 운영 게시 여부는 구현 체크리스트를 확인한다.
 
+`item_variation_generation.py`는 저장 목록→고정 주문→최대 3개 공유 Workflow를
+연결한다. `item_variation_documents.py`는 등록 이후 기존 HWPX Manager에 순번별 개별
+파일을 요청한다. API의 옵트인 실행 설정과 공개된 두 프리셋이 있어야 실제 실행된다.
+브라우저 닫기·재조회는 새 작업을 만들지 않는다.
+
 ## 프롬프트와 문항 구성
 
 콘텐츠팀장 원문과 연동/투영 지침은 구분한다. 원문 참고 파일은 검증된 reference로

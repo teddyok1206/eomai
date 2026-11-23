@@ -12,6 +12,9 @@ from eom_web_gui.item_variation_list_contracts import (
     VariationListInput,
     VariationListPage,
     VariationListView,
+    VariationRunId,
+    VariationRunInput,
+    VariationRunView,
 )
 from eom_web_gui.sessions import WebSession
 
@@ -59,3 +62,25 @@ def install_item_variation_list_routes(
         return await gateway.write_variation_list(
             session, body, idempotency_key, target=(list_id, if_match)
         )
+
+    @app.post(f"{prefix}/{{list_id}}/runs", status_code=202)
+    async def start_run(
+        list_id: ListId,
+        body: VariationRunInput,
+        session: Annotated[WebSession, Depends(require_csrf)],
+        idempotency_key: Key,
+    ) -> VariationRunView:
+        return await gateway.start_variation_run(session, list_id, body, idempotency_key)
+
+    @app.get(f"{prefix}/runs/{{run_id}}")
+    async def get_run(
+        run_id: Annotated[VariationRunId, Path()],
+        session: Annotated[WebSession, Depends(require_session)],
+    ) -> VariationRunView:
+        return await gateway.read_variation_run(session, run_id)
+
+    @app.get(f"{prefix}/{{list_id}}/runs/latest")
+    async def latest_run(
+        list_id: ListId, session: Annotated[WebSession, Depends(require_session)]
+    ) -> VariationRunView:
+        return await gateway.latest_variation_run(session, list_id)
