@@ -41,6 +41,7 @@ class HwpxSettings:
     )
     timeout_seconds: int = 180
     native_hwp_converter_bundle_sha256: str = _REVIEWED_NATIVE_HWP_CONVERTER_BUNDLE
+    qualified_hwp_converter_bundle_sha256: str | None = None
     memory_max: str = "1G"
 
     @classmethod
@@ -50,6 +51,12 @@ class HwpxSettings:
         )
         if re.fullmatch(r"sha256:[0-9a-f]{64}", converter_bundle) is None:
             raise ValueError("invalid installed native HWP converter bundle digest")
+        qualified_bundle = os.environ.get("EOM_HWPX_QUALIFIED_CONVERTER_BUNDLE_SHA256")
+        if (
+            qualified_bundle is not None
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", qualified_bundle) is None
+        ):
+            raise ValueError("invalid installed qualified HWP converter bundle digest")
         return cls(
             builder_binary=Path(
                 os.environ.get("EOM_HWPX_BUILDER", "/srv/eom/conda/envs/eom-hwpx/bin/eom-hwpx")
@@ -104,4 +111,5 @@ class HwpxSettings:
             ),
             timeout_seconds=int(os.environ.get("EOM_HWPX_TIMEOUT_SECONDS", "180")),
             native_hwp_converter_bundle_sha256=converter_bundle,
+            qualified_hwp_converter_bundle_sha256=qualified_bundle,
         )

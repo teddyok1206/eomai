@@ -27,6 +27,11 @@ from eom_hwpx_contracts.curated_build import (
     CuratedRegisteredItemInput,
 )
 from eom_hwpx_contracts.curated_document import CuratedHwpConverterSnapshot
+from eom_hwpx_contracts.curated_occurrences import (
+    CuratedHwpxBuildInputV2,
+    CuratedQualifiedHwpxBuildInputV2,
+    parse_curated_build_input,
+)
 from eom_hwpx_contracts.validation import load_schema
 from eom_hwpx_manager.curated_application_service import (
     CuratedBuildReceipt,
@@ -34,6 +39,7 @@ from eom_hwpx_manager.curated_application_service import (
 )
 from eom_hwpx_manager.curated_build_models import HwpxCuratedBuildRecord
 from eom_hwpx_manager.errors import HwpxManagerError
+from eom_hwpx_manager.protocol import curated_protocol_identity
 from eom_identifiers import content_sha256
 from jsonschema import ValidationError as SchemaValidationError
 from pydantic import ValidationError
@@ -202,6 +208,47 @@ def test_build_input_schema_is_mirrored_and_contains_only_typed_pointers() -> No
         with pytest.raises(SchemaValidationError):
             validate_contract("curated-build-input", value)
         del value[forbidden]
+
+
+def test_qualified_occurrence_converter_has_distinct_replay_and_schema_identity():
+    old = build_inputs(build_manifest())
+    fields = old.model_dump(exclude={"schema_version", "profile", "renderer_version", "placements"})
+    placements = [
+        {**row.model_dump(), "placement_id": f"placement_{row.position:032x}"}
+        for row in old.placements
+    ]
+    placements[0]["source_format"] = "HWP"
+    converter = {
+        "profile": "HWP2HWPX_NATIVE_V1",
+        "source_commit": "62d95b980a4e3a6766877dd3fb6f7f45f4afcf3d",
+        "bundle_sha256": "sha256:" + "a" * 64,
+    }
+    fields.update(placements=placements, converter=converter)
+    legacy = CuratedHwpxBuildInputV2.model_validate(fields)
+    qualified = CuratedQualifiedHwpxBuildInputV2.model_validate(
+        {
+            **fields,
+            "converter": {**converter, "profile": "HWP2HWPX_NATIVE_V2"},
+        }
+    )
+    assert qualified.placements == legacy.placements
+    assert (
+        type(parse_curated_build_input(legacy.model_dump(mode="json"))) is CuratedHwpxBuildInputV2
+    )
+    qualified_payload = qualified.model_dump(mode="json")
+    assert parse_curated_build_input(qualified_payload) == qualified
+    with pytest.raises(SchemaValidationError):
+        parse_curated_build_input({**qualified_payload, "renderer_version": "2.0.0"})
+    with pytest.raises(SchemaValidationError):
+        parse_curated_build_input({**qualified_payload, "converter": converter})
+    assert curated_protocol_identity(qualified.schema_version, qualified.renderer_version) != (
+        curated_protocol_identity(legacy.schema_version, legacy.renderer_version)
+    )
+    for name in ("hwpx-curated-build-input-v2-qualified", "hwpx-curated-render-v4-qualified"):
+        path = f"{name}.schema.json"
+        assert (ROOT / "schemas/hwpx" / path).read_bytes() == (
+            ROOT / "packages/hwpx_contracts/eom_hwpx_contracts/schemas" / path
+        ).read_bytes()
 
 
 @pytest.mark.parametrize(

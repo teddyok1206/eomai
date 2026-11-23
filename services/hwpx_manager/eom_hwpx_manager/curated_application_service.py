@@ -25,9 +25,11 @@ from eom_hwpx_contracts.curated_build import (
 from eom_hwpx_contracts.curated_occurrences import (
     CuratedBuildInput,
     CuratedHwpxBuildInputV2,
+    CuratedQualifiedHwpxBuildInputV2,
     blank_occurrence_input,
     parse_curated_build_input,
 )
+from eom_hwpx_contracts.native_conversion_v2 import NativeHwpConverterSnapshotV2
 from eom_identifiers import (
     content_sha256,
     new_hwpx_build_id,
@@ -44,6 +46,7 @@ from eom_hwpx_manager.application_service import SecureHwpxDownload
 from eom_hwpx_manager.application_state import ApplicationBuildState, require_application_transition
 from eom_hwpx_manager.curated_build_models import HwpxCuratedBuildRecord
 from eom_hwpx_manager.errors import HwpxManagerError, HwpxManagerErrorCode
+from eom_hwpx_manager.settings import HwpxSettings
 
 
 class CuratedAssemblyAuthorization(Protocol):
@@ -138,6 +141,9 @@ class CuratedHwpxApplicationService:
         if pins is None:
             raise ValueError("curated admission requires the supported Catalog input port")
         self.input_pins: CuratedInputPins = pins
+        self.qualified_converter_bundle = (
+            HwpxSettings.from_environment().qualified_hwp_converter_bundle_sha256
+        )
 
     def _runtime_renderer(self) -> CuratedHwpxRenderer:
         if self.renderer is None:
@@ -193,6 +199,23 @@ class CuratedHwpxApplicationService:
                 return existing, False
         inputs = self.input_pins.pin_inputs(manifest, actor=actor)
         self._require_inputs(inputs, manifest)
+        if (
+            isinstance(inputs, CuratedHwpxBuildInputV2)
+            and not isinstance(inputs, CuratedQualifiedHwpxBuildInputV2)
+            and inputs.converter is not None
+            and self.qualified_converter_bundle is not None
+        ):
+            # Only the renderer pin changes. Catalog already authorized the exact sources;
+            # earlier build records keep their original converter and replay unchanged.
+            inputs = CuratedQualifiedHwpxBuildInputV2.model_validate(
+                {
+                    **inputs.model_dump(exclude={"converter", "renderer_version"}),
+                    "converter": NativeHwpConverterSnapshotV2(
+                        source_commit=inputs.converter.source_commit,
+                        bundle_sha256=self.qualified_converter_bundle,
+                    ),
+                }
+            )
         plan = inputs.model_dump(mode="json")
         parse_curated_build_input(plan)
         # Match the JSONB text budget before queue insertion; no partial build row.

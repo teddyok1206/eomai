@@ -27,6 +27,7 @@ from eom_hwpx_contracts.curated_mixed import CuratedMixedRenderResult
 from eom_hwpx_contracts.curated_occurrences import (
     CuratedBuildInput,
     CuratedHwpxBuildInputV2,
+    CuratedQualifiedHwpxBuildInputV2,
     parse_mixed_render_result,
 )
 from eom_hwpx_contracts.validation import parse_json_object
@@ -95,7 +96,9 @@ class CuratedHwpxService:
         return "hwpx-curated:" + record.build_id
 
     def _reserve(self, record: HwpxCuratedBuildRecord) -> JobState:
-        protocol, schema_hash = curated_protocol_identity(record.input_plan["schema_version"])
+        protocol, schema_hash = curated_protocol_identity(
+            record.input_plan["schema_version"], record.input_plan.get("renderer_version")
+        )
         with transaction(self.sessions) as session:
             ensure_protocol_version(session, protocol, schema_hash)
             job, _created = submit_structured_job(
@@ -226,7 +229,9 @@ class CuratedHwpxService:
         if expected[OUTPUT_MEMBER] != accepted.sha256:
             raise _invalid("curated output changed before Artifact staging")
         try:
-            protocol, schema_hash = curated_protocol_identity(inputs.schema_version)
+            protocol, schema_hash = curated_protocol_identity(
+                inputs.schema_version, inputs.renderer_version
+            )
             artifact = self.artifacts.commit_file_set(
                 files=files,
                 primary_file=OUTPUT_MEMBER,
@@ -240,7 +245,11 @@ class CuratedHwpxService:
                 file_metadata={
                     OUTPUT_MEMBER: {"schema_ref": OUTPUT_SCHEMA, "media_type": OUTPUT_MEDIA},
                     "input-plan.json": {
-                        "schema_ref": f"eom://schemas/hwpx/{inputs.schema_version}",
+                        "schema_ref": (
+                            "eom://schemas/hwpx/curated-hwpx-build-input/2.0-qualified-hwp"
+                            if isinstance(inputs, CuratedQualifiedHwpxBuildInputV2)
+                            else f"eom://schemas/hwpx/{inputs.schema_version}"
+                        ),
                         "media_type": "application/json",
                     },
                     "render-request.json": {

@@ -26,6 +26,7 @@ from eom_hwpx_contracts.curated_mixed import (
     CuratedNativeSegment,
 )
 from eom_hwpx_contracts.models import ContentTeamHandoffSnapshot, StrictModel
+from eom_hwpx_contracts.native_conversion_v2 import NativeHwpConverterSnapshotV2
 from eom_hwpx_contracts.native_item import NativeItemRenderRequest
 from eom_hwpx_contracts.validation import validate_contract
 
@@ -100,6 +101,13 @@ class CuratedHwpxBuildInputV2(StrictModel):
         return self
 
 
+class CuratedQualifiedHwpxBuildInputV2(CuratedHwpxBuildInputV2):
+    """An explicit installed HWP conversion successor in the same occurrence budget."""
+
+    renderer_version: Literal["2.1.0"] = "2.1.0"  # type: ignore[assignment]
+    converter: NativeHwpConverterSnapshotV2  # type: ignore[assignment]
+
+
 class CuratedNativeOccurrenceSegment(CuratedNativeSegment):
     position: int = Field(strict=True, ge=1, le=MAX_OCCURRENCES)
     local_file: str = Field(pattern=r"^inputs/[0-9]{3,6}\.(hwpx|hwp)$")
@@ -160,6 +168,13 @@ class CuratedOccurrenceRenderRequest(StrictModel):
         return self
 
 
+class CuratedQualifiedOccurrenceRenderRequest(CuratedOccurrenceRenderRequest):
+    schema_version: Literal["curated-hwpx-render-request/4.1"] = (  # type: ignore[assignment]
+        "curated-hwpx-render-request/4.1"
+    )
+    converter: NativeHwpConverterSnapshotV2  # type: ignore[assignment]
+
+
 class CuratedOccurrenceRenderResult(CuratedMixedRenderResult):
     schema_version: Literal["curated-hwpx-render-result/4.0"] = "curated-hwpx-render-result/4.0"  # type: ignore[assignment]
     profile: Literal["CURATED_EDITABLE_OCCURRENCES_V2"] = "CURATED_EDITABLE_OCCURRENCES_V2"  # type: ignore[assignment]
@@ -184,6 +199,9 @@ type CuratedRenderResult = CuratedMixedRenderResult | CuratedOccurrenceRenderRes
 
 def parse_curated_build_input(value: dict[str, object]) -> CuratedBuildInput:
     if value.get("schema_version") == "curated-hwpx-build-input/2.0":
+        if value.get("renderer_version") == "2.1.0":
+            validate_contract("curated-build-input-v2-qualified", value)
+            return CuratedQualifiedHwpxBuildInputV2.model_validate(value)
         validate_contract("curated-build-input-v2", value)
         return CuratedHwpxBuildInputV2.model_validate(value)
     validate_contract("curated-build-input", value)
@@ -191,6 +209,9 @@ def parse_curated_build_input(value: dict[str, object]) -> CuratedBuildInput:
 
 
 def parse_mixed_render_request(value: dict[str, object]) -> CuratedRenderRequest:
+    if value.get("schema_version") == "curated-hwpx-render-request/4.1":
+        validate_contract("curated-render-request-v4-qualified", value)
+        return CuratedQualifiedOccurrenceRenderRequest.model_validate(value)
     if value.get("schema_version") == "curated-hwpx-render-request/4.0":
         validate_contract("curated-render-request-v4", value)
         return CuratedOccurrenceRenderRequest.model_validate(value)

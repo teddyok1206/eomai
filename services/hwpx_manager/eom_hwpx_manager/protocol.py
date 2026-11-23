@@ -17,6 +17,7 @@ HWPX_CONTENT_TEAM_EXAM_PROTOCOL_VERSION_V2 = "hwpx-content-team-exam/2.0"
 HWPX_CONTENT_TEAM_EXAM_PROTOCOL_VERSION_V3 = "hwpx-content-team-exam/3.0"
 HWPX_CURATED_PROTOCOL_VERSION = "hwpx-curated/1.0"
 HWPX_CURATED_PROTOCOL_VERSION_V2 = "hwpx-curated/2.0"
+HWPX_CURATED_PROTOCOL_VERSION_QUALIFIED = "hwpx-curated/2.1"
 HWPX_TEMPLATE_SCHEMA_NAMES = ("item-document", "build-result")
 HWPX_KORDOC_SCHEMA_NAMES = ("kordoc-render-request", "kordoc-build-result")
 HWPX_CONTENT_TEAM_SCHEMA_NAMES = (
@@ -60,14 +61,14 @@ def curated_schema_bundle_hash() -> str:
     )
 
 
-def curated_occurrence_schema_bundle_hash() -> str:
+def curated_occurrence_schema_bundle_hash(*, qualified: bool = False) -> str:
     root = files("eom_hwpx_contracts").joinpath("schemas")
     return content_sha256(
         {
             name: root.joinpath(SCHEMA_FILES[name]).read_text(encoding="utf-8")
             for name in (
-                "curated-build-input-v2",
-                "curated-render-request-v4",
+                "curated-build-input-v2-qualified" if qualified else "curated-build-input-v2",
+                "curated-render-request-v4-qualified" if qualified else "curated-render-request-v4",
                 "curated-render-result-v4",
                 "native-item-render-request-v2",
             )
@@ -75,8 +76,14 @@ def curated_occurrence_schema_bundle_hash() -> str:
     )
 
 
-def curated_protocol_identity(schema_version: str) -> tuple[str, str]:
+def curated_protocol_identity(
+    schema_version: str, renderer_version: str | None = None
+) -> tuple[str, str]:
     if schema_version == "curated-hwpx-build-input/2.0":
+        if renderer_version == "2.1.0":
+            return HWPX_CURATED_PROTOCOL_VERSION_QUALIFIED, curated_occurrence_schema_bundle_hash(
+                qualified=True
+            )
         return HWPX_CURATED_PROTOCOL_VERSION_V2, curated_occurrence_schema_bundle_hash()
     if schema_version == "curated-hwpx-build-input/1.0":
         return HWPX_CURATED_PROTOCOL_VERSION, curated_schema_bundle_hash()

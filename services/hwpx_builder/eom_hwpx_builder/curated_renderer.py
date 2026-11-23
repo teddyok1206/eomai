@@ -96,6 +96,7 @@ def render_curated_workspace(
     if value.get("schema_version") in {
         "curated-hwpx-render-request/3.0",
         "curated-hwpx-render-request/4.0",
+        "curated-hwpx-render-request/4.1",
     }:
         from eom_hwpx_builder.curated_mixed_renderer import render_mixed_curated_document
 

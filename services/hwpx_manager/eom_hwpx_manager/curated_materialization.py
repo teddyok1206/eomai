@@ -34,6 +34,8 @@ from eom_hwpx_contracts.curated_occurrences import (
     CuratedHwpxBuildInputV2,
     CuratedNativeOccurrenceSegment,
     CuratedOccurrenceRenderRequest,
+    CuratedQualifiedHwpxBuildInputV2,
+    CuratedQualifiedOccurrenceRenderRequest,
     CuratedRenderRequest,
     NativeItemRenderRequestV2,
     parse_curated_build_input,
@@ -161,7 +163,13 @@ class CuratedInputMaterializer:
         editorial_type = (
             CuratedEditorialOccurrenceSegment if occurrences else CuratedEditorialSegment
         )
-        request_type = CuratedOccurrenceRenderRequest if occurrences else CuratedMixedRenderRequest
+        request_type: type[CuratedRenderRequest]
+        if isinstance(inputs, CuratedQualifiedHwpxBuildInputV2):
+            request_type = CuratedQualifiedOccurrenceRenderRequest
+        elif occurrences:
+            request_type = CuratedOccurrenceRenderRequest
+        else:
+            request_type = CuratedMixedRenderRequest
         items = tuple(
             row for row in inputs.placements if isinstance(row, CuratedRegisteredItemInput)
         )
