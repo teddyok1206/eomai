@@ -42,7 +42,16 @@ from eom_hwpx_manager.errors import HwpxManagerError, HwpxManagerErrorCode
 from eom_hwpx_manager.settings import HwpxSettings
 from eom_hwpx_manager.variation_merge_delivery import VariationMergeDelivery
 from eom_identifiers import canonical_json_bytes, sha256_file
-from eom_identity_service.models import OperatorRecord
+from eom_identity_service.models import (
+    OperatorCredentialRecord,
+    OperatorRecord,
+    OperatorRoleAssignmentRecord,
+    PermissionRecord,
+    RolePermissionRecord,
+    RoleRecord,
+)
+from eom_identity_service.repository import require_role, seed_builtin_rbac
+from eom_operator_identity import PermissionKey, RoleKey
 from eom_orchestrator.models import (
     ArtifactRecord,
     ArtifactRevisionRecord,
@@ -162,6 +171,64 @@ def disposable_api(disposable):
                 "'UPDATE') OR has_table_privilege(current_user, 'jobs', 'INSERT')"
             ).scalar_one()
         yield engine, actors
+    finally:
+        engine.dispose()
+        with owner_engine.begin() as connection:
+            connection.exec_driver_sql(f"DROP OWNED BY {role}")
+            connection.exec_driver_sql(f"DROP ROLE {role}")
+
+
+def test_merge_identity_check_does_not_need_credentials(disposable):
+    owner_engine, (owner, unassigned) = disposable
+    role = "variation_hwpx_" + uuid4().hex
+    auth_tables = (
+        RoleRecord,
+        PermissionRecord,
+        RolePermissionRecord,
+        OperatorRoleAssignmentRecord,
+    )
+    with owner_engine.begin() as connection:
+        schema = connection.exec_driver_sql("SELECT current_schema()").scalar_one()
+        assert re.fullmatch(r"variationtest_[a-f0-9]{32}", schema)
+        for model in (*auth_tables, OperatorCredentialRecord):
+            model.__table__.create(connection)
+        connection.exec_driver_sql(f"CREATE ROLE {role} NOLOGIN")
+        connection.exec_driver_sql(f"GRANT USAGE ON SCHEMA {schema} TO {role}")
+        lifecycle = ", ".join(model.__tablename__ for model in (OperatorRecord, *auth_tables))
+        connection.exec_driver_sql(f"GRANT SELECT ON {lifecycle} TO {role}")
+    engine = create_engine(
+        owner_engine.url,
+        connect_args={"options": f"-csearch_path={schema},pg_catalog -crole={role}"},
+    )
+    try:
+        with Session(owner_engine) as session, session.begin():
+            seed_builtin_rbac(session)
+            session.add(
+                OperatorRoleAssignmentRecord(
+                    operator_role_assignment_id="assignment_" + uuid4().hex,
+                    operator_id=owner,
+                    role_id=require_role(session, RoleKey.ADMIN).role_id,
+                    assigned_by="disposable-variation-test",
+                    assigned_at=datetime.now(UTC),
+                )
+            )
+        with engine.connect() as connection:
+            assert connection.exec_driver_sql("SELECT current_user").scalar_one() == role
+            assert not connection.exec_driver_sql(
+                "SELECT has_any_column_privilege(current_user, 'operator_credentials', 'SELECT')"
+            ).scalar_one()
+        service = VariationMergeDelivery(engine, Mock())
+        service._authorize(owner, PermissionKey.HWPX_BUILD_CREATE)
+        service._authorize(owner, PermissionKey.HWPX_READ)
+        with pytest.raises(HwpxManagerError) as denied:
+            service._authorize(unassigned, PermissionKey.HWPX_BUILD_CREATE)
+        assert denied.value.code is HwpxManagerErrorCode.HWPX_APPLICATION_REVISION_INELIGIBLE
+        with Session(owner_engine) as session, session.begin():
+            operator = session.get(OperatorRecord, owner)
+            assert operator is not None
+            operator.must_change_password = True
+        with pytest.raises(HwpxManagerError):
+            service._authorize(owner, PermissionKey.HWPX_READ)
     finally:
         engine.dispose()
         with owner_engine.begin() as connection:

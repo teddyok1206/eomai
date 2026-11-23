@@ -19,9 +19,9 @@ from eom_hwpx_contracts.variation_merge import (
     VariationHwpxMergeOrder,
 )
 from eom_identifiers import content_sha256
-from eom_identity_service.service import OperatorService
+from eom_identity_service.models import OperatorRecord
+from eom_identity_service.repository import effective_permissions
 from eom_operator_identity import OperatorStatus, PermissionKey
-from eom_operator_identity.errors import IdentityError
 from eom_orchestrator.artifact_publication_lock import artifact_publication_lock
 from eom_orchestrator.database import transaction
 from eom_orchestrator.models import ArtifactRevisionRecord, JobEventRecord, JobRecord
@@ -62,7 +62,6 @@ class VariationMergeDelivery:
     def __init__(self, engine: Engine, items: HwpxApplicationService) -> None:
         self.items = items
         self.queue = VariationMergeQueue(engine)
-        self.operators = OperatorService(engine)
         self.settings = HwpxSettings.from_environment()
         self.adapter = FixedCuratedBuilderAdapter(self.settings)
         self.artifacts = CatalogArtifactService(
@@ -128,16 +127,18 @@ class VariationMergeDelivery:
             return MergeObservation(build_id, "SUCCEEDED")
 
     def _authorize(self, operator_id: str, permission: PermissionKey) -> None:
-        try:
-            user = self.operators.inspect_operator(operator_id)
+        # Like the curated delivery owner, this role reads lifecycle and RBAC,
+        # not the private credential projection used by account management.
+        with self.queue.sessions() as session:
+            operator = session.get(OperatorRecord, operator_id)
             if (
-                user.status is OperatorStatus.ACTIVE
-                and not user.must_change_password
-                and permission in user.effective_permissions
+                operator is not None
+                and operator.status == OperatorStatus.ACTIVE
+                and operator.deleted_at is None
+                and not operator.must_change_password
+                and permission in effective_permissions(session, operator_id)
             ):
                 return
-        except IdentityError:
-            pass
         raise HwpxManagerError(
             HwpxManagerErrorCode.HWPX_APPLICATION_REVISION_INELIGIBLE,
             "variation HWPX operator no longer has permission",
