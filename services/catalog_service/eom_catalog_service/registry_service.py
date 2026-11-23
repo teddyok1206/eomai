@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Literal, cast
 
 from eom_catalog_contracts import (
+    ASSESSMENT_ITEM_CONTENT_FILE_NAME,
     ASSESSMENT_ITEM_CONTENT_SCHEMA_REF,
     ASSESSMENT_ITEM_CONTENT_V2_SCHEMA_REF,
     ASSESSMENT_ITEM_CONTENT_V3_SCHEMA_REF,
@@ -39,6 +40,11 @@ from eom_catalog_contracts import (
     validate_contract,
 )
 from eom_catalog_contracts.creative_visual_presentation import ItemVisualPresentation
+from eom_catalog_contracts.item_origin import OriginItemRevisionPointer
+from eom_catalog_contracts.registered_item_variation_source import (
+    RegisteredItemVariationSource,
+    RegisteredVariationContentPointer,
+)
 from eom_identifiers import canonical_json_bytes, content_sha256, sha256_file
 from eom_item_registry import (
     ComponentPointer,
@@ -666,6 +672,86 @@ class RegistryService:
                 artifact_revision_id=component.artifact_revision_id,
                 schema_ref=component.schema_ref,
                 sha256=component.sha256,
+            )
+
+    def resolve_registered_variation_source(
+        self, target: OriginItemRevisionPointer
+    ) -> RegisteredItemVariationSource:
+        """For an authorized application caller: pin the selected revision, never current/latest."""
+        with self.sessions() as session:
+            revision = session.get(ItemRevisionRecord, target.item_revision_id)
+            item = session.get(ItemRecord, target.item_id)
+            if (
+                revision is None
+                or item is None
+                or revision.item_id != target.item_id
+                or item.lifecycle_state in {ItemState.RETIRED.value, ItemState.DELETED_SOFT.value}
+                or (
+                    not self._revision_is_readable_for_review(revision)
+                    and revision.revision_state != ItemRevisionState.SUPERSEDED.value
+                )
+            ):
+                raise RegistryError(
+                    RegistryErrorCode.ITEM_REVISION_NOT_APPROVED,
+                    "variation target is not a readable registered Item revision",
+                )
+            manifest = session.get(ArtifactRevisionRecord, revision.manifest_artifact_revision_id)
+            if (
+                revision.manifest_sha256 != target.item_manifest_sha256
+                or manifest is None
+                or not manifest.approved
+                or manifest.logical_artifact_id != revision.manifest_artifact_id
+                or manifest.content_hash != target.item_manifest_sha256
+            ):
+                raise RegistryError(
+                    RegistryErrorCode.ITEM_COMPONENT_INVALID, "variation target manifest differs"
+                )
+            # Validate the actual immutable manifest bytes as well as the selected DB pointer.
+            self._artifact_primary_file(manifest)
+            component = session.scalar(
+                select(ItemComponentRecord).where(
+                    ItemComponentRecord.item_revision_id == revision.item_revision_id,
+                    ItemComponentRecord.component_type == "ITEM_CONTENT",
+                    ItemComponentRecord.ordinal == 0,
+                )
+            )
+            if component is None or component.logical_name != ASSESSMENT_ITEM_CONTENT_FILE_NAME:
+                raise RegistryError(
+                    RegistryErrorCode.ITEM_COMPONENT_INVALID, "variation Item material is missing"
+                )
+            content_revision = session.get(ArtifactRevisionRecord, component.artifact_revision_id)
+            if (
+                content_revision is None
+                or not content_revision.approved
+                or content_revision.logical_artifact_id != component.artifact_id
+                or content_revision.content_hash != component.sha256
+                or content_revision.manifest.get("primary_file") != component.logical_name
+            ):
+                raise RegistryError(
+                    RegistryErrorCode.ITEM_COMPONENT_INVALID, "variation Item content differs"
+                )
+            self._validate_item_content_component(
+                session,
+                ComponentPointer(
+                    component_type="ITEM_CONTENT",
+                    ordinal=component.ordinal,
+                    schema_ref=component.schema_ref,
+                    media_type=component.media_type,
+                    artifact_id=component.artifact_id,
+                    artifact_revision_id=component.artifact_revision_id,
+                    sha256=component.sha256,
+                    logical_name=component.logical_name,
+                ),
+                content_revision,
+            )
+            return RegisteredItemVariationSource(
+                target=target,
+                content=RegisteredVariationContentPointer(
+                    artifact_id=component.artifact_id,
+                    artifact_revision_id=component.artifact_revision_id,
+                    sha256=component.sha256,
+                    schema_ref=component.schema_ref,
+                ),
             )
 
     def _stage_registration_manifest(

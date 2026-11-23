@@ -964,6 +964,12 @@ CATALOG_SCHEMA_RESOURCES: Mapping[str, CatalogSchemaResource] = MappingProxyType
             "1.0",
             "sha256:e07c5eaa6df31dbd0025b8441aad13bdc67eb4922a354b87b37a9d261353d3c4",
         ),
+        "registered-item-variation-source-v1": CatalogSchemaResource(
+            "schemas/knowledge/registered-item-variation-source-v1.schema.json",
+            "resources/knowledge/registered-item-variation-source-v1.schema.json",
+            "1.0",
+            "sha256:2ba64d46f99dd91aeceabd94e9e7371457a7c73076761e65ea19f1e01a13ef56",
+        ),
         "item-db-similarity-selection-v2": CatalogSchemaResource(
             "schemas/knowledge/item-db-similarity-selection-v2.schema.json",
             "resources/knowledge/item-db-similarity-selection-v2.schema.json",

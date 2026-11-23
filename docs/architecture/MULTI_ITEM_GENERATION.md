@@ -23,7 +23,7 @@
 | 실행 | 고정된 주문, 자식 순번과 안정된 operation key. 실제 상태는 Workflow와 출력 소유자에서 읽음 |
 | 변형 원본 | Registry exact Item Revision과 content pointer. 실제 사용자의 권한을 검사하고 Graph 기출 출처를 위조하지 않음 |
 | 출제·검토·등록 | Catalog·Workflow Runner·Orchestrator 기존 경계. 교과서/Graph grounding은 유지하고 변형 원본 역할을 별도로 지정 |
-| 출력 | 기존 Manager 개별 HWPX, Catalog curated Assembly/Manager 합본. 별도 파일 형식과 저장소 없음 |
+| 출력 | 기존 Manager 개별 HWPX와 native 합본·검증·발행. 별도 파일 형식과 저장소 없음 |
 
 목록 대상은 Item ID, exact revision ID, manifest SHA-256이다. 저장과 실행에서 identity,
 revision·manifest, 접근 가능 상태를 검사한다. 제목이나 화면 분류는 권한·원본 근거의
@@ -60,7 +60,13 @@ revision·manifest, 접근 가능 상태를 검사한다. 제목이나 화면 �
 - [ ] 최신 기존 생성 경로는 텍스트·이미지 mode와 별도로 교과서 근거를 강제한다.
   일반 등록 원본은 그 근거의 대체물이 아니다. 원본 파일의 내용은 출제 요구 문자열에
   붙이지 말고, 정확한 원본과 권한을 pin한 별도 workspace 자료로 전달한다.
+  기준 Graph에 아직 없는 등록 문항을 위해 원본 재료는 Registry가 검증하고,
+  일반 교과서 근거는 기존 GraphRAG가 검증한다. 새 실행계획 변형에만 Registry 원본
+  pointer를 넣고 구형 기출 plan의 serializer와 hash는 바꾸지 않는다.
 - [ ] Worker staging·검토·등록에서 원본 provenance와 권한/해시 불일치 검사.
+  - [x] 등록 원본 resolver는 정확한 Item·manifest·content와 media pointers를 읽고,
+    오래된 선택·철회·byte 손상에 실패한다. 운영 기출·등록 V1.1·출제 V3 표본은 읽기 전용 확인.
+  - [ ] 공식 새 실행계획, 현재 사용자 재인가, worker workspace, 의미 검토와 등록 관계 연결.
 - [ ] 최대 3개 실행 window와 즉시 보충, capacity 대기·실패·재시작·동시 claim 검사.
   - [x] 불변 실행 입력 보존, 전역 3개 claim, 만료 시 같은 admission key 재사용,
     등록·확정 실패의 빈자리 보충을 격리 PostgreSQL에서 검사.
@@ -69,6 +75,10 @@ revision·manifest, 접근 가능 상태를 검사한다. 제목이나 화면 �
 ## 장기 — 출력과 최종 검증
 
 - [ ] 자식의 등록 revision과 개별 HWPX를 고정하고 전체 성공 시 순서대로 합본 발행.
+  기존 DB curated admission은 승인과 Graph 노드를 요구하므로 등록 직후 결과에 그대로
+  쓸 수 없다. 기존 등록 자격으로 제작된 개별 HWPX 발행 pointer를 입력으로 삼아
+  기존 native merger·Manager 검증·다운로드를 재사용한다. 가짜 Graph 노드를 만들거나
+  일괄 사람 승인하지 않는다.
 - [ ] 확정된 결과를 다시 열 때 새 작업이나 출력 없이 결과를 돌려주고 접근 권한은 다시 검사.
 - [ ] 혼합 출처, 1개/3개 초과, 접근 상실, 중복 시작/발행, 한 자식 실패, 재시작,
   화면에서 다운로드, 기존 단일 출제 회귀를 검증.
@@ -76,3 +86,17 @@ revision·manifest, 접근 가능 상태를 검사한다. 제목이나 화면 �
 
 설계 확인, 합성 검증, 설치본·운영 검증을 구분한다. 이 문서는 배포나 운영 출제,
 샘플 승인 또는 프롬프트 정책 변경을 자체 승인하지 않는다.
+
+## 개발 체크포인트 — 2026-11-23 UTC
+
+목록의 API·DB·Studio handoff와 불변 실행 주문/세 자리 동시성은 소스에서 구현했다.
+Chromium에서는 실제 컨트롤러에 합성 API를 붙여 DB→목록, 기출/AI 혼합, 순서 변경 후
+저장, 응답 유실 재전송, 기존 1:1 단일 입력 연결을 검증했다. 격리 PostgreSQL에서는
+같은 키 동시 등록, 편집 충돌, migration 왕복, 실행 입력 보존, 세 자리 보충과 만료 복구를
+검증했다. 원본 resolver 외에는 운영에 요청하지 않았고 운영 쓰기는 하지 않았다.
+
+다음 접점은 API의 기존 Workflow admission 및 Orchestrator 실행계획을 사용하는 새 등록
+원본 준비다. 기존 1:1은 Graph의 PAST_EXAM/REFERENCE_PATTERN 전용이므로 종류만
+바꾸거나 기존 plan hash를 재작성하지 않는다. 새 실행계획의 문서·prompt·review receipt가
+맞아야 dispatcher와 '변형 시작' 버튼을 붙인다. 등록된 출력의 HWPX 발행과 다운로드까지가
+완료 기준이다. migration과 호환 release는 미활성이다.

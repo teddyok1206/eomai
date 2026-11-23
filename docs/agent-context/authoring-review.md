@@ -53,6 +53,11 @@ pointer만 있고, Graph 풀이보고서가 없는 문항도 목록에 담을 �
 아니다. 기존 기출 1:1은 목록에서 원본을 골라 Graph의 정확한 기출 근거를 조회한 후 기존
 단일 요청 편집기를 연다.
 
+`item_variation_runs.py`는 목록의 버전을 실행 주문으로 고정하고 다중 변형의 미등록
+자식 claim을 최대 3개로 제한한다. `RegistryService.resolve_registered_variation_source`는
+Graph나 벡터 없이 원본 revision/manifest/member를 검증한다. 이 모듈은 현재 사용자
+재인가나 작업 실행 권한을 주지 않으며, 모델 dispatch와 publish는 별도 연결이다.
+
 ## 프롬프트와 문항 구성
 
 콘텐츠팀장 원문과 연동/투영 지침은 구분한다. 원문 참고 파일은 검증된 reference로
