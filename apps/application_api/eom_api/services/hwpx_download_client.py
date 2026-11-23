@@ -20,6 +20,7 @@ from eom_hwpx_contracts.curated_download import (
     CuratedManagerDownloadRequest,
     CuratedManagerDownloadResponse,
 )
+from eom_hwpx_contracts.variation_merge import VariationHwpxDownloadRequest
 from eom_hwpx_manager.download_server import MANAGER_SOCKET, MAX_HEADER_BYTES
 from eom_hwpx_manager.errors import HwpxManagerError, HwpxManagerErrorCode
 from jsonschema import ValidationError as JsonSchemaValidationError
@@ -65,13 +66,20 @@ class HwpxDownloadClient:
     def download_curated(self, build_id: str) -> ProxiedHwpxDownload:
         return self._download(CuratedManagerDownloadRequest(build_id=build_id))
 
+    def download_variation(self, request: VariationHwpxDownloadRequest) -> ProxiedHwpxDownload:
+        return self._download(request)
+
     def _download(
-        self, request: HwpxManagerDownloadRequest | CuratedManagerDownloadRequest
+        self,
+        request: HwpxManagerDownloadRequest
+        | CuratedManagerDownloadRequest
+        | VariationHwpxDownloadRequest,
     ) -> ProxiedHwpxDownload:
-        curated = isinstance(request, CuratedManagerDownloadRequest)
+        curated = isinstance(request, (CuratedManagerDownloadRequest, VariationHwpxDownloadRequest))
         contract = "manager-download-v2" if curated else "manager-download"
         payload = request.model_dump(mode="json")
-        validate_contract(contract, payload, definition="request")
+        if not isinstance(request, VariationHwpxDownloadRequest):
+            validate_contract(contract, payload, definition="request")
         try:
             metadata = self.socket_path.lstat()
         except OSError as exc:

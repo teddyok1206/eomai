@@ -1,0 +1,46 @@
+# 다중 문항 변형 — 운영 준비와 검증
+
+이 문서는 소스 후보의 배포 절차다. 운영 설치, 실제 모델 호출, 프리셋 게시를 완료했다는
+증거로 사용하지 않는다.
+
+## 호환 릴리스
+
+1. Platform/Workflow Runner, Catalog, Application API, Web, HWPX Manager 및 HWPX
+   계약을 같은 소스 후보로 준비한다. HWPX Builder의 기존
+   `curated-hwpx-render-request/4.0`과 보존 검사 계약은 바꾸지 않는다.
+2. `20261117_0097 → 20261123_0098`은 세 변형 테이블과 합본 Job의 partial index만
+   추가한다. 기존 행·정본·Graph·프리셋은 갱신하지 않는다. 소스와 설치본의 기대
+   migration head를 맞춘 후 호환 묶음을 기동한다.
+3. API `item_variation_generation_enabled`과 Manager
+   `EOM_HWPX_VARIATION_MERGE_ENABLED=1`은 운영 확인 전 끈 채로 둔다. Manager를
+   먼저 활성화하고 socket 및 기존 단건·Excel 합본 경계를 확인한 뒤 API를 활성화한다.
+   API 플래그를 다시 끄면 새 다중 주문 접수와 dispatch가 멈춘다. 이미 접수된
+   Workflow와 HWPX Job은 학습·임베딩 같은 기존 실행과 동일하게 취소하지 않는다.
+   실제 저장 목록이 있으면 migration downgrade로 지우지 않는다.
+
+## 독립 프리셋 준비
+
+- 관리자 권한으로 기존 실행 설정 API를 이용해 `registered-item-variation-shallow`와
+  `registered-item-variation-deep`을 각각 V2 초안으로 생성한다.
+  `POST /api/v1/execution-presets`의 `execution-preset-draft-request/1.0`과
+  `target_revision_schema_version=execution-preset-revision/2.0`을 사용한다.
+- 같은 compatible Workflow 1.16의 일반 교과서 출제 프리셋에서 검증된 instruction,
+  capacity 및 TEXTBOOK retrieval 정책을 들고 오되, 각 모드와 역할의 모델·추론 깊이를
+  관리자가 지정한다. 검토의 강화 재검토 후보 등 기존 출시 기준은 삭제하지 않는다.
+  일반 출제 프리셋 자체는 변경하지 않는다.
+- 기존 모델 평가와 `execution-preset-revisions/{draft_revision_id}/releases` 게시 절차를
+  그대로 사용한다. 실행은 선택한 모드의 현재 공개 revision이 없으면 명시적으로 거절한다.
+  게시 후 Studio의 ‘관리자 설정 → 모델·생각하는 깊이 → 문항 제작’에서 각각 보인다.
+  측정하지 않은 수준 차이·비용·속도를 운영 사실로 가정하지 않는다.
+
+## 사용자 경로 검증
+
+- 새 모델 사용 승인이 있으면 혼합 출처의 작은 목록으로 접수·검토·Registry 등록을
+  확인한다. 한두 항목은 Shallow, Deep의 정책 차이를 검토할 샘플로 사용한다.
+  다른 사용자 작업이 진행 중이면 기존 슬롯을 교체·비활성화하지 않는다.
+- 브라우저에서 기존 단건 출제, 기존 1:1 기출변형, DB→Excel 배치, 기존 승인 대기
+  Item의 HWPX와 기존 Excel 합본을 확인한다. 새 변형은 3개 이내에서 보충하며 실제
+  등록 결과, 개별 파일, 목록 순서의 합본을 봐야 한다. 재조회나 같은 요청 재전송으로
+  출제·HWPX가 늘지 않는지 확인한다.
+- 새 동작은 합성 격리 검증과 운영 시연을 구분한다. 소스의 통과 수를 실제 모델 품질,
+  사용량, 운영 활성화 증거로 사용하지 않는다.

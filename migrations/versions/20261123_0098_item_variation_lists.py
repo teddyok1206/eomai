@@ -61,6 +61,8 @@ def upgrade() -> None:
         sa.Column("target_count", sa.Integer(), nullable=False),
         sa.Column("controls_json", postgresql.JSONB(), nullable=False),
         sa.Column("intent_sha256", sa.String(71), nullable=False),
+        sa.Column("merge_job_id", sa.String(36), nullable=True),
+        sa.Column("merge_error_code", sa.String(128), nullable=True),
         sa.Column(
             "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
         ),
@@ -68,7 +70,8 @@ def upgrade() -> None:
             "list_version >= 1 AND target_count BETWEEN 1 AND 50 "
             "AND variation_level IN ('SHALLOW', 'DEEP') "
             "AND jsonb_typeof(controls_json) = 'object' "
-            "AND octet_length(controls_json::text) <= 4096",
+            "AND octet_length(controls_json::text) <= 4096 "
+            "AND (merge_job_id IS NULL OR merge_error_code IS NULL)",
             name="ck_item_variation_run_order",
         ),
     )
@@ -137,6 +140,14 @@ def upgrade() -> None:
         ["state", "claim_until"],
         postgresql_where=sa.text("state IN ('ADMITTING','GENERATING')"),
     )
+    op.create_index(
+        "ix_jobs_variation_hwpx_ready",
+        "jobs",
+        ["created_at", "job_id"],
+        postgresql_where=sa.text(
+            "task_type = 'variation-hwpx-assembly' AND status IN ('CREATED','COMMITTING')"
+        ),
+    )
 
 
 def downgrade() -> None:
@@ -149,3 +160,4 @@ def downgrade() -> None:
     op.drop_table("item_variation_run_children")
     op.drop_table("item_variation_runs")
     op.drop_table("item_variation_lists")
+    op.drop_index("ix_jobs_variation_hwpx_ready", table_name="jobs")

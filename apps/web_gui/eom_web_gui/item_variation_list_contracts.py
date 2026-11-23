@@ -83,3 +83,5 @@ class VariationRunView(WebModel):
     variation_level: Level
     created_at: str
     children: tuple[VariationRunChild, ...] = Field(min_length=1, max_length=50)
+    merged_hwpx_state: Literal["REQUESTED", "SUCCEEDED", "FAILED"] | None = None
+    merged_hwpx_error_code: str | None = None

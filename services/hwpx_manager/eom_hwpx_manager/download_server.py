@@ -22,6 +22,7 @@ from eom_hwpx_contracts.curated_download import (
     CuratedManagerDownloadRequest,
     CuratedManagerDownloadResponse,
 )
+from eom_hwpx_contracts.variation_merge import VariationHwpxDownloadRequest
 from jsonschema import ValidationError as JsonSchemaValidationError
 
 from eom_hwpx_manager.application_service import SecureHwpxDownload
@@ -39,6 +40,10 @@ class SecureDownloadResolver(Protocol):
     def secure_download(self, build_id: str) -> SecureHwpxDownload: ...
 
     def secure_curated_download(self, build_id: str) -> SecureHwpxDownload: ...
+
+    def secure_variation_download(
+        self, request: VariationHwpxDownloadRequest
+    ) -> SecureHwpxDownload: ...
 
 
 class _ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -60,11 +65,16 @@ class _DownloadHandler(socketserver.StreamRequestHandler):
             value: Any = json.loads(raw)
             if not isinstance(value, dict):
                 raise ValueError
-            if value.get("schema_version") == "2.0":
+            request: (
+                HwpxManagerDownloadRequest
+                | CuratedManagerDownloadRequest
+                | VariationHwpxDownloadRequest
+            )
+            if value.get("schema_version") == "3.0":
+                request = VariationHwpxDownloadRequest.model_validate(value)
+            elif value.get("schema_version") == "2.0":
                 validate_contract("manager-download-v2", value, definition="request")
-                request: HwpxManagerDownloadRequest | CuratedManagerDownloadRequest = (
-                    CuratedManagerDownloadRequest.model_validate(value)
-                )
+                request = CuratedManagerDownloadRequest.model_validate(value)
             else:
                 validate_contract("manager-download", value, definition="request")
                 request = HwpxManagerDownloadRequest.model_validate(value)
@@ -72,23 +82,26 @@ class _DownloadHandler(socketserver.StreamRequestHandler):
             self.server.write_error(self.wfile, "HWPX_DOWNLOAD_REQUEST_INVALID")
             return
         try:
-            download = (
-                self.server.service.secure_curated_download(request.build_id)
-                if isinstance(request, CuratedManagerDownloadRequest)
-                else self.server.service.secure_download(request.build_id)
-            )
+            if isinstance(request, VariationHwpxDownloadRequest):
+                download = self.server.service.secure_variation_download(request)
+            elif isinstance(request, CuratedManagerDownloadRequest):
+                download = self.server.service.secure_curated_download(request.build_id)
+            else:
+                download = self.server.service.secure_download(request.build_id)
         except HwpxManagerError as exc:
             self.server.write_error(
                 self.wfile,
                 exc.code.value,
                 response_type=CuratedManagerDownloadResponse
-                if isinstance(request, CuratedManagerDownloadRequest)
+                if isinstance(
+                    request, (CuratedManagerDownloadRequest, VariationHwpxDownloadRequest)
+                )
                 else HwpxManagerDownloadResponse,
             )
             return
         response_type = (
             CuratedManagerDownloadResponse
-            if isinstance(request, CuratedManagerDownloadRequest)
+            if isinstance(request, (CuratedManagerDownloadRequest, VariationHwpxDownloadRequest))
             else HwpxManagerDownloadResponse
         )
         header = response_type(

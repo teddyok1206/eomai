@@ -71,6 +71,8 @@ export function createItemVariationLists({
   const runPending = () => run?.children.some(child => ["QUEUED", "ADMITTING", "GENERATING"].includes(child.state));
   const outputPending = () => run?.children.some(child => child.state === "REGISTERED"
     && !child.hwpx_error_code && !["SUCCEEDED", "FAILED"].includes(child.hwpx_state));
+  const mergePending = () => run?.children.every(child => child.hwpx_state === "SUCCEEDED")
+    && !["SUCCEEDED", "FAILED"].includes(run.merged_hwpx_state);
   function renderRun() {
     $("variation-run-panel").hidden = !current || (!canStart() && !run);
     $("variation-run-start").disabled = busy || !current || !canStart() || dirty() || runPending();
@@ -79,6 +81,18 @@ export function createItemVariationLists({
     $("variation-run-summary").textContent = run
       ? `${run.variation_level === "SHALLOW" ? "Shallow" : "Deep"} · ${completed}/${run.children.length}문항 등록`
       : "저장한 목록으로 변형을 시작할 수 있습니다.";
+    const merged = $("variation-merged-output");
+    merged.replaceChildren();
+    if (run?.merged_hwpx_state === "SUCCEEDED") {
+      const download = make("a", "합본 HWPX 다운로드");
+      download.className = "button primary";
+      download.href = `/studio/api/v1${RESOURCE}/runs/${encodeURIComponent(run.run_id)}/hwpx`;
+      merged.append(download);
+    } else if (run?.merged_hwpx_state === "FAILED") {
+      merged.append(make("small", `합본 제작 실패 · ${run.merged_hwpx_error_code}`));
+    } else if (mergePending()) {
+      merged.append(make("small", "목록 순서대로 합본을 만드는 중입니다."));
+    }
     $("variation-run-results").replaceChildren(...(run?.children || []).map(child => {
       const row = make("li", `${child.ordinal}번 · ${child.source_label} · ${runStates[child.state]}`);
       if (child.error_code) row.append(make("small",
@@ -106,7 +120,7 @@ export function createItemVariationLists({
   }
   function scheduleRunPoll() {
     clearTimeout(runTimer);
-    if (active && (runPending() || outputPending())) runTimer = setTimeout(() => { void refreshRun(); }, 5000);
+    if (active && (runPending() || outputPending() || mergePending())) runTimer = setTimeout(() => { void refreshRun(); }, 5000);
   }
   async function refreshRun({latest = false} = {}) {
     const listId = current?.list_id, generation = epoch, runId = run?.run_id;

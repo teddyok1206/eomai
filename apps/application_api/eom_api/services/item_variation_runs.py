@@ -42,6 +42,7 @@ _ALLOCATOR_FENCE = int(content_sha256("item-variation-generation-window/1")[-15:
 _ACTIVE = ("ADMITTING", "GENERATING")
 _WORKFLOW_ID = re.compile(r"workflow_[0-9a-f]{32}")
 _HWPX_ID = re.compile(r"hwpxbuild_[0-9a-f]{32}")
+_JOB_ID = re.compile(r"job_[0-9a-f]{32}")
 _ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]{1,127}")
 
 
@@ -224,6 +225,60 @@ class ItemVariationRuns:
                 404, "ITEM_VARIATION_RUN_NOT_FOUND", "Run not found", "No owned run exists."
             )
         return self.get(owner, run_id)
+
+    def ready_for_merge(self) -> tuple[tuple[str, str], ...]:
+        r, c = ItemVariationRunRecord, ItemVariationChildRecord
+        with self.sessions() as session:
+            return tuple(
+                (run_id, owner)
+                for run_id, owner in session.execute(
+                    select(r.run_id, r.operator_id)
+                    .where(
+                        r.merge_job_id.is_(None),
+                        r.merge_error_code.is_(None),
+                        ~select(c.run_id)
+                        .where(c.run_id == r.run_id, c.hwpx_build_id.is_(None))
+                        .exists(),
+                    )
+                    .order_by(r.created_at, r.run_id)
+                    .limit(MAX_ACTIVE_VARIATIONS)
+                )
+            )
+
+    def merge_pointer(self, owner: str, run_id: str) -> tuple[str | None, str | None]:
+        with self.sessions() as session:
+            row = session.get(ItemVariationRunRecord, run_id)
+            if row is None or row.operator_id != owner:
+                raise ApiError(
+                    404, "ITEM_VARIATION_RUN_NOT_FOUND", "Run not found", "No owned run exists."
+                )
+            return row.merge_job_id, row.merge_error_code
+
+    def record_merge(
+        self, owner: str, run_id: str, *, job_id: str | None = None, error_code: str | None = None
+    ) -> bool:
+        if (
+            (job_id is None) == (error_code is None)
+            or (job_id is not None and not _JOB_ID.fullmatch(job_id))
+            or (error_code is not None and not _ERROR_CODE.fullmatch(error_code))
+        ):
+            raise ValueError("invalid variation merge acknowledgement")
+        row = ItemVariationRunRecord
+        with self.sessions.begin() as session:
+            return (
+                session.scalar(
+                    update(row)
+                    .where(
+                        row.run_id == run_id,
+                        row.operator_id == owner,
+                        row.merge_job_id.is_(None),
+                        row.merge_error_code.is_(None),
+                    )
+                    .values(merge_job_id=job_id, merge_error_code=error_code)
+                    .returning(row.run_id)
+                )
+                is not None
+            )
 
     @staticmethod
     def _replay(row: ItemVariationRunRecord, owner: str, intent: str) -> str:

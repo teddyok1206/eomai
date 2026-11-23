@@ -3,9 +3,10 @@
 from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, Path, Query
+from fastapi import Depends, FastAPI, Header, Path, Query, Response
 
 from eom_web_gui.contracts import StudioIdempotencyKey
+from eom_web_gui.downloads import download_response
 from eom_web_gui.gateways import ApplicationGateway
 from eom_web_gui.item_variation_list_contracts import (
     ListVersion,
@@ -84,3 +85,20 @@ def install_item_variation_list_routes(
         list_id: ListId, session: Annotated[WebSession, Depends(require_session)]
     ) -> VariationRunView:
         return await gateway.latest_variation_run(session, list_id)
+
+    @app.get(f"{prefix}/runs/{{run_id}}/hwpx")
+    async def download_run(
+        run_id: Annotated[VariationRunId, Path()],
+        session: Annotated[WebSession, Depends(require_session)],
+    ) -> Response:
+        result = await gateway.download_variation_run(session, run_id)
+        return download_response(
+            content=result.content,
+            media_type=result.content_type,
+            headers={
+                "Content-Disposition": result.content_disposition,
+                "Content-Length": str(len(result.content)),
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )

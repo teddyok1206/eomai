@@ -200,7 +200,9 @@ const variation = createItemVariationLists({document, canUse: () => true, canSta
       assertFixture(Boolean(options.headers['Idempotency-Key']), 'idempotent order');
       const current = fixture.variationSaved.input;
       fixture.variationRun = {run_id: runId, list_id: listId, variation_level: current.variation_level,
+        merged_hwpx_state: 'SUCCEEDED',
         children: current.targets.map((target, index) => ({ordinal: index+1, source_label: target.label,
+          hwpx_build_id: 'hwpxbuild_' + String(index+1).repeat(32), hwpx_state: 'SUCCEEDED',
           state: 'REGISTERED', registration: {item_id: 'item_' + 'e'.repeat(32),
             item_revision_id: 'itemrev_' + 'f'.repeat(32)}}))};
       return structuredClone(fixture.variationRun);
@@ -459,6 +461,9 @@ try {
   await page.locator('#variation-run-unit').selectOption('eom.is.large.1');
   await page.getByRole('button', {name: '변형 시작', exact: true}).click();
   await page.getByText('Deep · 2/2문항 등록', {exact: true}).waitFor();
+  assert.equal(await page.getByRole('link', {name:'HWPX 다운로드', exact:true}).count(), 2);
+  assert.equal(await page.getByRole('link', {name:'합본 HWPX 다운로드'}).getAttribute('href'),
+    '/studio/api/v1/item-variation-lists/runs/variationrun_' + 'e'.repeat(32) + '/hwpx');
   await page.getByRole('button', {name: '완성 문항 열기'}).first().click();
   assert.equal(await page.evaluate(() => dbFixture.variationResult.item_revision_id), 'itemrev_' + 'f'.repeat(32));
   await page.locator('#variation-targets tr').first().getByRole('button', {name: '1:1 원본 선택'}).click();

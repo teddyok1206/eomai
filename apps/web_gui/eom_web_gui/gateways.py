@@ -1286,6 +1286,8 @@ class ApplicationGateway(Protocol):
 
     async def latest_variation_run(self, session: WebSession, list_id: str) -> VariationRunView: ...
 
+    async def download_variation_run(self, session: WebSession, run_id: str) -> HwpxDownload: ...
+
     async def item_db_similarity_search(
         self,
         session: WebSession,
@@ -4127,6 +4129,14 @@ class HttpApplicationGateway:
         )
         return self._variation_run_view(response, list_id=list_id)
 
+    async def download_variation_run(self, session: WebSession, run_id: str) -> HwpxDownload:
+        _require_id(run_id, "variationrun_")
+        return await self._read_hwpx_download(
+            session,
+            f"/api/v1/item-variation-lists/runs/{run_id}/hwpx",
+            maximum_bytes=256 * 1024**2,
+        )
+
     async def item_db_similarity_search(
         self,
         session: WebSession,
@@ -6824,7 +6834,9 @@ class HttpApplicationGateway:
         _require_id(build_id, "hwpxbuild_")
         return await self._read_hwpx_download(session, f"/api/v1/hwpx-builds/{build_id}/download")
 
-    async def _read_hwpx_download(self, session: WebSession, path: str) -> HwpxDownload:
+    async def _read_hwpx_download(
+        self, session: WebSession, path: str, *, maximum_bytes: int = 64 * 1024**2
+    ) -> HwpxDownload:
         async with self._download(
             session, path, headers={"Accept": "application/vnd.hancom.hwpx"}
         ) as response:
@@ -6837,7 +6849,7 @@ class HttpApplicationGateway:
             ):
                 raise GatewayError(status=502, code="HWPX_DOWNLOAD_RESPONSE_INVALID")
             body = await self._verified_download_body(
-                response, error_code="HWPX_DOWNLOAD_RESPONSE_INVALID", maximum_bytes=64 * 1024**2
+                response, error_code="HWPX_DOWNLOAD_RESPONSE_INVALID", maximum_bytes=maximum_bytes
             )
             return HwpxDownload(body, content_type, disposition)
 

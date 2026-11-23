@@ -9,6 +9,7 @@ from eom_api.app import create_app
 from eom_api.dependencies import get_authentication
 from eom_api_contracts.item_variation_execution import ItemVariationRunInput, ItemVariationRunView
 from eom_api_contracts.item_variation_lists import ItemVariationListInput, ItemVariationListView
+from eom_hwpx_contracts.variation_merge import VariationHwpxDownloadRequest
 from eom_operator_identity import PermissionKey
 from fastapi import Request
 from fastapi.testclient import TestClient
@@ -141,6 +142,31 @@ def test_start_run_separates_saved_list_permission_and_observes_without_resubmit
     assert client.get(f"{_ROOT}/runs/{run.run_id}").json()["data"] == accepted.json()["data"]
     services.item_variation_generation.read.assert_called_once_with(_OWNER, run.run_id)
     assert services.item_variation_generation.start.call_count == 1
+
+
+def test_combined_download_passes_only_authenticated_owner_and_run_to_broker(access):
+    client, _store, permissions = access
+    services = client.app.state.services
+    run_id = "variationrun_" + "f" * 32
+    build_id = "hwpxbuild_" + "2" * 32
+    endpoint = f"{_ROOT}/runs/{run_id}/hwpx"
+    services.item_variation_documents = Mock()
+    services.item_variation_documents.merged_download_id.return_value = build_id
+    services.hwpx_downloads = Mock()
+    services.hwpx_downloads.download_variation.return_value = Namespace(
+        iter_chunks=lambda: iter((b"fixture-document",)),
+        filename="eom-variation-f.hwpx",
+        content_length=len(b"fixture-document"),
+    )
+    assert client.get(endpoint).status_code == 403
+    services.hwpx_downloads.download_variation.assert_not_called()
+    permissions.add(PermissionKey.HWPX_READ)
+    result = client.get(endpoint)
+    assert result.status_code == 200 and result.content == b"fixture-document"
+    services.item_variation_documents.merged_download_id.assert_called_once_with(_OWNER, run_id)
+    services.hwpx_downloads.download_variation.assert_called_once_with(
+        VariationHwpxDownloadRequest(build_id=build_id, run_id=run_id, operator_id=_OWNER)
+    )
 
 
 @pytest.mark.parametrize(

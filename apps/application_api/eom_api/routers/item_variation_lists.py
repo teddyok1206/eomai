@@ -9,8 +9,10 @@ from eom_api_contracts.item_variation_lists import (
     ItemVariationListSummary,
     ItemVariationListView,
 )
+from eom_hwpx_contracts.variation_merge import VariationHwpxDownloadRequest
 from eom_operator_identity import PermissionKey
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from fastapi.responses import StreamingResponse
 
 from eom_api.dependencies import Auth, ExpectedVersion, IdempotencyKey, etag, require_permission
 from eom_api.routers.common import context, many, one
@@ -191,3 +193,38 @@ def latest_run(
         context(request).actor().actor_id, list_id
     )
     return one(request, value)
+
+
+@router.get(
+    "/runs/{run_id}/hwpx",
+    operation_id="item_variation_run_hwpx_download",
+    dependencies=[Depends(require_permission(PermissionKey.HWPX_READ))],
+    openapi_extra=_ADDITIONAL,
+)
+def download_run(
+    request: Request,
+    run_id: RunId,
+    authentication: Auth,
+    item_read: ItemRead,
+) -> StreamingResponse:
+    del authentication, item_read
+    actor = context(request).actor()
+    services = request.app.state.services
+    build_id = services.item_variation_documents.merged_download_id(actor.actor_id, run_id)
+    value = services.hwpx_downloads.download_variation(
+        VariationHwpxDownloadRequest(
+            build_id=build_id,
+            operator_id=actor.actor_id,
+            run_id=run_id,
+        )
+    )
+    return StreamingResponse(
+        value.iter_chunks(),
+        media_type="application/vnd.hancom.hwpx",
+        headers={
+            "Content-Disposition": f'attachment; filename="{value.filename}"',
+            "Content-Length": str(value.content_length),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )

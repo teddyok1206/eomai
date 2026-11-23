@@ -13,6 +13,7 @@ from eom_hwpx_manager import (
     HwpxApplicationService,
     HwpxCapabilityService,
 )
+from eom_hwpx_manager.variation_merge_queue import VariationMergeQueue
 from eom_identity_service.auth_service import AuthService, LoginPolicy
 from eom_identity_service.service import OperatorService
 from eom_identity_service.tokens import SessionTokenService, TokenCodec, TokenPolicy
@@ -274,6 +275,13 @@ class AppServices:
         self.exam_hwpx = ExamHwpxApplicationService(engine, registry=self.registry)
         self.hwpx_downloads = HwpxDownloadClient()
         self.hwpx_capability = HwpxCapabilityService(manager_registered=True)
+        self.item_variation_documents = ItemVariationDocuments(
+            self.item_variation_runs,
+            self.hwpx,
+            self.hwpx_capability,
+            self.operators,
+            VariationMergeQueue(engine),
+        )
         self.item_variation_generation = ItemVariationGeneration(
             runs=self.item_variation_runs,
             lists=self.item_variation_lists,
@@ -281,9 +289,7 @@ class AppServices:
             catalog=self.catalog_application,
             commands=self.commands,
             queries=self.queries,
-            documents=ItemVariationDocuments(
-                self.item_variation_runs, self.hwpx, self.hwpx_capability, self.operators
-            ),
+            documents=self.item_variation_documents,
             enabled=settings.item_variation_generation_enabled,
         )
         self.rate_limiter = BoundedRateLimiter(settings.rate_limit.maximum_buckets)

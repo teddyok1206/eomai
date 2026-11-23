@@ -141,8 +141,11 @@ def test_registration_requests_one_existing_native_build_at_list_position(setup)
         ),
         True,
     )
-    docs = ItemVariationDocuments(coordinator.runs, manager, capability, coordinator.operators)
+    docs = ItemVariationDocuments(
+        coordinator.runs, manager, capability, coordinator.operators, Mock()
+    )
     coordinator.runs.ready_for_output.return_value = (order,)
+    coordinator.runs.ready_for_merge.return_value = ()
     docs.request_available()
     args, kwargs = manager.request_build.call_args
     assert args == (registered.item_revision_id,)

@@ -1,13 +1,18 @@
 """Disposable, Unix-socket-only PostgreSQL checks for list revision semantics."""
 
 import importlib
+import json
 import os
 import re
+import shutil
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier
+from unittest.mock import Mock
 from uuid import uuid4
+from zipfile import ZipFile
 
 import pytest
 from alembic.migration import MigrationContext
@@ -22,7 +27,28 @@ from eom_api_contracts.item_variation_execution import (
 )
 from eom_api_contracts.item_variation_lists import ItemVariationListInput
 from eom_api_contracts.workflows import WorkflowExpectedResolutionV1
+from eom_catalog_service.artifacts import CatalogArtifactService
+from eom_catalog_service.settings import CatalogSettings
+from eom_hwpx_contracts.curated_occurrences import parse_mixed_render_result
+from eom_hwpx_contracts.variation_merge import (
+    VariationHwpxDocument,
+    VariationHwpxDownloadRequest,
+    VariationHwpxMergeOrder,
+)
+from eom_hwpx_manager.errors import HwpxManagerError
+from eom_hwpx_manager.settings import HwpxSettings
+from eom_hwpx_manager.variation_merge_delivery import VariationMergeDelivery
+from eom_identifiers import canonical_json_bytes, sha256_file
 from eom_identity_service.models import OperatorRecord
+from eom_orchestrator.models import (
+    ArtifactRecord,
+    ArtifactRevisionRecord,
+    JobEventRecord,
+    JobRecord,
+    ProtocolVersionRecord,
+    WorkerSlotRecord,
+)
+from eom_orchestrator.repository import IdempotencyConflict
 from sqlalchemy import URL, create_engine, inspect
 from sqlalchemy.orm import Session
 
@@ -57,7 +83,16 @@ def disposable():
             "migrations.versions.20261123_0098_item_variation_lists"
         )
         with engine.begin() as connection:
-            OperatorRecord.__table__.create(connection)
+            for model in (
+                OperatorRecord,
+                ProtocolVersionRecord,
+                WorkerSlotRecord,
+                JobRecord,
+                JobEventRecord,
+                ArtifactRecord,
+                ArtifactRevisionRecord,
+            ):
+                model.__table__.create(connection)
             with Operations.context(MigrationContext.configure(connection)):
                 migration.upgrade()
                 assert inspect(connection).has_table("item_variation_lists")
@@ -244,3 +279,126 @@ def test_durable_three_child_window_reclaims_old_identity_and_frees_slots(dispos
     assert store.record_admission_refusal(
         next_claims[1], error_code="ITEM_VARIATION_TARGET_UNAVAILABLE"
     )
+
+
+def test_real_native_combined_job_recovers_result_without_rendering_twice(disposable, tmp_path):
+    engine, (owner, other) = disposable
+    builder_python = os.environ.get("EOM_VARIATION_TEST_HWPX_PYTHON")
+    if not builder_python:
+        pytest.skip("opt in with the separate HWPX Conda interpreter")
+    assert Path(builder_python).is_absolute()
+    subprocess.run(
+        [
+            builder_python,
+            "-B",
+            "-c",
+            "import sys; from pathlib import Path; "
+            "from tests.hwpx.test_curated_native_merge import source; "
+            "p=Path(sys.argv[1]); source(p,'first.hwpx'); source(p,'second.hwpx',second=True)",
+            str(tmp_path),
+        ],
+        check=True,
+        timeout=45,
+    )
+    originals = (tmp_path / "first.hwpx", tmp_path / "second.hwpx")
+    order = VariationHwpxMergeOrder(
+        run_id="variationrun_" + uuid4().hex,
+        operator_id=owner,
+        sources=tuple(
+            VariationHwpxDocument(
+                build_id="hwpxbuild_" + uuid4().hex,
+                item_revision_id="itemrev_" + uuid4().hex,
+                artifact_id="artifact_" + uuid4().hex,
+                artifact_revision_id="rev_" + uuid4().hex,
+                sha256=sha256_file(path),
+            )
+            for path in originals
+        ),
+    )
+    manager, adapter = Mock(), Mock()
+    manager.resolve_ordered_output_files.return_value = originals
+    adapter.build_may_be_active.return_value = False
+    renderer = []
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(mode=0o700)
+    adapter.open_workspace.return_value = workspace
+    adapter.operation = "render-curated"
+
+    def stage(root, member, path, **kwargs):
+        target = root / member
+        target.parent.mkdir(exist_ok=True)
+        if not target.exists():
+            shutil.copyfile(path, target)
+        assert sha256_file(target) == kwargs["expected_sha256"]
+
+    def json_file(root, member, value):
+        (root / member).write_bytes(canonical_json_bytes(value) + b"\n")
+
+    class SimulatedManagerExit(BaseException):
+        pass
+
+    def run(_workspace, *_arguments):
+        subprocess.run(
+            [
+                builder_python,
+                "-B",
+                "-m",
+                "eom_hwpx_builder.cli",
+                "render-curated",
+                "--request",
+                str(workspace / "request.json"),
+                "--result",
+                str(workspace / "result.json"),
+            ],
+            check=True,
+            timeout=60,
+            capture_output=True,
+        )
+        renderer.append(
+            parse_mixed_render_result(json.loads((workspace / "result.json").read_bytes()))
+        )
+        raise SimulatedManagerExit
+
+    adapter.stage_file.side_effect = stage
+    adapter.write_json.side_effect = json_file
+    adapter.run.side_effect = run
+    nas, staging = tmp_path / "nas", tmp_path / "staging"
+    for directory in (nas, staging):
+        directory.mkdir()
+    service = VariationMergeDelivery(engine, manager)
+    service.settings = HwpxSettings(nas_artifact_root=nas)
+    service.adapter = adapter
+    service.artifacts = CatalogArtifactService(
+        engine, CatalogSettings(staging_root=staging, nas_artifact_root=nas)
+    )
+    service._authorize = Mock()
+
+    job = service.queue.request(order)
+    assert service.queue.request(order) == job
+    with pytest.raises(IdempotencyConflict):
+        service.queue.request(order.model_copy(update={"sources": order.sources[::-1]}))
+    with pytest.raises(SimulatedManagerExit):
+        service.process_next()
+    pending = service.queue.read(job, owner=owner, run_id=order.run_id)
+    assert pending.status == "CREATED" and renderer[0].status == "SUCCEEDED", renderer[0]
+    record = service.process_next()
+    assert record is not None and record.state == "SUCCEEDED"
+    assert adapter.run.call_count == 1 and service.process_next() is None
+    assert renderer[0].section_source_positions == (1, 2)
+    assert renderer[0].binary_count == 2
+    assert renderer[0].native_equation_count > 0
+    assert renderer[0].native_table_count > 0
+    assert service.queue.read(job, owner=other, run_id=order.run_id) is None
+    request = VariationHwpxDownloadRequest(
+        operator_id=owner,
+        run_id=order.run_id,
+        build_id=record.build_id,
+    )
+    with pytest.raises(HwpxManagerError):
+        service.secure_download(request.model_copy(update={"operator_id": other}))
+    download = service.secure_download(request)
+    content = b"".join(download.iter_chunks())
+    assert content == (workspace / "output/assembled.hwpx").read_bytes()
+    with ZipFile(workspace / "output/assembled.hwpx") as package:
+        assert len(package.namelist()) > 4
+    assert b"".join(service.secure_download(request).iter_chunks()) == content

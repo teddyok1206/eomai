@@ -13,6 +13,7 @@ from pathlib import Path
 
 from eom_catalog_service.item_origin_models import AssessmentOccurrenceRevisionRecord
 from eom_catalog_service.registry_service import RegistryService
+from eom_hwpx_contracts.variation_merge import VariationHwpxDownloadRequest
 from eom_identity_service.models import OperatorRecord
 from eom_orchestrator.database import build_engine
 from sqlalchemy import Engine
@@ -35,6 +36,7 @@ from eom_hwpx_manager.exam_application_service import (
 )
 from eom_hwpx_manager.runtime_privileges import manager_runtime_privileges_ready
 from eom_hwpx_manager.settings import HwpxSettings
+from eom_hwpx_manager.variation_merge_delivery import VariationMergeDelivery
 
 # The standalone runner composes a narrower module graph than the Application API.
 # Register the identity-owned FK target explicitly so SQLAlchemy can flush state
@@ -76,7 +78,8 @@ def run_once(*, verify_privileges: bool = True, queue_offset: int = 0) -> int:
                 file=sys.stderr,
             )
             return 1
-        if not _runtime_staging_ready(HwpxSettings.from_environment().staging_root):
+        settings = HwpxSettings.from_environment()
+        if not _runtime_staging_ready(settings.staging_root):
             print(
                 "hwpx_application_build=FAILED error_code=HWPX_MANAGER_STAGING_UNAVAILABLE",
                 file=sys.stderr,
@@ -91,7 +94,10 @@ def run_once(*, verify_privileges: bool = True, queue_offset: int = 0) -> int:
         queues: tuple[
             tuple[
                 str,
-                HwpxApplicationService | ExamHwpxApplicationService | CuratedHwpxApplicationService,
+                HwpxApplicationService
+                | ExamHwpxApplicationService
+                | CuratedHwpxApplicationService
+                | VariationMergeDelivery,
             ],
             ...,
         ] = (
@@ -99,6 +105,8 @@ def run_once(*, verify_privileges: bool = True, queue_offset: int = 0) -> int:
             ("assessment", exam_service),
             ("curated", build_curated_application(engine)),
         )
+        if settings.variation_merge_enabled:
+            queues += (("variation", VariationMergeDelivery(engine, item_service)),)
         offset = queue_offset % len(queues)
         queues = queues[offset:] + queues[:offset]
         for queue_name, service in queues:
@@ -149,6 +157,11 @@ def serve(interval_seconds: float) -> int:
         item_service = HwpxApplicationService(download_engine, registry=registry)
         exam_service = ExamHwpxApplicationService(download_engine, registry=registry)
         curated_service = build_curated_application(download_engine)
+        variation_service = (
+            VariationMergeDelivery(download_engine, item_service)
+            if HwpxSettings.from_environment().variation_merge_enabled
+            else None
+        )
 
         class DownloadResolver:
             def secure_download(self, build_id: str) -> SecureHwpxDownload:
@@ -163,6 +176,16 @@ def serve(interval_seconds: float) -> int:
                 # The API authenticates the live requester. The broker also
                 # reauthorizes the persisted initiator and exact saved sources.
                 return curated_service.secure_broker_download(build_id)
+
+            def secure_variation_download(
+                self, request: VariationHwpxDownloadRequest
+            ) -> SecureHwpxDownload:
+                if variation_service is None:
+                    raise HwpxManagerError(
+                        HwpxManagerErrorCode.HWPX_BUILDER_UNAVAILABLE,
+                        "variation delivery is not enabled",
+                    )
+                return variation_service.secure_download(request)
 
         download_server = HwpxDownloadServer(DownloadResolver())
         server_thread = threading.Thread(
@@ -204,7 +227,7 @@ def serve(interval_seconds: float) -> int:
                     continue
                 recovering_interrupted = False
             result = run_once(verify_privileges=False, queue_offset=queue_offset)
-            queue_offset = (queue_offset + 1) % 3
+            queue_offset = (queue_offset + 1) % (4 if variation_service is not None else 3)
             if result == 2:
                 time.sleep(interval_seconds)
             elif result != 0:

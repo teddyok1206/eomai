@@ -26,7 +26,8 @@ class ItemVariationRunRecord(Base):
             "list_version >= 1 AND target_count BETWEEN 1 AND 50 "
             "AND variation_level IN ('SHALLOW', 'DEEP') "
             "AND jsonb_typeof(controls_json) = 'object' "
-            "AND octet_length(controls_json::text) <= 4096",
+            "AND octet_length(controls_json::text) <= 4096 "
+            "AND (merge_job_id IS NULL OR merge_error_code IS NULL)",
             name="ck_item_variation_run_order",
         ),
         Index(
@@ -51,6 +52,8 @@ class ItemVariationRunRecord(Base):
     target_count: Mapped[int] = mapped_column(Integer, nullable=False)
     controls_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     intent_sha256: Mapped[str] = mapped_column(String(71), nullable=False)
+    merge_job_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    merge_error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

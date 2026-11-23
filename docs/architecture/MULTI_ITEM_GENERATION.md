@@ -56,20 +56,21 @@ revision·manifest, 접근 가능 상태를 검사한다. 제목이나 화면 �
 
 ## 중기 — 출제와 실행
 
-- [ ] 기출 전용과 일반 등록 문항의 exact-source reference를 각각 연결하고,
+- [x] 기출 전용과 일반 등록 문항의 exact-source reference를 각각 연결하고,
   근거와 검토를 보존한 채 기존 출제/등록 결과로 돌아오는 application 계약 구현.
-- [ ] 최신 기존 생성 경로는 텍스트·이미지 mode와 별도로 교과서 근거를 강제한다.
+- [x] 최신 기존 생성 경로는 텍스트·이미지 mode와 별도로 교과서 근거를 강제한다.
   일반 등록 원본은 그 근거의 대체물이 아니다. 원본 파일의 내용은 출제 요구 문자열에
   붙이지 말고, 정확한 원본과 권한을 pin한 별도 workspace 자료로 전달한다.
   기준 Graph에 아직 없는 등록 문항을 위해 원본 재료는 Registry가 검증하고,
   일반 교과서 근거는 기존 GraphRAG가 검증한다. 새 실행계획 변형에만 Registry 원본
   pointer를 넣고 구형 기출 plan의 serializer와 hash는 바꾸지 않는다.
-- [ ] Worker staging·검토·등록에서 원본 provenance와 권한/해시 불일치 검사.
+- [x] Worker staging·검토·등록의 원본 provenance와 권한/해시 경계를 검사.
   - [x] 등록 원본 resolver는 정확한 Item·manifest·content와 media pointers를 읽고,
     오래된 선택·철회·byte 손상에 실패한다. 운영 기출·등록 V1.1·출제 V3 표본은 읽기 전용 확인.
   - [x] 공식 새 실행계획, 현재 사용자 재인가, 역할별 프롬프트와 worker 원본 workspace.
-  - [ ] 의미 검토 결과의 등록 관계 연결.
-- [ ] 최대 3개 실행 window와 즉시 보충, capacity 대기·실패·재시작·동시 claim 검사.
+  - [x] 기존 등록에 원본 추적 연결. 등록 Item의 Workflow ID를 따라 V43 계획의 원본
+    revision을 추적한다. 기출 전용 provenance를 일반 원본에 붙이거나 정본을 갱신하지 않는다.
+- [x] 최대 3개 실행 window와 즉시 보충, capacity 대기·실패·재시작·동시 claim 검사.
   - [x] 불변 실행 입력 보존, 전역 3개 claim, 만료 시 같은 admission key 재사용,
     등록·확정 실패의 빈자리 보충을 격리 PostgreSQL에서 검사.
   - [x] 기존 Workflow의 생성·상태 관측을 이 claim에 연결. 응답 유실은 접수된
@@ -109,7 +110,7 @@ revision·manifest, 접근 가능 상태를 검사한다. 제목이나 화면 �
 
 ## 장기 — 출력과 최종 검증
 
-- [ ] 자식의 등록 revision과 개별 HWPX를 고정하고 전체 성공 시 순서대로 합본 발행.
+- [x] 자식의 등록 revision과 개별 HWPX를 고정하고 전체 성공 시 순서대로 합본 발행.
   기존 DB curated admission은 승인과 Graph 노드를 요구하므로 등록 직후 결과에 그대로
   쓸 수 없다. 기존 등록 자격으로 제작된 개별 HWPX 발행 pointer를 입력으로 삼아
   기존 native merger·Manager 검증·다운로드를 재사용한다. 가짜 Graph 노드를 만들거나
@@ -119,8 +120,20 @@ revision·manifest, 접근 가능 상태를 검사한다. 제목이나 화면 �
   반복하지 않고, 완료 상태·해시는 HWPX Manager가 소유한다. 조회는 묶음으로 한다.
 - [x] 등록 결과 열기·개별 HWPX 제작/상태/다운로드를 기존 경로에 연결. 기존 단건/합본
   오너의 결과 의미와 사람 승인 경계는 유지한다.
-- [ ] 확정된 결과를 다시 열 때 새 작업이나 출력 없이 결과를 돌려주고 접근 권한은 다시 검사.
-- [ ] 혼합 출처, 1개/3개 초과, 접근 상실, 중복 시작/발행, 한 자식 실패, 재시작,
+- 합본은 모든 개별 HWPX가 검증 통과한 경우에만 요청한다. 런의 순번, 출력 build ID와
+  Item Revision, 검증된 HWPX Artifact revision·해시를 순서대로 고정한다. 재생성·사람
+  승인·Graph 등록 없이 기존 HWPX Manager의 Job, 편집 가능 native 합치기, 독립
+  보존 검사, Artifact 커밋과 다운로드를 사용한다. 변형 주문 ID가 합본 Job 멱등 키를
+  결정하며 실패·이전 출력 증거는 덮어쓰지 않는다.
+- 합본의 정본은 HWPX Manager의 Job 입력 및 발행 Artifact이며 작업 목록 SQL에는 Job
+  ID만 저장한다. 대기는 작업 종류와 비종료 상태의 partial index로 읽고, O(n)의 source
+  순서 확인과 bounded 파일 staging은 HWPX 환경에서만 실행한다. 동일 Job dispatch는
+  advisory lock과 영속 dispatch 기록으로 한 번만 진행한다. 중단 시 이미 나온
+  결과를 검증·발행하거나 파일 없이 끝났음을 기록한다. 조건부 실패를 감추거나 또 다른
+  합본을 만들지 않는다.
+- 운영 설치·프리셋 준비·활성화 순서는 [다중 변형 릴리스](../operations/MULTI_ITEM_VARIATION_RELEASE.md)를 따른다.
+- [x] 확정된 결과를 다시 열 때 새 작업이나 출력 없이 결과를 돌려주고 접근 권한은 다시 검사.
+- [x] 혼합 출처, 1개/3개 초과, 접근 상실, 중복 시작/발행, 한 자식 실패, 재시작,
   화면에서 다운로드, 기존 단일 출제 회귀를 검증.
 - [ ] 여러 신규 문항의 요청·편집 UX 및 수준별 성능 튜닝은 별도 후속.
 

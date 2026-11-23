@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/hwpx/variation-hwpx-merge-order/1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "run_id", "operator_id", "sources"],
+  "properties": {
+    "schema_version": {"const": "variation-hwpx-merge-order/1.0"},
+    "run_id": {"type": "string", "pattern": "^variationrun_[0-9a-f]{32}$"},
+    "operator_id": {"type": "string", "pattern": "^operator_[0-9a-f]{32}$"},
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 50,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["build_id", "item_revision_id", "artifact_id", "artifact_revision_id", "sha256"],
+        "properties": {
+          "build_id": {"type": "string", "pattern": "^hwpxbuild_[0-9a-f]{32}$"},
+          "item_revision_id": {"type": "string", "pattern": "^itemrev_[0-9a-f]{32}$"},
+          "artifact_id": {"type": "string", "pattern": "^artifact_[0-9a-f]{32}$"},
+          "artifact_revision_id": {"type": "string", "pattern": "^rev_[0-9a-f]{32}$"},
+          "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+        }
+      }
+    }
+  }
+}

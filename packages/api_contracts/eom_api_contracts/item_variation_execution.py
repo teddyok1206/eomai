@@ -82,6 +82,8 @@ class ItemVariationRunView(ApiModel):
     variation_level: VariationLevel
     created_at: UtcDatetime
     children: tuple[ItemVariationRunChildView, ...] = Field(min_length=1, max_length=50)
+    merged_hwpx_state: Literal["REQUESTED", "SUCCEEDED", "FAILED"] | None = None
+    merged_hwpx_error_code: str | None = None
 
 
 class ItemVariationAdmission(ApiModel):
