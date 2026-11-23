@@ -192,9 +192,11 @@ def test_parallel_creation_converges_and_preserves_owner_and_order(disposable):
     assert conflict.value.status == 409
 
 
-def test_two_prepared_child_configs_survive_edit_restart_and_retransmission(disposable):
-    engine, (owner, _) = disposable
+@pytest.mark.parametrize("mode", ["NEW", "SHALLOW"])
+def test_two_configured_children_keep_their_settings_through_registration(disposable_api, mode):
+    engine, (owner, _) = disposable_api
     lists = ItemVariationLists(engine, b"disposable-cursor", lambda _: None)
+    sources = (None, None) if mode == "NEW" else (_target("1"), _target("2"))
     saved = lists.create(
         owner,
         "configured-list",
@@ -202,9 +204,9 @@ def test_two_prepared_child_configs_survive_edit_restart_and_retransmission(disp
             {
                 "schema_version": "item-production-list-input/2.0",
                 "title": "설정이 다른 두 문항",
-                "mode": "NEW",
-                "guidance": "두 문항을 각각 다른 세부 주제와 난이도로 출제합니다.",
-                "entries": [{"source": None, "settings": None}] * 2,
+                "mode": mode,
+                "guidance": "서로 다른 문항 두 개를 출제합니다." if mode == "NEW" else None,
+                "entries": [{"source": source, "settings": None} for source in sources],
             }
         ),
     )
@@ -225,7 +227,9 @@ def test_two_prepared_child_configs_survive_edit_restart_and_retransmission(disp
             content_pack_source_tree_sha256="sha256:" + "4" * 64,
             execution_preset_id="execpreset_" + "5" * 32,
             execution_preset_revision_id="execpresetrev_" + "6" * 32,
-            execution_preset_key="knowledge-grounded-item",
+            execution_preset_key=(
+                "knowledge-grounded-item" if mode == "NEW" else "registered-item-variation-shallow"
+            ),
             execution_preset_content_sha256="sha256:" + "7" * 64,
         ),
         input=ItemProductionRunInput(
@@ -260,8 +264,30 @@ def test_two_prepared_child_configs_survive_edit_restart_and_retransmission(disp
     restarted = ItemVariationRuns(engine)
     assert restarted.replay(owner, "prepared-run", saved.list_id, controls.input) == run_id
     view = restarted.get(owner, run_id)
-    assert view.list_version == 1 and view.variation_level == "NEW"
+    assert view.list_version == 1 and view.variation_level == mode
     assert tuple(child.settings for child in view.children) == rows
+    claims = restarted.reserve(datetime.now(UTC), lease=timedelta(minutes=2))
+    assert tuple(claim.admission.ordinal for claim in claims) == (1, 2)
+    for digit, claim, source in zip("ef", claims, sources, strict=True):
+        workflow_id = "workflow_" + uuid4().hex
+        assert restarted.record_admission(claim, workflow_id=workflow_id)
+        receipt = ItemVariationRegistration(
+            workflow_id=workflow_id,
+            item_id="item_" + digit * 32,
+            item_revision_id="itemrev_" + digit * 32,
+            item_manifest_sha256="sha256:" + digit * 64,
+        )
+        if source is not None:
+            with pytest.raises(ValueError, match="distinct Item"):
+                restarted.record_registration(
+                    receipt.model_copy(update={"item_id": source["item_id"]})
+                )
+        assert restarted.record_registration(receipt)
+        assert restarted.record_registration(receipt)
+    completed = restarted.get(owner, run_id)
+    assert tuple(child.state for child in completed.children) == ("REGISTERED", "REGISTERED")
+    assert tuple(child.settings for child in completed.children) == rows
+    assert tuple(order.ordinal for order in restarted.ready_for_output()) == (1, 2)
 
 
 def test_concurrent_replacements_require_version_and_replay_only_winner(disposable):

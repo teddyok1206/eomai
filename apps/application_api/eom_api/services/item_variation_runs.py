@@ -75,12 +75,20 @@ class VariationOutputOrder:
         return f"variation:{self.run_id.removeprefix('variationrun_')}:{self.ordinal}:hwpx"
 
 
+def _saved_entry(
+    child: ItemVariationChildRecord, run: ItemVariationRunRecord
+) -> ItemVariationTarget | ItemProductionEntry:
+    if run.controls_json["input"]["schema_version"] == "item-production-run-input/2.0":
+        return ItemProductionEntry.model_validate(child.target_json)
+    return ItemVariationTarget.model_validate(child.target_json)
+
+
 def _admission(
     child: ItemVariationChildRecord, run: ItemVariationRunRecord
 ) -> ItemVariationAdmission | ItemProductionAdmission:
     key = variation_admission_key(run.run_id, child.ordinal)
-    if run.controls_json["input"]["schema_version"] == "item-production-run-input/2.0":
-        entry = ItemProductionEntry.model_validate(child.target_json)
+    entry = _saved_entry(child, run)
+    if isinstance(entry, ItemProductionEntry):
         if entry.settings is None:
             raise ValueError("configured Item production has lost its immutable settings")
         return ItemProductionAdmission(
@@ -94,21 +102,19 @@ def _admission(
     return ItemVariationAdmission(
         run_id=run.run_id,
         ordinal=child.ordinal,
-        target=ItemVariationTarget.model_validate(child.target_json),
+        target=entry,
         variation_level=cast(VariationLevel, run.variation_level),
         admission_key=key,
     )
 
 
-def _child_view(child: ItemVariationChildRecord, *, configured: bool) -> ItemVariationRunChildView:
-    if configured:
-        entry = ItemProductionEntry.model_validate(child.target_json)
-        label, settings = entry.label, entry.settings
-    else:
-        label, settings = ItemVariationTarget.model_validate(child.target_json).label, None
+def _child_view(
+    child: ItemVariationChildRecord, run: ItemVariationRunRecord
+) -> ItemVariationRunChildView:
+    entry = _saved_entry(child, run)
     return ItemVariationRunChildView(
         ordinal=child.ordinal,
-        source_label=label,
+        source_label=entry.label,
         state=cast(VariationRunChildState, child.state),
         registration=(
             ItemVariationRegistration.model_validate(child.registration_json)
@@ -118,7 +124,7 @@ def _child_view(child: ItemVariationChildRecord, *, configured: bool) -> ItemVar
         error_code=child.error_code,
         hwpx_build_id=child.hwpx_build_id,
         hwpx_error_code=child.hwpx_error_code,
-        settings=settings,
+        settings=entry.settings if isinstance(entry, ItemProductionEntry) else None,
         preparation_error_code=child.admission_error_code,
     )
 
@@ -261,9 +267,6 @@ class ItemVariationRuns:
             )
             if len(rows) != run.target_count:
                 raise ValueError("variation run order is incomplete")
-            configured = (
-                run.controls_json["input"]["schema_version"] == "item-production-run-input/2.0"
-            )
             return ItemVariationRunView(
                 run_id=run_id,
                 list_id=run.list_id,
@@ -271,7 +274,7 @@ class ItemVariationRuns:
                 title=run.title,
                 created_at=run.created_at,
                 variation_level=cast(ItemProductionMode, run.variation_level),
-                children=tuple(_child_view(child, configured=configured) for child in rows),
+                children=tuple(_child_view(child, run) for child in rows),
             )
 
     def latest(self, owner: str, list_id: str) -> ItemVariationRunView:
@@ -560,20 +563,26 @@ class ItemVariationRuns:
             )
 
     def record_registration(self, result: ItemVariationRegistration) -> bool:
-        child = ItemVariationChildRecord
+        child, run = ItemVariationChildRecord, ItemVariationRunRecord
         with self.sessions.begin() as session:
-            row = session.scalar(
-                select(child).where(child.workflow_id == result.workflow_id).with_for_update()
-            )
-            if row is None:
+            saved = session.execute(
+                select(child, run)
+                .join(run, run.run_id == child.run_id)
+                .where(child.workflow_id == result.workflow_id)
+                .with_for_update(of=child)
+            ).one_or_none()
+            if saved is None:
                 return False
+            row, parent = saved
             if row.state == "REGISTERED":
                 if ItemVariationRegistration.model_validate(row.registration_json) != result:
                     raise ValueError("variation Workflow has a conflicting registration")
                 return True
             if row.state != "GENERATING":
                 return False
-            if ItemVariationTarget.model_validate(row.target_json).item_id == result.item_id:
+            entry = _saved_entry(row, parent)
+            source = entry.source if isinstance(entry, ItemProductionEntry) else entry
+            if source is not None and source.item_id == result.item_id:
                 raise ValueError("variation Workflow must register a distinct Item")
             row.state, row.registration_json = "REGISTERED", result.model_dump(mode="json")
             return True
