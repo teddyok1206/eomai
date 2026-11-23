@@ -1,10 +1,12 @@
 """New batch preparation has a settings-only protocol and no launch authority."""
 
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import eom_workflow_runner.engine as runner_engine
 import pytest
 from eom_api.errors import ApiError
 from eom_api.services.item_variation_generation import ItemVariationGeneration
@@ -30,6 +32,7 @@ from eom_workflow.item_production_settings import (
     ItemProductionSettingsWorkerRequest,
 )
 from eom_workflow.models import (
+    ArtifactPointer,
     ArtifactSpec,
     ItemProductionSettingsRoleResult,
     RoleWorkerInput,
@@ -43,6 +46,7 @@ from eom_workflow.schemas import (
     validate_role_result_for_request,
     validate_schema_message,
 )
+from eom_workflow_runner import state_machine
 from eom_workflow_runner.repository import (
     load_persisted_workflow_request,
     workflow_request_storage_document,
@@ -123,6 +127,65 @@ def test_historical_workflow_wire_does_not_gain_a_settings_null():
     old = WorkflowRequest(request_name="PLACEHOLDER_REQUEST", image_mode="skip")
     assert "item_production_settings" not in old.model_dump(mode="json")
     assert old.model_dump(mode="json")["content_pack"] is None
+
+
+def test_reconcile_finishes_the_committed_settings_without_registering_an_item(monkeypatch):
+    path = Path(__file__).resolve().parents[2] / "config/workflows/item-production-settings.v1.yaml"
+    compiled = compile_definition(path, {"authoring"})
+    worker = _role_input(_work())
+    workflow = SimpleNamespace(
+        workflow_id=worker.workflow_id,
+        definition_key=compiled.definition.definition_key,
+        definition_version=compiled.definition.definition_version,
+        definition_hash=compiled.sha256,
+        stage="AUTHORING",
+        state="RUNNING",
+        role_schema_version=SETTINGS_ROLE_PROTOCOL,
+        current_step_key="complete",
+        runtime_context={},
+        lock_version=3,
+    )
+    pointer = ArtifactPointer(
+        step_key="prepare",
+        attempt=1,
+        job_id=worker.job_id,
+        logical_artifact_id=worker.artifact.logical_artifact_id,
+        revision_id=worker.artifact.revision_id,
+        content_hash="sha256:" + "e" * 64,
+        result_schema=SETTINGS_RESULT_SCHEMA,
+    )
+    terminal = SimpleNamespace(state="READY", finished_at=None)
+    session = Mock()
+    session.get.return_value = workflow
+    runner = object.__new__(runner_engine.WorkflowRunner)
+    monkeypatch.setattr(runner, "_fenced_transaction", lambda: nullcontext(session))
+    monkeypatch.setattr(runner, "_latest_active_step", lambda *_: None)
+    for returned in ((), (pointer,)):
+        monkeypatch.setattr(runner, "_upstream_pointers", lambda *_, value=returned: value)
+        monkeypatch.setattr(runner_engine, "create_step_run", lambda *_, **__: terminal)
+        monkeypatch.setattr(runner_engine, "link_superseded_attempts", lambda *_: None)
+        monkeypatch.setattr(state_machine, "_lock_workflow", lambda *_: workflow)
+        monkeypatch.setattr(state_machine, "_append_event", lambda *_: None)
+        terminal.state = "READY"
+        if not returned:
+            with pytest.raises(runner_engine.WorkflowError, match="committed result pointer"):
+                runner._complete_terminal(
+                    workflow,
+                    compiled,
+                    compiled.steps_by_key["complete"],
+                    None,
+                    "system",
+                    "reconcile",
+                )
+            assert workflow.state == "RUNNING"
+        else:
+            runner._complete_terminal(
+                workflow, compiled, compiled.steps_by_key["complete"], None, "system", "reconcile"
+            )
+    assert workflow.state == workflow.stage == "COMPLETED"
+    manifest = workflow.runtime_context["final_pointer_manifest"]
+    assert manifest["settings_result"] == pointer.model_dump(mode="json")
+    assert manifest["registration"] is None and manifest["item_registration"] is None
 
 
 def test_settings_worker_validates_exact_order_count_input_and_material_conditions():

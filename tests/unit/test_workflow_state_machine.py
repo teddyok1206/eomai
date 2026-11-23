@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from itertools import pairwise
+from types import SimpleNamespace
 
 import pytest
+from eom_workflow.item_production_settings import SETTINGS_DEFINITION_KEY, SETTINGS_ROLE_PROTOCOL
+from eom_workflow_runner import state_machine
 from eom_workflow_runner.errors import WorkflowError
 from eom_workflow_runner.models import WorkflowCommandRecord, WorkflowStepRunRecord
 from eom_workflow_runner.state_machine import (
@@ -19,8 +22,61 @@ from eom_workflow_runner.state_machine import (
     direct_agent_entry_stage,
     require_transition,
     transition_command,
+    transition_stage,
     transition_step,
 )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "allowed"),
+    (
+        ({}, True),
+        ({"definition_key": "generic-item-development"}, False),
+        ({"definition_version": "2.0.0"}, False),
+        ({"role_schema_version": "workflow-role/1.24.0"}, False),
+        ({"current_step_key": "prepare"}, False),
+        ({"state": "FAILED"}, False),
+    ),
+)
+def test_only_exact_settings_workflow_can_finish_from_authoring(
+    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, str], allowed: bool
+) -> None:
+    workflow = SimpleNamespace(
+        **(
+            {
+                "definition_key": SETTINGS_DEFINITION_KEY,
+                "definition_version": "1.0.0",
+                "role_schema_version": SETTINGS_ROLE_PROTOCOL,
+                "state": "RUNNING",
+                "stage": "AUTHORING",
+                "current_step_key": "complete",
+                "lock_version": 3,
+            }
+            | overrides
+        )
+    )
+    monkeypatch.setattr(state_machine, "_lock_workflow", lambda *_: workflow)
+    monkeypatch.setattr(state_machine, "_append_event", lambda *_: None)
+
+    def finish() -> None:
+        transition_stage(
+            None,
+            "workflow_fixture",
+            WorkflowStage.COMPLETED,
+            "complete",
+            "TERMINAL_STAGE_ENTERED",
+            actor_type="system",
+            actor_id="test",
+            command_id=None,
+        )  # type: ignore[arg-type]
+
+    if allowed:
+        finish()
+        assert workflow.stage == "COMPLETED"
+    else:
+        with pytest.raises(WorkflowError, match="invalid transition"):
+            finish()
+        assert workflow.stage == "AUTHORING"
 
 
 def test_direct_image_agent_enters_required_image_stage() -> None:

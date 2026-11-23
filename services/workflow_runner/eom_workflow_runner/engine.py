@@ -81,7 +81,11 @@ from eom_workflow.inference_transfer import (
     TRANSFER_PAIR_WORKFLOW_KEY,
 )
 from eom_workflow.inference_transfer_workflow import InferenceTransferWorkflowRequest
-from eom_workflow.item_production_settings import ItemProductionSettingsWorkerRequest
+from eom_workflow.item_production_settings import (
+    SETTINGS_DEFINITION_KEY,
+    SETTINGS_RESULT_SCHEMA,
+    ItemProductionSettingsWorkerRequest,
+)
 from eom_workflow.kakao_concept_request import KakaoConceptWorkerRequest
 from eom_workflow.local_embedding_workflow import LocalEmbeddingWorkflowDefinition
 from eom_workflow.local_embedding_workflow_v2 import LocalEmbeddingWorkflowDefinitionV2
@@ -3368,7 +3372,11 @@ class WorkflowRunner:
                     pointers[-1]
                     if pointers
                     and workflow.definition_key
-                    not in {"knowledge-analysis", TRANSFER_PAIR_WORKFLOW_KEY}
+                    not in {
+                        "knowledge-analysis",
+                        TRANSFER_PAIR_WORKFLOW_KEY,
+                        SETTINGS_DEFINITION_KEY,
+                    }
                     else None
                 ),
                 "analysis_proposal": (
@@ -3379,6 +3387,19 @@ class WorkflowRunner:
                 "item_registration": context.get("item_registration"),
                 "content_pack": context.get("content_pack"),
             }
+            if workflow.definition_key == SETTINGS_DEFINITION_KEY:
+                if len(pointers) != 1:
+                    raise WorkflowError(
+                        WorkflowErrorCode.WORKFLOW_RECONCILIATION_FAILED,
+                        "settings completion requires its committed result pointer",
+                    )
+                result = ArtifactPointer.model_validate(pointers[0])
+                if result.step_key != "prepare" or result.result_schema != SETTINGS_RESULT_SCHEMA:
+                    raise WorkflowError(
+                        WorkflowErrorCode.WORKFLOW_RECONCILIATION_FAILED,
+                        "settings terminal result purpose differs",
+                    )
+                context["final_pointer_manifest"]["settings_result"] = pointers[0]
             if workflow.definition_key == TRANSFER_PAIR_WORKFLOW_KEY:
                 if len(pointers) != 1:
                     raise WorkflowError(
