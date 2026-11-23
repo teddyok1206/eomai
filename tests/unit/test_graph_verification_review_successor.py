@@ -15,6 +15,8 @@ from eom_orchestrator.knowledge_item_bootstrap import (
 )
 from eom_workflow import WORKFLOW_ADMISSION_BY_IDENTITY, compile_definition
 from eom_workflow.models import WorkflowRequest
+from eom_workflow.schemas import load_codex_result_schema, load_role_result_schema
+from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parents[2]
 PACK = ROOT / "content/packs/generated-knowledge-item/1.19.0"
@@ -65,6 +67,29 @@ def test_review_prompt_requires_graph_plan_visual_first_and_bounded_escalation()
     assert hashlib.sha256(review_path.read_bytes()).hexdigest() == (
         "1dbcccb9d809441dfa742ce2d77b6dcf52918d7e67f8d4ea0a703164d7a97549"
     )
+
+
+def test_review_generation_only_allows_visual_references_for_applicable_assessments() -> None:
+    schema_id = "review-result@12.0"
+    name = "VisualAssessmentV1"
+    canonical = load_role_result_schema(schema_id)["$defs"][name]
+    projected = load_codex_result_schema(schema_id)["$defs"][name]
+    validator = Draft202012Validator(projected)
+    empty = {
+        "status": "NOT_APPLICABLE",
+        "rationale": "The authored draft is text-only.",
+        "draft_json_paths": [],
+        "evidence_ids": [],
+    }
+    visual_path = {"draft_json_paths": ["/visuals/0"]}
+    evidence_ids = {"evidence_ids": ["evidenceitem_" + "1" * 32]}
+
+    assert validator.is_valid(empty)
+    assert not validator.is_valid(empty | visual_path)
+    assert not validator.is_valid(empty | evidence_ids)
+    for status in ("CONSISTENT", "INCONSISTENT"):
+        assert validator.is_valid(empty | visual_path | evidence_ids | {"status": status})
+    assert load_role_result_schema(schema_id)["$defs"][name] == canonical
 
 
 def test_catalog_admits_v119_material_request_without_parallel_item_contract() -> None:

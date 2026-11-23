@@ -4875,6 +4875,8 @@ def load_codex_result_schema(schema_id: str) -> dict[str, Any]:
         "authoring-result@12.0",
     }:
         _project_content_team_authoring_contract(schema, schema_id=schema_id)
+    if schema_id == "review-result@12.0":
+        _project_review_visual_assessment(schema)
     if schema_id in {
         "image-result@9.0",
         "image-result@10.0",
@@ -5049,6 +5051,32 @@ def load_codex_result_schema(schema_id: str) -> dict[str, Any]:
     _normalize_codex_schema(schema)
     validate_codex_structured_output_schema(schema)
     return schema
+
+
+def _project_review_visual_assessment(schema: dict[str, Any]) -> None:
+    """Expose the existing nonvisual invariant during strict generation."""
+
+    definitions = _mapping(schema, "$defs")
+    key = "VisualAssessmentV1"
+    applicable = _mapping(definitions, key)
+    absent = copy.deepcopy(applicable)
+    statuses = _mapping(_mapping(applicable, "properties"), "status")
+    values = statuses.get("enum")
+    if not isinstance(values, list) or len(values) < 2 or "NOT_APPLICABLE" not in values:
+        raise WorkflowSchemaError("visual assessment status is not projectable")
+    statuses["enum"] = [value for value in values if value != "NOT_APPLICABLE"]
+    absent_fields = _mapping(absent, "properties")
+    absent_fields["status"] = {"type": "string", "const": "NOT_APPLICABLE"}
+    for field in ("draft_json_paths", "evidence_ids"):
+        _mapping(absent_fields, field)["maxItems"] = 0
+    definitions[key] = {
+        "anyOf": [applicable, absent],
+        "description": (
+            "Only assess visuals in the authored draft, not drawings in a reference original. "
+            "If the draft has no visuals, use NOT_APPLICABLE with empty draft_json_paths "
+            "and evidence_ids."
+        ),
+    }
 
 
 def _project_pdf_review_recommendation_codex_contract(schema: dict[str, Any]) -> None:
