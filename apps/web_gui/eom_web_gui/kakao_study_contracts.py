@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from .contracts import UtcDatetime, WebModel
 from .kakao_archive_contracts import Label, ResourceVersion
@@ -60,6 +60,56 @@ class StudyRevise(_StudySelection):
     study_id: StudyId
     parent_revision_id: StudyRevisionId
     expected_resource_version: int = Field(strict=True, ge=1, le=2147483646)
+
+
+ReferenceId = Annotated[str, Field(pattern=r"^kakaostudyimage_[0-9a-f]{32}$")]
+_ImageContent = Annotated[
+    str, Field(min_length=4, max_length=1_572_864, pattern=r"^[A-Za-z0-9+/]+={0,2}$", repr=False)
+]
+
+
+class StudyReferenceCaption(WebModel):
+    question_revision_id: RevisionId
+    caption: str = Field(max_length=500)
+
+
+class StudyReferencePreview(StudyReferenceCaption):
+    reference_image_id: ReferenceId
+
+
+class StudyReferenceKeep(StudyReferencePreview):
+    kind: Literal["KEEP"]
+
+
+class StudyReferencePaste(StudyReferenceCaption):
+    model_config = ConfigDict(hide_input_in_errors=True)
+    kind: Literal["PASTE"]
+    media_type: Literal["image/png", "image/jpeg"]
+    content_b64: _ImageContent
+
+
+class StudyReferenceEdit(WebModel):
+    schema_version: Literal["kakao-study-reference-edit/1.0"]
+    command: Annotated[StudyCreate | StudyRevise, Field(discriminator="schema_version")]
+    reference_images: tuple[
+        Annotated[StudyReferenceKeep | StudyReferencePaste, Field(discriminator="kind")], ...
+    ] = Field(max_length=8)
+
+
+class StudyReferenceList(WebModel):
+    schema_version: Literal["kakao-study-reference-list/1.0"]
+    study_id: StudyId
+    study_revision_id: StudyRevisionId
+    reference_images: tuple[StudyReferencePreview, ...] = Field(max_length=8)
+
+
+class StudyReferenceImage(WebModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+    schema_version: Literal["kakao-study-reference-image/1.0"]
+    study_id: StudyId
+    study_revision_id: StudyRevisionId
+    reference_image_id: ReferenceId
+    content_b64: _ImageContent
 
 
 class StoredStudy(WebModel):

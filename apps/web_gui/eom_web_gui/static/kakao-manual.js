@@ -60,7 +60,7 @@ export function createKakaoManual({document, api, explainError = () => "잠시 �
     nodes.refresh.disabled = !available() || busy || !current;
     nodes.end.disabled = !available() || busy || Boolean(intent) || !current || ["STOPPING", "ENDED"].includes(current.phase);
     nodes.retry.hidden = !pending; nodes.retry.disabled = busy || !available();
-    nodes.status.textContent = message || (current ? ({PREPARING:"로그인 화면을 준비하고 있습니다.", ACTIVE:expired ? "연결 시간이 끝났습니다. 상태를 확인해 주세요." : "로그인 연결이 준비됐습니다.", STOPPING:"로그인 연결을 안전하게 닫고 있습니다.", ENDED:"로그인 연결을 닫았습니다.", ERROR:"로그인 연결을 완료하지 못했습니다. 기존 기록은 보존됩니다."}[current.phase]) : "카카오 로그인은 관리자가 이 연결에서 직접 진행합니다. 대화 수집이나 채널 확인을 자동으로 시작하지 않습니다.");
+    nodes.status.textContent = message || (current ? ({PREPARING:"로그인 화면을 준비하고 있습니다.", ACTIVE:expired ? "연결 시간이 끝났습니다. 상태를 확인해 주세요." : "로그인 연결이 준비됐습니다.", STOPPING:"로그인 연결을 안전하게 닫고 있습니다.", ENDED:"로그인 연결을 닫았습니다.", ERROR:"로그인 연결을 완료하지 못했습니다. 기존 기록은 보존됩니다."}[current.phase]) : "원격 크롬에서 카카오비즈니스 파트너센터를 엽니다. 로그인은 관리자가 직접 진행하며, 대화 수집은 시작하지 않습니다.");
     nodes.status.className = `form-message${failed ? " error" : ""}`;
     nodes.detail.textContent = current ? `최대 종료 시각: ${new Date(current.absolute_expires_at).toLocaleTimeString("ko-KR", {timeZone:"Asia/Seoul", hour:"2-digit", minute:"2-digit"})}` : "비밀번호나 인증 코드를 이 화면의 일반 입력란에 적지 마세요.";
     const view = Boolean(available() && current?.ready && current.phase === "ACTIVE" && !expired && !failed && (!pending || pending.kind === "RENEW") && viewEnabled);

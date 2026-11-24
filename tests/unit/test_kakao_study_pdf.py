@@ -238,12 +238,16 @@ def test_unknown_time_is_preserved_in_draft_not_replaced_with_today(prepared):
 
 
 @pytest.mark.parametrize("mode", ["DRAFT", "FINAL"])
-def test_missing_photo_is_explicit_or_requires_review(prepared, mode):
+@pytest.mark.parametrize(
+    ("availability", "label"),
+    [("MISSING", "미확보 사진"), ("UNRESOLVED", "연결 미확정 사진"), ("EXPIRED", "만료된 사진")],
+)
+def test_missing_photo_is_explicit_or_requires_review(prepared, mode, availability, label):
     def change(value):
         value["mode"] = mode
         add_role_photos(value, prepared[0])
         value["questions"][0]["student"]["images"][0]["value"].update(
-            availability="MISSING", member=None, quality_accepted=False
+            availability=availability, member=None, quality_accepted=False
         )
 
     _, _, result = render(prepared, change)
@@ -254,7 +258,7 @@ def test_missing_photo_is_explicit_or_requires_review(prepared, mode):
     else:
         assert result.status == "COMPLETED"
         with pymupdf.open(prepared[1] / "report.pdf") as pdf:
-            assert "미확보" in pdf[0].get_text()
+            assert label in pdf[0].get_text().replace("\u00a0", " ")
 
 
 @pytest.mark.parametrize("case", ["question-overflow", "glyph", "wide-photo"])

@@ -1,12 +1,23 @@
 """Save exact student study selections with immutable manifests and short revision CAS."""
 
 import tempfile
+from base64 import b64encode
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 from uuid import uuid4
 
+from eom_catalog_contracts.kakao_study_reference_images import (
+    REFERENCE_INDEX_NAME,
+    REFERENCE_INDEX_REF,
+    KakaoReferencePreview,
+    KakaoStoredReference,
+    KakaoStudyReferenceEdit,
+    KakaoStudyReferenceImage,
+    KakaoStudyReferenceIndex,
+    KakaoStudyReferenceList,
+)
 from eom_catalog_contracts.kakao_study_store import (
     MAX_STUDY_BYTES,
     STUDY_REF,
@@ -23,6 +34,7 @@ from eom_catalog_contracts.kakao_study_store import (
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_operator_identity import ActorContext, PermissionKey
 from eom_orchestrator.database import build_session_factory
+from eom_orchestrator.models import ArtifactRevisionRecord
 from eom_protocol.artifact_members import ArtifactMemberPointer
 from pydantic import TypeAdapter
 from sqlalchemy import Engine, select
@@ -46,6 +58,14 @@ from .kakao_study_models import (
     KakaoStudyRecord,
     KakaoStudyRevisionRecord,
 )
+from .kakao_study_reference_images import (
+    prepare_reference_changes,
+    publish_reference_changes,
+    read_reference_index,
+    read_reference_png,
+    reference_index_member,
+    verify_reference_metadata,
+)
 
 _COMMAND: TypeAdapter[KakaoStudyCommand] = TypeAdapter(KakaoStudyCommand)
 _STUDY_ID: TypeAdapter[str] = TypeAdapter(StudyId)
@@ -57,6 +77,7 @@ class AcceptedKakaoStudy:
     manifest: KakaoStudyManifest
     packet: AcceptedKakaoPacket
     selected: ResolvedKakaoQuestions
+    reference_images: tuple[KakaoStoredReference, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +87,7 @@ class _Reservation:
     revision_id: str
     at: datetime
     completed: bool
+    request_sha256: str
 
 
 def _view(head: KakaoStudyRecord, revision: KakaoStudyRevisionRecord) -> KakaoStoredStudy:
@@ -92,7 +114,7 @@ def _view(head: KakaoStudyRecord, revision: KakaoStudyRevisionRecord) -> KakaoSt
     )
 
 
-def _manifest_metadata(session: Session, pointer: ArtifactMemberPointer) -> None:
+def _manifest_metadata(session: Session, pointer: ArtifactMemberPointer) -> ArtifactRevisionRecord:
     values = validate_source_pointer_metadata_batch(session, (pointer,))
     logical, revision = values[pointer.artifact_id, pointer.artifact_revision_id]
     if (
@@ -101,6 +123,7 @@ def _manifest_metadata(session: Session, pointer: ArtifactMemberPointer) -> None
         or revision.manifest.get("primary_file") != "study.json"
     ):
         raise KakaoArchiveError("KAKAO_STUDY_MANIFEST_INVALID")
+    return revision
 
 
 class KakaoStudyService:
@@ -151,7 +174,9 @@ class KakaoStudyService:
             raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
         return head
 
-    def _reserve(self, actor: ActorContext, command: KakaoStudyCommand, key: str) -> _Reservation:
+    def _reserve(
+        self, actor: ActorContext, command: KakaoStudyCommand, key: str, digest: str
+    ) -> _Reservation:
         with self.sessions.begin() as session:
             owner, _ = authorize_kakao_binding_scope(
                 session,
@@ -168,7 +193,7 @@ class KakaoStudyService:
                 )
             )
             if old is not None:
-                if old.request_sha256 != kakao_command_sha256(command):
+                if old.request_sha256 != digest:
                     raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
                 return _Reservation(
                     old.command_id,
@@ -176,6 +201,7 @@ class KakaoStudyService:
                     old.study_revision_id,
                     old.reserved_at,
                     old.state == "COMPLETED",
+                    digest,
                 )
             self._parent(session, owner, command)
             reserved = _Reservation(
@@ -186,6 +212,7 @@ class KakaoStudyService:
                 "kakaostudyrev_" + uuid4().hex,
                 datetime.now(UTC),
                 False,
+                digest,
             )
             session.add(
                 KakaoStudyCommandRecord(
@@ -193,7 +220,7 @@ class KakaoStudyService:
                     owner_operator_id=owner,
                     source_binding_id=command.source_binding_id,
                     idempotency_key=key,
-                    request_sha256=kakao_command_sha256(command),
+                    request_sha256=digest,
                     study_id=reserved.study_id,
                     study_revision_id=reserved.revision_id,
                     previous_revision_id=command.parent_revision_id
@@ -217,6 +244,7 @@ class KakaoStudyService:
         packet_revision: str,
         student_id: str,
         edits: tuple[KakaoStudyQuestionEdit, ...],
+        reference_questions: frozenset[str] = frozenset(),
     ) -> tuple[AcceptedKakaoPacket, ResolvedKakaoQuestions, tuple[KakaoStudyQuestion, ...]]:
         packet, selected = self.packets.resolve_student(
             actor, binding, packet_id, revision_id=packet_revision, student_id=student_id
@@ -226,8 +254,13 @@ class KakaoStudyService:
         ):
             raise KakaoArchiveError("KAKAO_STUDY_QUESTION_SET_MISMATCH")
         questions = []
+        if not reference_questions <= {edit.question_revision_id for edit in edits}:
+            raise KakaoArchiveError("KAKAO_STUDY_REFERENCE_INVALID")
         for edit, question in zip(edits, selected.questions, strict=True):
+            reference_section = edit.question_revision_id in reference_questions
             if edit.concept_task_id is None:
+                if len(edit.notes) + reference_section > 8:
+                    raise KakaoArchiveError("KAKAO_STUDY_REFERENCE_INVALID")
                 questions.append(KakaoStudyQuestion(edit=edit, result=None))
                 continue
             if self.concepts is None:
@@ -246,6 +279,8 @@ class KakaoStudyService:
                 raise KakaoArchiveError("KAKAO_STUDY_CONCEPT_QUESTION_MISMATCH")
             composition = completed.result.output.output
             count = len(edit.blocks) + len(edit.notes) + 1 + bool(composition.staff_checks)
+            if reference_section and count == 8:
+                raise KakaoArchiveError("KAKAO_STUDY_REFERENCE_INVALID")
             if count > 8 or any(
                 b.block_index >= len(composition.blocks)
                 or (
@@ -281,7 +316,7 @@ class KakaoStudyService:
             if (
                 intent is None
                 or intent.owner_operator_id != owner
-                or intent.request_sha256 != kakao_command_sha256(command)
+                or intent.request_sha256 != reserved.request_sha256
             ):
                 raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
             self.sources.validate_question_source_metadata(session, actor, selected.sources)
@@ -290,10 +325,21 @@ class KakaoStudyService:
             )
 
     def save_study(
-        self, actor: ActorContext, command: KakaoStudyCommand, *, idempotency_key: str
+        self,
+        actor: ActorContext,
+        command: KakaoStudyCommand | KakaoStudyReferenceEdit,
+        *,
+        idempotency_key: str,
     ) -> KakaoStudyMutation:
-        command = _COMMAND.validate_python(command.model_dump(mode="json"))
-        reserved = self._reserve(actor, command, validate_kakao_idempotency_key(idempotency_key))
+        extra = command if isinstance(command, KakaoStudyReferenceEdit) else None
+        selection = extra.command if extra is not None else command
+        command = _COMMAND.validate_python(selection.model_dump(mode="json"))
+        reserved = self._reserve(
+            actor,
+            command,
+            validate_kakao_idempotency_key(idempotency_key),
+            kakao_command_sha256(extra or command),
+        )
         if reserved.completed:
             return KakaoStudyMutation(
                 study=self.get_study(
@@ -304,6 +350,21 @@ class KakaoStudyService:
                 ).stored,
                 replayed=True,
             )
+        parent_references: tuple[KakaoStoredReference, ...] = ()
+        if isinstance(command, KakaoStudyRevise):
+            with self.sessions() as session:
+                parent, parent_index = self._revision_metadata(
+                    session,
+                    actor,
+                    command.source_binding_id,
+                    command.study_id,
+                    command.parent_revision_id,
+                )
+            parent_references = read_reference_index(self.artifacts, parent, parent_index)
+        reference_questions = frozenset(
+            img.question_revision_id
+            for img in (extra.reference_images if extra is not None else parent_references)
+        )
         packet, selected, questions = self._resolve(
             actor,
             command.source_binding_id,
@@ -311,6 +372,7 @@ class KakaoStudyService:
             command.packet_revision_id,
             command.student_id,
             command.questions,
+            reference_questions,
         )
         manifest = KakaoStudyManifest(
             study_id=reserved.study_id,
@@ -334,27 +396,55 @@ class KakaoStudyService:
         )
         raw = canonical_json_bytes(manifest)
         digest = sha256_bytes(raw)
+        changes = (
+            prepare_reference_changes(parent_references, extra.reference_images)
+            if extra is not None
+            else parent_references
+        )
         with tempfile.TemporaryDirectory(
             prefix="kakao-study.", dir=self.artifacts.settings.staging_root
         ) as folder:
-            path = Path(folder) / "study.json"
+            root = Path(folder)
+            path = root / "study.json"
             path.write_bytes(raw)
             self._check(actor, command, reserved, packet, selected)
+            references = publish_reference_changes(
+                self.artifacts,
+                root,
+                study_id=reserved.study_id,
+                revision_id=reserved.revision_id,
+                images=changes,
+            )
+            files = {"study.json": path}
+            metadata = {"study.json": dict(schema_ref=STUDY_REF, media_type="application/json")}
+            hashes = {"study.json": digest}
+            request = dict(
+                study_id=reserved.study_id, revision_id=reserved.revision_id, manifest_sha256=digest
+            )
+            if references:
+                index = KakaoStudyReferenceIndex(
+                    study_id=reserved.study_id,
+                    study_revision_id=reserved.revision_id,
+                    reference_images=references,
+                )
+                index_raw = canonical_json_bytes(index)
+                index_path = root / REFERENCE_INDEX_NAME
+                index_path.write_bytes(index_raw)
+                files[REFERENCE_INDEX_NAME] = index_path
+                metadata[REFERENCE_INDEX_NAME] = dict(
+                    schema_ref=REFERENCE_INDEX_REF, media_type="application/json"
+                )
+                hashes[REFERENCE_INDEX_NAME] = sha256_bytes(index_raw)
+                request["reference_index_sha256"] = hashes[REFERENCE_INDEX_NAME]
             artifact = self.artifacts.commit_file_set(
-                files={"study.json": path},
+                files=files,
                 primary_file="study.json",
                 artifact_type="kakao-study-manifest",
                 idempotency_key=f"kakao:study:{reserved.study_id}:{reserved.revision_id}",
-                request=dict(
-                    study_id=reserved.study_id,
-                    revision_id=reserved.revision_id,
-                    manifest_sha256=digest,
-                ),
+                request=request,
                 result=dict(manifest_sha256=digest, question_count=len(questions)),
-                file_metadata={
-                    "study.json": dict(schema_ref=STUDY_REF, media_type="application/json")
-                },
-                expected_file_sha256={"study.json": digest},
+                file_metadata=metadata,
+                expected_file_sha256=hashes,
             )
         if artifact.content_hash != digest or artifact.content_bytes != len(raw):
             raise KakaoArchiveError("KAKAO_STUDY_PUBLICATION_MISMATCH")
@@ -368,7 +458,15 @@ class KakaoStudyService:
         )
         # Long resolution/publication has ended; only metadata and the parent CAS are locked below.
         self._check(actor, command, reserved, packet, selected)
-        replayed = self._adopt(actor, command, reserved, manifest, pointer)
+        replayed = self._adopt(
+            actor,
+            command,
+            reserved,
+            manifest,
+            pointer,
+            references,
+            hashes.get(REFERENCE_INDEX_NAME),
+        )
         saved = self.get_study(
             actor, command.source_binding_id, reserved.study_id, revision_id=reserved.revision_id
         )
@@ -381,6 +479,8 @@ class KakaoStudyService:
         reserved: _Reservation,
         manifest: KakaoStudyManifest,
         pointer: ArtifactMemberPointer,
+        references: tuple[KakaoStoredReference, ...],
+        reference_index_sha256: str | None,
     ) -> bool:
         with self.sessions.begin() as session:
             owner, _ = authorize_kakao_binding_scope(
@@ -398,11 +498,14 @@ class KakaoStudyService:
             if (
                 intent is None
                 or intent.owner_operator_id != owner
-                or intent.request_sha256 != kakao_command_sha256(command)
+                or intent.request_sha256 != reserved.request_sha256
             ):
                 raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
             validate_source_pointer_metadata_batch(session, (pointer, manifest.packet_manifest))
-            _manifest_metadata(session, pointer)
+            index = reference_index_member(pointer, _manifest_metadata(session, pointer))
+            if (index.sha256 if index else None) != reference_index_sha256:
+                raise KakaoArchiveError("KAKAO_STUDY_REFERENCE_INVALID")
+            verify_reference_metadata(session, references)
             if intent.state == "COMPLETED":
                 old = session.get(KakaoStudyRevisionRecord, reserved.revision_id)
                 if (
@@ -463,6 +566,16 @@ class KakaoStudyService:
         revision_id: str | None = None,
     ) -> KakaoStoredStudy:
         """Current private ownership and immutable publication metadata, without source byte I/O."""
+        return self._revision_metadata(session, actor, binding, study_id, revision_id)[0]
+
+    def _revision_metadata(
+        self,
+        session: Session,
+        actor: ActorContext,
+        binding: str,
+        study_id: str,
+        revision_id: str | None,
+    ) -> tuple[KakaoStoredStudy, ArtifactMemberPointer | None]:
         owner, _ = authorize_kakao_binding_scope(
             session, actor, binding, PermissionKey.KAKAO_ARCHIVE_READ, lock=False
         )
@@ -492,16 +605,14 @@ class KakaoStudyService:
             revision.previous_revision_id,
         ):
             raise KakaoArchiveError("KAKAO_STUDY_MANIFEST_INVALID")
-        _manifest_metadata(session, view.manifest)
-        return view
+        revision_manifest = _manifest_metadata(session, view.manifest)
+        return view, reference_index_member(view.manifest, revision_manifest)
 
     def get_study(
         self, actor: ActorContext, binding: str, study_id: str, *, revision_id: str | None = None
     ) -> AcceptedKakaoStudy:
         with self.sessions() as session:
-            view = self.read_revision_metadata(
-                session, actor, binding, study_id, revision_id=revision_id
-            )
+            view, index = self._revision_metadata(session, actor, binding, study_id, revision_id)
             owner = cast(str, actor.operator_id)
         p = view.manifest
         raw = self.artifacts.read_member(
@@ -535,6 +646,7 @@ class KakaoStudyService:
             or len(manifest.questions) != view.question_count
         ):
             raise KakaoArchiveError("KAKAO_STUDY_MANIFEST_INVALID")
+        references = read_reference_index(self.artifacts, view, index)
         packet, selected, questions = self._resolve(
             actor,
             binding,
@@ -542,6 +654,7 @@ class KakaoStudyService:
             view.packet_revision_id,
             view.student_id,
             tuple(q.edit for q in manifest.questions),
+            frozenset(img.question_revision_id for img in references),
         )
         if (
             questions != manifest.questions
@@ -550,7 +663,50 @@ class KakaoStudyService:
             != manifest.subset_sha256
         ):
             raise KakaoArchiveError("KAKAO_STUDY_SOURCE_CHANGED")
-        return AcceptedKakaoStudy(view, manifest, packet, selected)
+        if references:
+            with self.sessions() as session:
+                verify_reference_metadata(session, references)
+        return AcceptedKakaoStudy(view, manifest, packet, selected, references)
+
+    def read_references(
+        self,
+        actor: ActorContext,
+        binding: str,
+        study_id: str,
+        revision_id: str,
+        image_id: str | None,
+    ) -> KakaoStudyReferenceList | KakaoStudyReferenceImage:
+        study = self.get_study(actor, binding, study_id, revision_id=revision_id)
+        if image_id is None:
+            return KakaoStudyReferenceList(
+                study_id=study_id,
+                study_revision_id=revision_id,
+                reference_images=tuple(
+                    KakaoReferencePreview(
+                        question_revision_id=img.question_revision_id,
+                        reference_image_id=img.reference_image_id,
+                        caption=img.caption,
+                    )
+                    for img in study.reference_images
+                ),
+            )
+        for image in study.reference_images:
+            if image.reference_image_id == image_id:
+                raw = read_reference_png(self.artifacts, image)
+                with self.sessions() as session:
+                    self.read_revision_metadata(
+                        session, actor, binding, study_id, revision_id=revision_id
+                    )
+                    self.sources.validate_question_source_metadata(
+                        session, actor, study.selected.sources
+                    )
+                return KakaoStudyReferenceImage(
+                    study_id=study_id,
+                    study_revision_id=revision_id,
+                    reference_image_id=image_id,
+                    content_b64=b64encode(raw).decode("ascii"),
+                )
+        raise KakaoArchiveError("KAKAO_ARCHIVE_RESOURCE_NOT_FOUND")
 
     def list_studies(
         self, actor: ActorContext, binding: str, *, after: str | None = None, limit: int = 30

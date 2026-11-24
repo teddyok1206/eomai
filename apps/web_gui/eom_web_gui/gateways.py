@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import re
@@ -239,6 +240,9 @@ from eom_web_gui.kakao_study_contracts import (
     StudyExportMutation,
     StudyMutation,
     StudyPage,
+    StudyReferenceEdit,
+    StudyReferenceImage,
+    StudyReferenceList,
     StudyRevise,
     StudyView,
 )
@@ -764,7 +768,10 @@ class ApplicationGateway(Protocol):
         self, session: WebSession, binding: str, task: str, page: str
     ) -> KakaoQuestionMedia: ...
     async def kakao_study_save(
-        self, session: WebSession, value: StudyCreate | StudyRevise, idempotency_key: str
+        self,
+        session: WebSession,
+        value: StudyCreate | StudyRevise | StudyReferenceEdit,
+        idempotency_key: str,
     ) -> StudyMutation: ...
     async def kakao_study_list(
         self, session: WebSession, binding: str, *, limit: int = 30, cursor: str | None = None
@@ -772,6 +779,14 @@ class ApplicationGateway(Protocol):
     async def kakao_study_read(
         self, session: WebSession, binding: str, study: str, revision: str
     ) -> StudyView: ...
+    async def kakao_study_references(
+        self,
+        session: WebSession,
+        binding: str,
+        study: str,
+        revision: str,
+        image: str | None,
+    ) -> StudyReferenceList | bytes: ...
     async def kakao_study_selection(
         self, session: WebSession, binding: str, packet: str, revision: str, student: str
     ) -> StudyCreate: ...
@@ -2085,8 +2100,14 @@ class HttpApplicationGateway:
             raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
 
     async def kakao_study_save(
-        self, session: WebSession, value: StudyCreate | StudyRevise, idempotency_key: str
+        self,
+        session: WebSession,
+        value: StudyCreate | StudyRevise | StudyReferenceEdit,
+        idempotency_key: str,
     ) -> StudyMutation:
+        payload = value.model_dump(mode="json")
+        if isinstance(value, StudyReferenceEdit):
+            value = value.command
         revising = isinstance(value, StudyRevise)
         path = "/api/v1/kakao-archive/studies"
         headers = {"Idempotency-Key": idempotency_key}
@@ -2097,7 +2118,7 @@ class HttpApplicationGateway:
             session,
             "PATCH" if revising else "POST",
             path,
-            json=value.model_dump(mode="json"),
+            json=payload,
             headers=headers,
             timeout=130.0,
         )
@@ -2306,6 +2327,51 @@ class HttpApplicationGateway:
             ) != (binding, study, revision):
                 raise ValueError("different study revision")
             return result
+        except ValueError as error:
+            raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
+
+    async def kakao_study_references(
+        self,
+        session: WebSession,
+        binding: str,
+        study: str,
+        revision: str,
+        image: str | None,
+    ) -> StudyReferenceList | bytes:
+        for value, prefix in (
+            (binding, "kakaobinding_"),
+            (study, "kakaostudy_"),
+            (revision, "kakaostudyrev_"),
+        ):
+            _require_id(value, prefix)
+        params: dict[str, str | int | float | bool | None] = {"source_binding_id": binding}
+        if image is not None:
+            _require_id(image, "kakaostudyimage_")
+            params["reference_image_id"] = image
+        response = await self._authorized(
+            session,
+            "GET",
+            f"/api/v1/kakao-archive/studies/{study}/revisions/{revision}/reference-images",
+            params=params,
+            timeout=130.0,
+        )
+        try:
+            raw = self._data(response)
+            if image is None:
+                result = StudyReferenceList.model_validate(raw)
+                if (result.study_id, result.study_revision_id) == (study, revision):
+                    return result
+            else:
+                value_image = StudyReferenceImage.model_validate(raw)
+                if (
+                    value_image.study_id,
+                    value_image.study_revision_id,
+                    value_image.reference_image_id,
+                ) == (study, revision, image):
+                    content = base64.b64decode(value_image.content_b64, validate=True)
+                    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+                        return content
+            raise ValueError("reference image scope differs")
         except ValueError as error:
             raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
 

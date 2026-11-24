@@ -12,7 +12,7 @@ from eom_kakao_archive_contracts import (
     RenderQuestion,
     RenderText,
 )
-from eom_kakao_archive_contracts.render import RenderBlockReference
+from eom_kakao_archive_contracts.render import RenderBlockReference, RenderTextReference
 from eom_kakao_archive_contracts.study import StudyRenderManifest
 from eom_kakao_archive_contracts.study_layout import (
     StudyPageSpan,
@@ -95,6 +95,7 @@ def _flow_section(
     line_height = max(size * 1.35, (font.ascender - font.descender) * size)
     texts = {value.span_id: value for value in section.text_blocks}
     images = {value.attachment_occurrence_id: value for value in section.images}
+    lines_by_text: dict[str, tuple[tuple[int, int, str], ...]] = {}
     result: list[StudyPagePlan] = []
     page = _FlowPage()
 
@@ -105,18 +106,46 @@ def _flow_section(
         result.append(page.freeze(section, header, header_date))
         page = _FlowPage()
 
-    for reference in section.ordered_blocks:
+    def wrapped_text(block: RenderText) -> tuple[tuple[int, int, str], ...]:
+        if block.span_id not in lines_by_text:
+            try:
+                _check_glyphs(font, block.text)
+            except LayoutReview as error:
+                raise LayoutReview(error.code, section.question_revision_id) from error
+            lines_by_text[block.span_id] = _wrap(block.text, font, size, width)
+        return lines_by_text[block.span_id]
+
+    for index, reference in enumerate(section.ordered_blocks):
         if isinstance(reference, RenderImageReference):
             image = images[reference.attachment_occurrence_id]
             raw, dimensions = cache.load(
                 image, mode=mode, question_revision_id=section.question_revision_id
             )
             image_width, image_height = dimensions
-            scale = min(width / image_width, (BODY_BOTTOM - BODY_TOP) / image_height)
+            below = 0.0
+            following = (
+                section.ordered_blocks[index + 1]
+                if index + 1 < len(section.ordered_blocks)
+                else None
+            )
+            if section.kind == "SUPPLEMENT" and isinstance(following, RenderTextReference):
+                caption = wrapped_text(texts[following.span_id])
+                # Keep the whole short caption or citation with its picture; long
+                # commentary may continue, but must start on the picture's page.
+                below = GAP + (len(caption) if len(caption) <= 12 else 2) * line_height + 0.02
+            scale = min(width / image_width, (BODY_BOTTOM - BODY_TOP - below) / image_height)
+            remaining_scale = (BODY_BOTTOM - page.top - below) / image_height
+            if (
+                section.kind == "SUPPLEMENT"
+                and 0.9 * scale <= remaining_scale < scale
+                and min(image_width, image_height) * remaining_scale >= MIN_IMAGE_SIDE
+            ):
+                # Small fit adjustment avoids a headings-only page; preserve aspect/minimum.
+                scale = remaining_scale
             w, h = image_width * scale, image_height * scale
             if min(w, h) < MIN_IMAGE_SIDE:
                 raise LayoutReview("NEEDS_LAYOUT_REVIEW", section.question_revision_id)
-            if page.top + h > BODY_BOTTOM + 0.000001:
+            if page.top + h + below > BODY_BOTTOM + 0.000001:
                 flush()
             page.images.append(image)
             page.order.append(reference)
@@ -125,11 +154,7 @@ def _flow_section(
             page.top += h + GAP
             continue
         block = texts[reference.span_id]
-        try:
-            _check_glyphs(font, block.text)
-        except LayoutReview as error:
-            raise LayoutReview(error.code, section.question_revision_id) from error
-        wrapped = _wrap(block.text, font, size, width)
+        wrapped = wrapped_text(block)
         cursor = 0
         while cursor < len(wrapped):
             if (

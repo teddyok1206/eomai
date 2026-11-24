@@ -248,6 +248,47 @@ def test_manual_headed_sandbox_and_close_flush_precede_xvnc_stop(manual):
     assert not {"args", "record_video_dir", "record_har_path", "traces_dir"} & call.kwargs.keys()
 
 
+@pytest.mark.parametrize("reuse_blank", [True, False])
+def test_manual_entry_opens_official_list_once_without_changing_restored_tabs(reuse_blank):
+    entry = SimpleNamespace(url="about:blank", goto=AsyncMock(), bring_to_front=AsyncMock())
+    restored = SimpleNamespace(url="https://accounts.kakao.com/", goto=AsyncMock())
+    context = SimpleNamespace(
+        pages=[restored, entry] if reuse_blank else [restored],
+        new_page=AsyncMock(return_value=entry),
+    )
+    asyncio.run(driver._open_manual_entry(context, asyncio.Event()))
+    assert context.new_page.await_count == (0 if reuse_blank else 1)
+    restored.goto.assert_not_awaited()
+    entry.bring_to_front.assert_awaited_once()
+    entry.goto.assert_awaited_once_with(
+        "https://business.kakao.com/profiles", wait_until="commit", timeout=5000.0
+    )
+
+
+def test_manual_entry_failure_preserves_the_remote_session_without_retry(capsys):
+    entry = SimpleNamespace(
+        url="about:blank",
+        goto=AsyncMock(side_effect=TimeoutError("private transport error")),
+        bring_to_front=AsyncMock(),
+    )
+    context = SimpleNamespace(pages=[entry], new_page=AsyncMock(), close=AsyncMock())
+    asyncio.run(driver._open_manual_entry(context, asyncio.Event()))
+    entry.goto.assert_awaited_once()
+    context.close.assert_not_awaited()
+    assert capsys.readouterr().err == "KAKAO_BROWSER_MANUAL_ENTRY_UNAVAILABLE\n"
+
+
+def test_manual_entry_does_not_open_after_the_operator_has_stopped():
+    async def check():
+        stopping = asyncio.Event()
+        stopping.set()
+        context = SimpleNamespace(pages=[], new_page=AsyncMock())
+        await driver._open_manual_entry(context, stopping)
+        context.new_page.assert_not_awaited()
+
+    asyncio.run(check())
+
+
 def test_context_launch_failure_still_stops_transport_and_display(manual):
     config, stopping, playwright, context, child, events, _ = manual
     playwright.chromium.launch_persistent_context.side_effect = ValueError("private details")

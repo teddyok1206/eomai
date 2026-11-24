@@ -26,6 +26,15 @@ Web의 `kakao_study_contracts.py`는 presentation DTO이며 source 해석이나 
 확인하고, 경쟁 parent는 기존 저장본을 다시 열도록 한다. 채널/학생/owner/permission 변경은
 타이머와 이전 응답을 폐기한다. 완료 PDF 재조회는 새 POST/모델/렌더를 하지 않는다.
 
+참고 이미지는 `kakao-study-editor.js`의 질문별 붙여넣기 칸에서 사용한다. 로컬 미리보기·설명·
+순서·제외를 먼저 처리하고 `설명 자료 저장`을 누를 때만 업로드한다. `study-reference-images-v1`은
+같은 save/revise와 Catalog RPC에서 exact parent의 KEEP 및 새 PNG/JPEG PASTE를 구분한다.
+Catalog의 `kakao_study_reference_images.py`가 원본과 별개의 정규화 PNG Artifact를 검증하고,
+`kakao_study_service.py`가 그 포인터의 순서를 새 study Artifact의 `reference-images.json`으로 pin한다.
+재열람은 exact revision으로 다시 읽으며 `kakao_study_pdf_inputs.py`에서 `USER_NOTE`로만 출력한다.
+텍스트 설명의 v1 경로·과거 저장본·채팅 첨부와 교재 인용은 보존한다.
+[상세 설계](../architecture/KAKAO_STUDY_REFERENCE_IMAGES.md).
+
 PDF 파일은 새 다운로드 endpoint를 만들지 않고 기존 `/exports/{id}/file`에서 현재 권한과
 source를 확인한다. `kakao-concept-picker.js`가 질문별 추천 요청·이전 추천/상태·완료 설명과
 원본 교재 페이지/선택 범위를 표시한다. packet의 질문 pointer를 map으로 만들고 사용자가

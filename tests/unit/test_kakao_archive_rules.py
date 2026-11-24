@@ -20,6 +20,7 @@ from eom_catalog_service.kakao_csv_parser import parse_kakao_csv
 from eom_catalog_service.kakao_message_alignment import align_kakao_snapshots
 from eom_catalog_service.kakao_question_rules import (
     build_question_candidates,
+    candidate_has_distant_messages,
     question_period_utc,
     select_question_period,
 )
@@ -191,6 +192,11 @@ def test_turn_v1_acknowledgement_can_precede_a_later_question_in_one_candidate()
     assert [candidate.student_rows for candidate in candidates.candidates] == [(1, 2), (4, 5, 6)]
     assert candidates.candidates[1].first_student_at_utc == parsed.messages[3].sent_at_utc
     assert select_question_period(candidates, date(2026, 11, 6), date(2026, 11, 6)) == ()
+    assert not candidate_has_distant_messages(parsed.messages[:2])
+    assert candidate_has_distant_messages(parsed.messages[index - 1] for index in (4, 5, 6))
+    assert not candidate_has_distant_messages(
+        (parsed.messages[3].model_copy(update={"sent_at_utc": None}), parsed.messages[4])
+    )
 
 
 def test_missing_and_multiple_images_remain_required_refs() -> None:

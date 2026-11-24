@@ -9,7 +9,7 @@ from .contracts import StudioIdempotencyKey
 from .downloads import download_response
 from .gateways import ApplicationGateway, GatewayError
 from .kakao_delivery_contracts import ExportCreate, PacketCreate
-from .kakao_study_contracts import StudyCreate, StudyExportCreate, StudyRevise
+from .kakao_study_contracts import StudyCreate, StudyExportCreate, StudyReferenceEdit, StudyRevise
 from .sessions import WebSession
 
 BindingId = Annotated[str, Query(pattern=r"^kakaobinding_[0-9a-f]{32}$")]
@@ -126,10 +126,12 @@ def install_kakao_delivery_routes(
     @app.post(prefix + "/studies", status_code=201)
     async def create_study(
         response: Response,
-        body: StudyCreate,
+        body: StudyCreate | StudyReferenceEdit,
         session: Annotated[WebSession, Depends(require_csrf)],
         idempotency_key: Annotated[StudioIdempotencyKey, Header(alias="Idempotency-Key")],
     ) -> dict[str, object]:
+        if isinstance(body, StudyReferenceEdit) and not isinstance(body.command, StudyCreate):
+            raise GatewayError(status=422, code="KAKAO_ARCHIVE_REQUEST_INVALID")
         result = await gateway.kakao_study_save(session, body, idempotency_key)
         response.headers.update(
             {"Cache-Control": "no-store", "ETag": f'"v{result.study.resource_version}"'}
@@ -140,12 +142,17 @@ def install_kakao_delivery_routes(
     async def revise_study(
         response: Response,
         study_id: StudyId,
-        body: StudyRevise,
+        body: StudyRevise | StudyReferenceEdit,
         session: Annotated[WebSession, Depends(require_csrf)],
         idempotency_key: Annotated[StudioIdempotencyKey, Header(alias="Idempotency-Key")],
         expected: Annotated[str, Header(alias="If-Match", pattern=r'^"v[1-9][0-9]{0,9}"$')],
     ) -> dict[str, object]:
-        if body.study_id != study_id or expected != f'"v{body.expected_resource_version}"':
+        command = body.command if isinstance(body, StudyReferenceEdit) else body
+        if (
+            not isinstance(command, StudyRevise)
+            or command.study_id != study_id
+            or expected != f'"v{command.expected_resource_version}"'
+        ):
             raise GatewayError(status=412, code="KAKAO_ARCHIVE_PRECONDITION_FAILED")
         result = await gateway.kakao_study_save(session, body, idempotency_key)
         response.headers.update(
@@ -179,6 +186,28 @@ def install_kakao_delivery_routes(
         response.headers.update(
             {"Cache-Control": "no-store", "ETag": f'"v{result.study.resource_version}"'}
         )
+        return result.model_dump(mode="json")
+
+    @app.get(
+        prefix + "/studies/{study_id}/revisions/{revision_id}/reference-images", response_model=None
+    )
+    async def read_study_reference_images(
+        response: Response,
+        study_id: StudyId,
+        revision_id: StudyRevisionId,
+        source_binding_id: BindingId,
+        session: Annotated[WebSession, Depends(require_session)],
+        reference_image_id: str | None = Query(
+            default=None, pattern=r"^kakaostudyimage_[0-9a-f]{32}$"
+        ),
+    ) -> Response | dict[str, object]:
+        result = await gateway.kakao_study_references(
+            session, source_binding_id, study_id, revision_id, reference_image_id
+        )
+        headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+        if isinstance(result, bytes):
+            return Response(result, media_type="image/png", headers=headers)
+        response.headers.update(headers)
         return result.model_dump(mode="json")
 
     @app.post(prefix + "/study-exports", status_code=202)

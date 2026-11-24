@@ -457,6 +457,13 @@ def plan_question_page(
     return QuestionPagePlan(question, header, images, layout)
 
 
+def _photo_placeholder(image: RenderImage) -> str:
+    return {
+        "UNRESOLVED": "연결 미확정 사진",
+        "EXPIRED": "만료된 사진",
+    }.get(image.availability, "미확보 사진")
+
+
 def _render(
     command: RenderCommand,
     manifest: RenderManifest,
@@ -506,8 +513,16 @@ def render_planned_question_pages(
     pages = []
     display_hashes: dict[bytes, str] = {}
     image_xrefs: dict[bytes, int] = {}
+    placeholders = tuple(
+        {
+            image.attachment_occurrence_id: _photo_placeholder(image)
+            for image in plan.question.images
+            if image.member is None
+        }
+        for plan in plans
+    )
     with pymupdf.open() as document:
-        for number, plan in enumerate(plans, 1):
+        for number, (plan, unavailable) in enumerate(zip(plans, placeholders, strict=True), 1):
             question, header, images, layout = plan.question, plan.header, plan.images, plan.layout
             page = document.new_page(width=PAGE_WIDTH, height=PAGE_HEIGHT)
             page.insert_font(fontname="KakaoFont", fontbuffer=font_bytes)
@@ -535,10 +550,12 @@ def render_planned_question_pages(
                     raw, bounds = image_by_occurrence[reference.attachment_occurrence_id]
                     rectangle = pymupdf.Rect(bounds)
                     if raw is None:
+                        label = unavailable[reference.attachment_occurrence_id]
+                        _check_glyphs(font, label)
                         page.draw_rect(rectangle, color=(0.5, 0.5, 0.5))
                         page.insert_text(
                             (rectangle.x0 + 8, rectangle.y0 + 20),
-                            "미확보 사진",
+                            label,
                             fontname="KakaoFont",
                             fontsize=11,
                         )
@@ -602,7 +619,9 @@ def render_planned_question_pages(
     with pymupdf.open(stream=pdf, filetype="pdf") as check:
         if len(check) != len(plans):
             raise ValueError("KAKAO_RENDER_PAGE_COUNT_MISMATCH")
-        for number, (page, plan) in enumerate(zip(check, plans, strict=True), 1):
+        for number, (page, plan, unavailable) in enumerate(
+            zip(check, plans, placeholders, strict=True), 1
+        ):
             question, header, images = plan.question, plan.header, plan.images
             if (
                 abs(page.rect.width - PAGE_WIDTH) > 0.01
@@ -614,17 +633,12 @@ def render_planned_question_pages(
             ):
                 raise ValueError("KAKAO_RENDER_FONT_MISSING")
             source_text = {block.span_id: block.text for block in question.text_blocks}
-            missing = {
-                image.attachment_occurrence_id for image in question.images if image.member is None
-            }
             expected = (
                 header
                 + "".join(
                     source_text[ref.span_id]
                     if isinstance(ref, RenderTextReference)
-                    else "미확보 사진"
-                    if ref.attachment_occurrence_id in missing
-                    else ""
+                    else unavailable.get(ref.attachment_occurrence_id, "")
                     for ref in question.ordered_blocks
                 )
                 + str(number)

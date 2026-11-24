@@ -13,6 +13,7 @@ from eom_catalog_contracts.material_native_prepare import (
     MATERIAL_NATIVE_UPLOAD_MAX_BYTES,
     MATERIAL_NATIVE_UPLOAD_MEDIA_TYPE,
 )
+from eom_kakao_archive_contracts.study_http import STUDY_SAVE_HTTP_MAX_BYTES, is_study_save
 from fastapi import Request
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException
@@ -156,6 +157,8 @@ class RequestBoundaryMiddleware:
                 )
                 return
         effective_limit = self.pdf_review_upload_limit if is_binary_upload else self.body_limit
+        if is_study_save(method, scope.get("path", ""), prefix="/api/v1"):
+            effective_limit = STUDY_SAVE_HTTP_MAX_BYTES
         if is_workbook_upload:
             effective_limit = CONTENT_WORKBOOK_MAX_BYTES
         if is_native_exam_upload:

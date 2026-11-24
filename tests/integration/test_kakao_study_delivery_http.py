@@ -1,5 +1,7 @@
 """Real BFF→API→UDS→disposable storage→PDF, with synthetic questions and notes."""
 
+import io
+from base64 import b64encode
 from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -11,6 +13,7 @@ from eom_catalog_service.kakao_pdf_coordinator import KakaoPdfCoordinator
 from eom_catalog_service.kakao_study_service import KakaoStudyService
 from eom_identifiers import sha256_bytes
 from eom_identity_service.models import ApiSessionRecord
+from PIL import Image, PngImagePlugin
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
@@ -211,3 +214,174 @@ def test_http_rejects_wrong_question_pin_and_caller_authority_without_render(
         )
         assert response.status_code == expected, response.text
         assert coordinator.advance_once() == "IDLE" and launcher.calls == 0
+
+
+def test_clipboard_reference_preview_save_reopen_revise_and_download(
+    study_export_store,
+    question_store,
+    tmp_path,
+):
+    engine, actor, studies, _exports, _driver, _command, _saved, original, launcher = (
+        study_export_store
+    )
+    app, coordinator = application(study_export_store)
+    image = io.BytesIO()
+    # Larger than the normal Studio/API command body limit, but a bounded paste.
+    metadata = PngImagePlugin.PngInfo()
+    metadata.add_text("fixture", "x" * 810_000)
+    Image.new("RGB", (310, 650), (20, 120, 160)).save(image, format="PNG", pnginfo=metadata)
+    question = original.questions[0].question_revision_id
+    params = {"source_binding_id": original.source_binding_id}
+
+    def mutation_headers(csrf, **others):
+        return {"X-CSRF-Token": csrf, "Idempotency-Key": "study-reference-" + uuid4().hex, **others}
+
+    create = {
+        "schema_version": "kakao-study-reference-edit/1.0",
+        "command": original.model_dump(mode="json"),
+        "reference_images": [
+            {
+                "kind": "PASTE",
+                "question_revision_id": question,
+                "caption": "직접 추가한 첫 그림",
+                "media_type": "image/png",
+                "content_b64": b64encode(image.getvalue()).decode("ascii"),
+            }
+        ],
+    }
+    with (
+        question_api(question_store, tmp_path, delivery=app) as (api, _state, _reads),
+        studio_api(api, actor.operator_id) as (web, csrf),
+    ):
+        headers = mutation_headers(csrf)
+        response = web.post(BASE + "/studies", json=create, headers=headers)
+        assert response.status_code == 201, response.text
+        saved = response.json()["study"]
+        assert web.post(BASE + "/studies", json=create, headers=headers).json()["replayed"]
+        base = BASE + "/studies/" + saved["study_id"]
+        refs = base + "/revisions/" + saved["study_revision_id"] + "/reference-images"
+        response = web.get(refs, params=params)
+        assert response.status_code == 200, response.text
+        (reference,) = response.json()["reference_images"]
+        assert set(reference) == {"question_revision_id", "reference_image_id", "caption"}
+        assert reference["question_revision_id"] == question
+        bytes_params = {**params, "reference_image_id": reference["reference_image_id"]}
+        response = web.get(refs, params=bytes_params)
+        assert response.status_code == 200, response.text
+        assert "no-store" in response.headers["cache-control"]
+        assert response.headers["content-type"] == "image/png"
+        with Image.open(io.BytesIO(response.content)) as decoded:
+            assert decoded.size == (310, 650) and decoded.getpixel((9, 9)) == (20, 120, 160)
+        assert (
+            web.get(
+                refs, params={**bytes_params, "source_binding_id": "kakaobinding_" + "f" * 32}
+            ).status_code
+            == 404
+        )
+        assert (
+            web.get(
+                refs, params={**params, "reference_image_id": "kakaostudyimage_" + "f" * 32}
+            ).status_code
+            == 404
+        )
+        assert coordinator.advance_once() == "IDLE" and launcher.calls == 0
+        revise = {
+            **create,
+            "command": {
+                **create["command"],
+                "schema_version": "kakao-study-revise/1.0",
+                "study_id": saved["study_id"],
+                "parent_revision_id": saved["study_revision_id"],
+                "expected_resource_version": 1,
+            },
+            "reference_images": [{**reference, "kind": "KEEP", "caption": "수정한 참고 그림 설명"}],
+        }
+        edit_headers = mutation_headers(csrf, **{"If-Match": '"v1"'})
+        bad = {
+            **revise,
+            "reference_images": [
+                {
+                    **revise["reference_images"][0],
+                    "reference_image_id": "kakaostudyimage_" + "f" * 32,
+                }
+            ],
+        }
+        assert (
+            web.patch(
+                base, json=bad, headers=mutation_headers(csrf, **{"If-Match": '"v1"'})
+            ).status_code
+            == 422
+        )
+        response = web.patch(base, json=revise, headers=edit_headers)
+        assert response.status_code == 200, response.text
+        updated = response.json()["study"]
+        assert web.patch(base, json=revise, headers=edit_headers).json()["study"] == updated
+        assert web.get(refs, params=params).json()["reference_images"] == [reference]
+    restored = KakaoStudyService(
+        engine,
+        artifacts=studies.artifacts,
+        packets=studies.packets,
+        sources=studies.sources,
+        concepts=studies.concepts,
+    )
+    with (
+        question_api(question_store, tmp_path, delivery=replace(app, studies=restored)) as (
+            api,
+            _state,
+            _reads,
+        ),
+        studio_api(api, actor.operator_id) as (web, csrf),
+    ):
+        latest_refs = base + "/revisions/" + updated["study_revision_id"] + "/reference-images"
+        assert (
+            web.get(latest_refs, params=params).json()["reference_images"][0]["caption"]
+            == "수정한 참고 그림 설명"
+        )
+        command = {
+            "schema_version": "kakao-study-export-create/1.0",
+            **params,
+            "study": {
+                "study_id": updated["study_id"],
+                "study_revision_id": updated["study_revision_id"],
+                "manifest_sha256": updated["manifest"]["sha256"],
+            },
+        }
+        pdf_headers = mutation_headers(csrf)
+        response = web.post(BASE + "/study-exports", json=command, headers=pdf_headers)
+        assert response.status_code == 202, response.text
+        export = response.json()["result"]["export"]
+        assert coordinator.advance_once() == "COMPLETED"
+        response = web.get(BASE + "/study-exports/" + export["export_id"], params=params)
+        finished = response.json()["export"]
+        pdf_url = BASE + "/exports/" + finished["export_id"] + "/file"
+        response = web.get(
+            pdf_url, params={**params, "revision_id": finished["export_revision_id"]}
+        )
+        assert response.status_code == 200, response.text
+        with pymupdf.open(stream=response.content, filetype="pdf") as pdf:
+            (image_page,) = [page for page in pdf if "수정한 참고 그림 설명" in page.get_text()]
+            assert len(image_page.get_image_info()) == 1
+            assert "직접 추가한 첫 그림" not in "".join(page.get_text() for page in pdf)
+        remove = {
+            **revise,
+            "command": {
+                **revise["command"],
+                "parent_revision_id": updated["study_revision_id"],
+                "expected_resource_version": 2,
+            },
+            "reference_images": [],
+        }
+        third = web.patch(base, json=remove, headers=mutation_headers(csrf, **{"If-Match": '"v2"'}))
+        assert third.status_code == 200, third.text
+        removed_refs = (
+            base + "/revisions/" + third.json()["study"]["study_revision_id"] + "/reference-images"
+        )
+        assert web.get(removed_refs, params=params).json()["reference_images"] == []
+        assert web.get(latest_refs, params=bytes_params).status_code == 200
+        assert (
+            web.post(BASE + "/study-exports", json=command, headers=pdf_headers).json()["result"][
+                "export"
+            ]
+            == finished
+        )
+        assert coordinator.advance_once() == "IDLE" and launcher.calls == 1

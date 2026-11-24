@@ -4,6 +4,15 @@ const ID = prefix => new RegExp(`^${prefix}_[a-f0-9]{32}$`);
 const SOURCE = ID("kakaosourcerev"), QUESTION = ID("kakaoquestion"), REVISION = ID("kakaoquestionrev");
 const SHA = /^sha256:[a-f0-9]{64}$/;
 
+export function photoReviewNotices(reasons = []) {
+  const selected = new Set(reasons);
+  return [
+    selected.has("ATTACHMENT_UNAVAILABLE") && "사진 미확보 · 내려받은 파일이 없습니다.",
+    selected.has("ATTACHMENT_ASSOCIATION_UNRESOLVED") && "사진 연결 미확정 · 어느 메시지의 사진인지 확인이 필요합니다.",
+    selected.has("PHOTO_MARKER_UNVERIFIED") && "원문에 ‘사진’ 표시가 있지만 실제 첨부 여부는 확인하지 못했습니다.",
+  ].filter(Boolean);
+}
+
 function pageValue(value, binding, room, source, hash, after) {
   if (value?.schema_version !== "kakao-question-candidate-page/1.0" || value.source_binding_id !== binding || value.room_id !== room ||
       !ID("kakaomappingrev").test(value.mapping_revision_id || "") || !Number.isInteger(value.total_candidates) || value.total_candidates < 0 || value.total_candidates > 100000 ||
@@ -79,7 +88,11 @@ export function createKakaoQuestionCandidates({document, api, explainError, onSa
         save.disabled = loading || pending || Boolean(intent && !intent.receipt) || room.mapping?.state !== "MAPPED" || room.mapping.mapping_revision_id !== page.mapping_revision_id;
         item.append(save);
       }
-      if (row.boundary_uncertain || row.review_reasons.length) item.append(el("p", "저장한 뒤 원문·사진과 질문 범위를 확인해 주세요.", "muted-label"));
+      for (const notice of photoReviewNotices(row.review_reasons)) item.append(el("p", notice, "muted-label"));
+      if (row.boundary_uncertain) item.append(el("p", row.review_reasons.includes("UNKNOWN_SENDER") ?
+        "발신자를 모르는 메시지가 가까이 있습니다. 원문에서 질문 범위를 확인해 주세요." :
+        "학생 메시지 사이의 시간 간격이 깁니다. 저장한 뒤 서로 다른 질문이면 나눠 주세요.", "muted-label"));
+      else if (row.review_reasons.length) item.append(el("p", "저장한 뒤 원문·사진과 질문 범위를 확인해 주세요.", "muted-label"));
       root.append(item);
     }
     if (page?.next_after_ordinal) { const next = button("다음 후보 보기", () => void load(page.next_after_ordinal)); next.disabled = loading || pending; root.append(next); }

@@ -34,6 +34,7 @@ from .kakao_archive_authorization import (
 )
 from .kakao_question_editing import resolve_question_text
 from .kakao_question_models import KakaoQuestionRecord
+from .kakao_question_rules import candidate_has_distant_messages
 from .kakao_question_service import KakaoQuestionService, ResolvedKakaoQuestions
 from .kakao_source_pointers import validate_source_pointer_metadata_batch
 from .kakao_source_service import KakaoSourceService
@@ -223,7 +224,12 @@ class KakaoQuestionReads:
                     photo_count=len(candidate.attachments),
                     first_student_at_utc=candidate.first_student_at_utc,
                     preview=source.messages[candidate.student_rows[0]].text[:240],
-                    boundary_uncertain=candidate.boundary_uncertain,
+                    boundary_uncertain=(
+                        candidate.boundary_uncertain
+                        or candidate_has_distant_messages(
+                            source.messages[row] for row in candidate.student_rows
+                        )
+                    ),
                     review_reasons=candidate.review_reasons,
                     saved_question=None
                     if saved is None

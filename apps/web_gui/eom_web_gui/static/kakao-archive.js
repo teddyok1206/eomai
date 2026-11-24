@@ -6,7 +6,7 @@ import {createKakaoManual} from "./kakao-manual.js";
 import {createKakaoCaptures} from "./kakao-captures.js";
 import {createKakaoPublications} from "./kakao-publications.js";
 import {createKakaoQuestionComposer} from "./kakao-question-composer.js";
-import {createKakaoQuestionCandidates} from "./kakao-question-candidates.js";
+import {createKakaoQuestionCandidates, photoReviewNotices} from "./kakao-question-candidates.js";
 const BASE = "/kakao-archive";
 const ID = /^[a-z][a-z0-9_]{1,48}_[a-f0-9]{32}$/;
 const TERMINAL_RUNS = new Set(["COMPLETED", "PARTIAL", "FAILED", "CANCELLED", "PAUSED", "AUTH_REQUIRED"]);
@@ -537,6 +537,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
         } else throw new Error("지원하지 않는 질문 구성입니다.");
       }
       if (value.review_reasons?.length) nodes.detail.append(node("p", "학생·질문 경계 또는 사진 연결에 확인할 사항이 있습니다.", "form-message"));
+      for (const notice of photoReviewNotices(value.review_reasons)) nodes.detail.append(node("p", notice, "form-message"));
       if (allowed("edit")) {
         installQuestionReview(question, token, request);
         nodes.detail.append(button("질문 나누기 준비", () => {

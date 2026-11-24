@@ -25,6 +25,13 @@ from .kakao_packet_store import (
 )
 from .kakao_question import KakaoQuestionProvenance, StudentId
 from .kakao_study_export import KakaoStudyExport, KakaoStudyExportCreate, KakaoStudyExportMutation
+from .kakao_study_reference_images import (
+    REFERENCE_CONTRACT,
+    KakaoStudyReferenceEdit,
+    KakaoStudyReferenceImage,
+    KakaoStudyReferenceList,
+    ReferenceImageId,
+)
 from .kakao_study_store import (
     KakaoStoredStudy,
     KakaoStudyCreate,
@@ -52,8 +59,16 @@ type KakaoDeliveryOperation = Literal[
     "CREATE_KAKAO_STUDY_EXPORT",
     "READ_KAKAO_STUDY_EXPORT",
     "READ_KAKAO_STUDY_SELECTION",
+    "SAVE_KAKAO_STUDY_WITH_REFERENCES",
+    "READ_KAKAO_STUDY_REFERENCES",
 ]
 KAKAO_DELIVERY_OPERATIONS = frozenset(get_args(KakaoDeliveryOperation.__value__))
+KAKAO_STUDY_REFERENCE_OPERATIONS = frozenset(
+    {
+        "SAVE_KAKAO_STUDY_WITH_REFERENCES",
+        "READ_KAKAO_STUDY_REFERENCES",
+    }
+)
 KAKAO_STUDY_OPERATIONS = frozenset(
     {
         "SAVE_KAKAO_STUDY",
@@ -108,6 +123,7 @@ type KakaoDeliveryError = Literal[
     "KAKAO_STUDY_PUBLICATION_MISMATCH",
     "KAKAO_STUDY_EXPORT_INVALID",
     "KAKAO_STUDY_CONTRACT_INVALID",
+    "KAKAO_STUDY_REFERENCE_INVALID",
     "KAKAO_CONCEPT_RUNTIME_UNAVAILABLE",
     "KAKAO_CONCEPT_RESULT_NOT_READY",
     "KAKAO_CONCEPT_RESULT_POINTER_INVALID",
@@ -251,6 +267,20 @@ class ReadKakaoStudyRequest(_Identity):
     study_revision_id: StudyRevisionId
 
 
+class SaveKakaoStudyWithReferencesRequest(_Identity):
+    operation: Literal["SAVE_KAKAO_STUDY_WITH_REFERENCES"] = "SAVE_KAKAO_STUDY_WITH_REFERENCES"
+    edit: KakaoStudyReferenceEdit
+    idempotency_key: IdempotencyKey
+
+
+class ReadKakaoStudyReferencesRequest(_Identity):
+    operation: Literal["READ_KAKAO_STUDY_REFERENCES"] = "READ_KAKAO_STUDY_REFERENCES"
+    source_binding_id: KakaoBindingId
+    study_id: StudyId
+    study_revision_id: StudyRevisionId
+    reference_image_id: ReferenceImageId | None = None
+
+
 class ListKakaoStudiesRequest(_Page):
     operation: Literal["LIST_KAKAO_STUDIES"] = "LIST_KAKAO_STUDIES"
     cursor: StudyId | None = None
@@ -289,7 +319,9 @@ type KakaoDeliveryRequest = Annotated[
     | ListKakaoStudiesRequest
     | CreateKakaoStudyExportRequest
     | ReadKakaoStudyExportRequest
-    | ReadKakaoStudySelectionRequest,
+    | ReadKakaoStudySelectionRequest
+    | SaveKakaoStudyWithReferencesRequest
+    | ReadKakaoStudyReferencesRequest,
     Field(discriminator="operation"),
 ]
 type KakaoDeliveryResult = Annotated[
@@ -305,7 +337,9 @@ type KakaoDeliveryResult = Annotated[
     | KakaoStudyPage
     | KakaoStudyExportMutation
     | KakaoStudyExport
-    | KakaoStudyCreate,
+    | KakaoStudyCreate
+    | KakaoStudyReferenceList
+    | KakaoStudyReferenceImage,
     Field(discriminator="schema_version"),
 ]
 
@@ -335,6 +369,9 @@ _REPLY: TypeAdapter[KakaoDeliveryReply] = TypeAdapter(KakaoDeliveryReply)
 
 def parse_kakao_delivery_request(value: dict[str, object]) -> KakaoDeliveryRequest:
     operation = value.get("operation")
+    if isinstance(operation, str) and operation in KAKAO_STUDY_REFERENCE_OPERATIONS:
+        validate_contract(REFERENCE_CONTRACT, value)
+        return _REQUEST.validate_python(value)
     validate_contract(
         "catalog-kakao-study-v1"
         if isinstance(operation, str) and operation in KAKAO_STUDY_OPERATIONS
@@ -346,6 +383,9 @@ def parse_kakao_delivery_request(value: dict[str, object]) -> KakaoDeliveryReque
 
 def parse_kakao_delivery_reply(value: dict[str, object]) -> KakaoDeliveryReply:
     operation = value.get("operation")
+    if isinstance(operation, str) and operation in KAKAO_STUDY_REFERENCE_OPERATIONS:
+        validate_contract(REFERENCE_CONTRACT, value)
+        return _REPLY.validate_python(value)
     if isinstance(operation, str) and operation in KAKAO_STUDY_OPERATIONS:
         validate_contract("catalog-kakao-study-v1", value)
         return _REPLY.validate_python(value)
@@ -366,10 +406,13 @@ def check_kakao_delivery_reply(request: KakaoDeliveryRequest, reply: KakaoDelive
     if isinstance(reply, KakaoDeliveryFailure):
         return
     result = reply.result
-    if isinstance(request, SaveKakaoStudyRequest):
+    if isinstance(request, (SaveKakaoStudyRequest, SaveKakaoStudyWithReferencesRequest)):
         if not isinstance(result, KakaoStudyMutation):
             raise ValueError(invalid)
-        study, study_command = result.study, request.command
+        study = result.study
+        study_command = (
+            request.command if isinstance(request, SaveKakaoStudyRequest) else request.edit.command
+        )
         if any(
             getattr(study, key) != getattr(study_command, key)
             for key in (
@@ -389,6 +432,17 @@ def check_kakao_delivery_reply(request: KakaoDeliveryRequest, reply: KakaoDelive
             ):
                 raise ValueError(invalid)
         elif study.previous_revision_id is not None or study.resource_version != 1:
+            raise ValueError(invalid)
+    elif isinstance(request, ReadKakaoStudyReferencesRequest):
+        if not isinstance(result, (KakaoStudyReferenceList, KakaoStudyReferenceImage)) or (
+            result.study_id,
+            result.study_revision_id,
+        ) != (request.study_id, request.study_revision_id):
+            raise ValueError(invalid)
+        if isinstance(result, KakaoStudyReferenceImage):
+            if result.reference_image_id != request.reference_image_id:
+                raise ValueError(invalid)
+        elif request.reference_image_id is not None:
             raise ValueError(invalid)
     elif isinstance(request, ReadKakaoStudyRequest):
         if not isinstance(result, KakaoStudyView) or (

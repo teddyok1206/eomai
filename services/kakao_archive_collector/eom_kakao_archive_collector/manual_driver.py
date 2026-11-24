@@ -28,6 +28,8 @@ from .manual_download import ManualDownloads, Page
 from .profile import BrowserRuntimeError
 
 START_SECONDS = 10.0
+MANUAL_ENTRY_SECONDS = 5.0
+MANUAL_ENTRY_URL = "https://business.kakao.com/profiles"
 CLOSE_SECONDS = 8.0
 PLAYWRIGHT_STOP_SECONDS = 2.0
 XVNC_STOP_SECONDS = 3.0
@@ -39,6 +41,11 @@ class BrowserContext(Protocol):
     def on(self, event: str, callback: Callable[..., None]) -> None: ...
     async def new_page(self) -> AutoRoomPage: ...
     async def close(self) -> None: ...
+
+
+class ManualEntryPage(Protocol):
+    async def bring_to_front(self) -> None: ...
+    async def goto(self, url: str, *, wait_until: str, timeout: float) -> object: ...
 
 
 class BrowserType(Protocol):
@@ -161,6 +168,29 @@ async def _stop_xvnc(child: subprocess.Popen[bytes]) -> None:
         raise BrowserRuntimeError("KAKAO_BROWSER_XVNC_STOP_UNCLEAN")
 
 
+async def _open_manual_entry(context: BrowserContext, stopping: asyncio.Event) -> None:
+    """One read-only navigation; leave existing tabs and interactive login untouched."""
+    if stopping.is_set():
+        return
+
+    async def navigate() -> None:
+        blank = next((page for page in context.pages if page.url == "about:blank"), None)
+        page = cast(ManualEntryPage, blank if blank is not None else await context.new_page())
+        if stopping.is_set():
+            return
+        await page.bring_to_front()
+        if not stopping.is_set():
+            await page.goto(
+                MANUAL_ENTRY_URL, wait_until="commit", timeout=MANUAL_ENTRY_SECONDS * 1000
+            )
+
+    try:
+        await asyncio.wait_for(navigate(), timeout=MANUAL_ENTRY_SECONDS)
+    except Exception:
+        # A slow or unavailable Kakao entry does not close an otherwise usable login window.
+        print("KAKAO_BROWSER_MANUAL_ENTRY_UNAVAILABLE", file=sys.stderr)
+
+
 async def run_manual(config: setup.ManualSetup, stopping: asyncio.Event) -> None:
     if config.fence.mode != "MANUAL":
         raise BrowserRuntimeError("KAKAO_BROWSER_AUTO_UNAVAILABLE")
@@ -206,6 +236,7 @@ async def run_manual(config: setup.ManualSetup, stopping: asyncio.Event) -> None
         for page in opened.pages:
             downloads.subscribe(page)
         opened.on("close", lambda *_: closed.set())
+        await _open_manual_entry(opened, stopping)
         while not stopping.is_set():
             if child.poll() is not None:
                 raise BrowserRuntimeError("KAKAO_BROWSER_XVNC_EXITED")

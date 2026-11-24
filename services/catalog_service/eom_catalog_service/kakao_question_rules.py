@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import date
+from collections.abc import Iterable
+from datetime import date, timedelta
 
 from eom_catalog_contracts.kakao_archive import (
     KakaoMessageNormalization,
@@ -90,6 +91,19 @@ def build_question_candidates(source: KakaoMessageNormalization) -> KakaoQuestio
         candidates=tuple(candidates),
         unresolved_rows=tuple(unresolved),
     )
+
+
+def candidate_has_distant_messages(messages: Iterable[KakaoNormalizedMessage]) -> bool:
+    """Suggest reviewing a split only with verified timestamps. Never change turn_v1 row IDs."""
+    previous = None
+    for message in messages:
+        at = message.sent_at_utc
+        if at is None:
+            return False
+        if previous is not None and at - previous >= timedelta(hours=24):
+            return True
+        previous = at
+    return False
 
 
 def select_question_period(

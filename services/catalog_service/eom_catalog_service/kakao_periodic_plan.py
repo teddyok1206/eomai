@@ -1,0 +1,173 @@
+"""Pure, unconnected all-room planning; only the existing Catalog owner can collect."""
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+
+from eom_catalog_contracts.kakao_collection import KakaoRoomCollectionCreate
+from eom_identifiers import canonical_json_bytes, sha256_bytes
+
+_MAX_OBSERVATIONS = 50_000
+_MAX_PAGES = 1_000
+
+
+@dataclass(frozen=True, slots=True)
+class RosterPage:
+    snapshot: str
+    filter_id: str
+    cursor: str | None
+    next_cursor: str | None
+    exhausted: bool
+    room_keys: tuple[str, ...]
+
+
+def plan_room_inventory(
+    snapshot: str,
+    filters: Mapping[str, int | None],
+    pages: Iterable[RosterPage],
+) -> tuple[str, ...]:
+    """Validated observation inputs, not a selector or evidence of live Kakao coverage."""
+    if (
+        not snapshot
+        or not filters
+        or any(
+            not key
+            or (
+                limit is not None
+                and (type(limit) is not int or not 0 <= limit <= _MAX_OBSERVATIONS)
+            )
+            for key, limit in filters.items()
+        )
+    ):
+        raise ValueError("KAKAO_ROSTER_SCOPE_INVALID")
+    target = iter(filters)
+    current = next(target)
+    expected_cursor = None
+    cursors: set[str | None] = set()
+    rooms: dict[str, None] = {}
+    filter_rooms: set[str] = set()
+    observations = 0
+    for count, page in enumerate(pages, 1):
+        observations += len(page.room_keys)
+        if count > _MAX_PAGES or observations > _MAX_OBSERVATIONS:
+            raise ValueError("KAKAO_ROSTER_LIMIT")
+        if (page.snapshot, page.filter_id, page.cursor) != (snapshot, current, expected_cursor):
+            raise ValueError("KAKAO_ROSTER_CONTINUATION_MISMATCH")
+        if page.cursor in cursors or (page.next_cursor is not None and not page.next_cursor):
+            raise ValueError("KAKAO_ROSTER_CURSOR_REPEATED")
+        cursors.add(page.cursor)
+        for room in page.room_keys:
+            if not room or len(room) > 256:
+                raise ValueError("KAKAO_ROSTER_ROOM_KEY_INVALID")
+            rooms.setdefault(room, None)
+            filter_rooms.add(room)
+        if page.exhausted != (page.next_cursor is None):
+            raise ValueError("KAKAO_ROSTER_COVERAGE_UNCONFIRMED")
+        expected_cursor = page.next_cursor
+        if page.exhausted:
+            if filters[current] is not None and filters[current] != len(filter_rooms):
+                raise ValueError("KAKAO_ROSTER_COUNT_MISMATCH")
+            current = next(target, "")
+            cursors.clear()
+            filter_rooms.clear()
+    if current:
+        raise ValueError("KAKAO_ROSTER_COVERAGE_UNCONFIRMED")
+    return tuple(rooms)
+
+
+@dataclass(frozen=True, slots=True)
+class PeriodicCollectionPlan:
+    window_key: str
+    plan_sha256: str
+    rooms: tuple[KakaoRoomCollectionCreate, ...]
+
+    def room_key(self, ordinal: int) -> str:
+        if ordinal < 0 or ordinal >= len(self.rooms):
+            raise ValueError("KAKAO_PERIODIC_ROOM_OUTSIDE_PLAN")
+        return (
+            "kakao:periodic-room:"
+            + sha256_bytes(canonical_json_bytes([self.window_key, self.rooms[ordinal].room_id]))[7:]
+        )
+
+
+def plan_periodic_collection(
+    *,
+    binding: str,
+    policy_revision: str,
+    now: datetime,
+    interval_minutes: int,
+    room_keys: tuple[str, ...],
+    room_commands: Mapping[str, KakaoRoomCollectionCreate],
+) -> PeriodicCollectionPlan:
+    if (
+        now.utcoffset() != timedelta(0)
+        or type(interval_minutes) is not int
+        or not 1 <= interval_minutes <= 31 * 24 * 60
+    ):
+        raise ValueError("KAKAO_PERIODIC_SCHEDULE_INVALID")
+    interval = interval_minutes * 60
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    if now < epoch:
+        raise ValueError("KAKAO_PERIODIC_SCHEDULE_INVALID")
+    window = (now - epoch) // timedelta(seconds=interval)
+    window_key = sha256_bytes(canonical_json_bytes([binding, policy_revision, interval, window]))
+    rooms = []
+    unique: set[str] = set()
+    for opaque in room_keys:
+        command = room_commands.get(opaque)
+        if command is None:
+            raise ValueError("KAKAO_PERIODIC_ROOM_NOT_REGISTERED")
+        if (command.source_binding_id, command.expected_policy_revision_id) != (
+            binding,
+            policy_revision,
+        ):
+            raise ValueError("KAKAO_PERIODIC_ROOM_SCOPE_MISMATCH")
+        if command.room_id in unique:
+            raise ValueError("KAKAO_PERIODIC_ROOM_ALIAS_CONFLICT")
+        unique.add(command.room_id)
+        rooms.append(command)
+    if len({command.expected_binding_version for command in rooms}) > 1:
+        raise ValueError("KAKAO_PERIODIC_ROOM_SCOPE_MISMATCH")
+    return PeriodicCollectionPlan(
+        window_key,
+        sha256_bytes(
+            canonical_json_bytes([window_key, [row.model_dump(mode="json") for row in rooms]])
+        ),
+        tuple(rooms),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PeriodicCheckpoint:
+    plan_sha256: str
+    next_ordinal: int = 0
+
+    def _verify(self, plan: PeriodicCollectionPlan) -> None:
+        if self.plan_sha256 != plan.plan_sha256 or not 0 <= self.next_ordinal <= len(plan.rooms):
+            raise ValueError("KAKAO_PERIODIC_CHECKPOINT_MISMATCH")
+
+    def next(
+        self, plan: PeriodicCollectionPlan, *, authorized_session: bool
+    ) -> Literal["COMPLETED", "AUTH_REQUIRED"] | tuple[str, KakaoRoomCollectionCreate]:
+        self._verify(plan)
+        if self.next_ordinal == len(plan.rooms):
+            return "COMPLETED"
+        if not authorized_session:
+            return "AUTH_REQUIRED"
+        return (plan.room_key(self.next_ordinal), plan.rooms[self.next_ordinal])
+
+    def observe(
+        self,
+        plan: PeriodicCollectionPlan,
+        *,
+        ordinal: int,
+        key: str,
+        outcome: Literal["COMPLETED", "PARTIAL", "AUTH_REQUIRED", "FAILED"],
+    ) -> "PeriodicCheckpoint":
+        self._verify(plan)
+        if key != plan.room_key(ordinal) or ordinal > self.next_ordinal:
+            raise ValueError("KAKAO_PERIODIC_CHECKPOINT_MISMATCH")
+        if ordinal < self.next_ordinal or outcome != "COMPLETED":
+            return self
+        return replace(self, next_ordinal=ordinal + 1)

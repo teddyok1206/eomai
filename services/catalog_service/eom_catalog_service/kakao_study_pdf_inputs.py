@@ -6,9 +6,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from eom_catalog_contracts.kakao_study_export import KakaoStudyExportPin
+from eom_catalog_contracts.kakao_study_reference_images import KakaoStoredReference
 from eom_catalog_contracts.kakao_study_store import KakaoStudyQuestion
 from eom_kakao_archive_contracts.render import (
     LocalMember,
+    RenderBlockReference,
+    RenderImage,
     RenderImageReference,
     RenderText,
     RenderTextReference,
@@ -20,6 +23,7 @@ from eom_orchestrator.kakao_pdf_files import create_directory, read_pinned, writ
 from .kakao_archive_authorization import KakaoArchiveError
 from .kakao_concept_study import KakaoPreparedConceptStudy, prepare_kakao_concept_study
 from .kakao_pdf_inputs import MAX_IMAGES_BYTES
+from .kakao_study_reference_images import read_reference_png
 from .kakao_study_service import AcceptedKakaoStudy, KakaoStudyService
 
 
@@ -171,6 +175,64 @@ class KakaoSavedStudyPdfSource:
             raise KakaoArchiveError("KAKAO_STUDY_SOURCE_CHANGED")
         return value
 
+    def _reference_supplement(
+        self,
+        images: list[KakaoStoredReference],
+        target: Path,
+        staged: dict[str, LocalMember],
+        budget: int,
+    ) -> tuple[StudySupplement, int]:
+        rendered: list[RenderImage] = []
+        text: list[RenderText] = []
+        order: list[RenderBlockReference] = []
+        for value in images:
+            digest = value.pointer.sha256
+            local = staged.get(digest)
+            if local is None:
+                if value.size_bytes > budget:
+                    raise KakaoArchiveError("KAKAO_ARCHIVE_RENDER_INPUT_TOO_LARGE")
+                local = LocalMember(
+                    relative_path=f"study-images/{digest[7:]}.png",
+                    sha256=digest,
+                    size_bytes=value.size_bytes,
+                    media_type="image/png",
+                )
+                write_local(
+                    target,
+                    local.relative_path,
+                    read_reference_png(self.studies.artifacts, value),
+                    gid=os.getgid(),
+                )
+                staged[digest] = local
+                budget -= value.size_bytes
+            key = value.reference_image_id.rsplit("_", 1)[1]
+            image = RenderImage(
+                attachment_occurrence_id=f"kakaoattachment_{key}",
+                attachment_revision_id=f"kakaoattachmentrev_{key}",
+                member=local,
+                availability="AVAILABLE",
+                quality_accepted=True,
+            )
+            rendered.append(image)
+            order.append(
+                RenderImageReference(
+                    kind="IMAGE", attachment_occurrence_id=image.attachment_occurrence_id
+                )
+            )
+            if value.caption.strip():
+                caption = RenderText(span_id=f"reference-caption-{key}", text=value.caption)
+                text.append(caption)
+                order.append(RenderTextReference(kind="TEXT", span_id=caption.span_id))
+        return StudySupplement(
+            supplement_id="user-reference-images",
+            title="직접 추가한 참고 이미지",
+            origin="USER_NOTE",
+            text_blocks=tuple(text),
+            images=tuple(rendered),
+            ordered_blocks=tuple(order),
+            citations=(),
+        ), budget
+
     def apply(self, manifest: StudyRenderManifest, source_root: Path) -> StudyRenderManifest:
         """Caller already projected/authorized original roles, source content and metadata."""
         value = self._read()
@@ -204,6 +266,9 @@ class KakaoSavedStudyPdfSource:
         }
         staged = {member.sha256: member for member in base_members.values()}
         available = MAX_IMAGES_BYTES - sum(m.size_bytes for m in base_members.values())
+        by_question: dict[str, list[KakaoStoredReference]] = {}
+        for image in value.reference_images:
+            by_question.setdefault(image.question_revision_id, []).append(image)
         for index, (question, selected) in enumerate(
             zip(manifest.questions, value.manifest.questions, strict=True)
         ):
@@ -232,6 +297,11 @@ class KakaoSavedStudyPdfSource:
                     )
             else:
                 blocks = select_kakao_study_supplements(selected, None)
+            if images := by_question.get(question.question_revision_id):
+                section, available = self._reference_supplement(
+                    images, source_root, staged, available
+                )
+                blocks = (*blocks, section)
             questions.append(
                 question.model_dump(mode="json")
                 | dict(supplements=[b.model_dump(mode="json") for b in blocks])

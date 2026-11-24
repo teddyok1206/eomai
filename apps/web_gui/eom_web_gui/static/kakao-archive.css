@@ -55,6 +55,10 @@
 .kakao-study-form input, .kakao-study-form textarea { width: 100%; min-width: 0; min-height: 40px; }
 .kakao-study-form textarea { resize: vertical; }
 .kakao-study-history { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
+.kakao-study-reference { display: grid; gap: 8px; min-width: 0; }
+.kakao-study-reference-preview { max-width: 100%; max-height: 240px; width: auto; height: auto; object-fit: contain; justify-self: start; }
+.kakao-study-reference-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.kakao-study-paste { border: 1px dashed var(--eom-border); border-radius: var(--eom-radius-control); padding: 12px; }
 .kakao-students { margin: 20px 0; padding: 20px; border: 1px solid var(--eom-border); border-radius: var(--eom-radius-card); min-width: 0; }
 .kakao-students h2, .kakao-student-detail h3 { margin: 0 0 12px; overflow-wrap: anywhere; }
 .kakao-student-edit { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 16px 0; }

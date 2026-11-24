@@ -48,6 +48,16 @@ lifetime과 원래 실행 pin을 저장한다. 기존 `kakao_profile_runtime`을
 별도 AUTO mutex/queue를 만들지 않는다. 실제 관측 callback은 DB lock 밖에서 수행하고
 현재 fence/version을 다시 대조한다. timeout만으로 종료/재실행을 허용하지 않는다.
 현재 slice는 원래 epoch를 재사용하며 CLOSED replay도 새 browser로 바꾸지 않는다.
+
+`kakao_periodic_plan.py`는 아직 연결하지 않은 전체 방 인벤토리·UTC 실행창 계산이다.
+모의 Chromium에서 필터·페이지·가상 스크롤이 겹쳐도 방을 빠뜨리거나 중복 포함하지 않는지,
+같은 실행창의 재조회·로그인 만료·부분 회차가 진행 위치를 바꾸지 않는지 확인한다.
+실방 DOM, 새 로그인, 지속 스케줄러, 전체 방 활성화는 이 모듈에 없다.
+
+MANUAL 전용 `manual_driver.py`는 원격 크롬을 열 때 공식 파트너센터 목록(`/profiles`)을
+한 번만 요청한다. 채널/방 주소나 사용자 입력은 사용하지 않고 복구된 탭을 덮어쓰지 않는다.
+시작 주소가 느리거나 실패해도 원격 화면은 유지한다. 로그인·채널 선택은 사람에게 맡기며
+AUTO 분기, 기존 인증 프로필, 프로필 잠금과 수집 권한은 바꾸지 않는다.
 worker command/task·source admission·상위 run 완료는 별도 경계다.
 
 `kakao_collection_attempt_service.py`는 실제 RUNNING epoch와 기존 room task에 최초

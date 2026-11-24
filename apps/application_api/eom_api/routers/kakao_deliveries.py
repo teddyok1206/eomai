@@ -37,10 +37,17 @@ from eom_catalog_contracts.kakao_delivery_rpc import (
     ReadKakaoExportRequest,
     ReadKakaoPacketRequest,
     ReadKakaoStudyExportRequest,
+    ReadKakaoStudyReferencesRequest,
     ReadKakaoStudyRequest,
     ReadKakaoStudySelectionRequest,
     SaveKakaoPacketRequest,
     SaveKakaoStudyRequest,
+    SaveKakaoStudyWithReferencesRequest,
+)
+from eom_catalog_contracts.kakao_study_reference_images import (
+    KakaoStudyReferenceEdit,
+    KakaoStudyReferenceImage,
+    KakaoStudyReferenceList,
 )
 from eom_operator_identity import PermissionKey
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
@@ -104,6 +111,7 @@ def _boundary() -> Iterator[None]:
             "KAKAO_STUDY_CONCEPT_QUESTION_MISMATCH": 422,
             "KAKAO_STUDY_EXPORT_INVALID": 409,
             "KAKAO_STUDY_CONTRACT_INVALID": 422,
+            "KAKAO_STUDY_REFERENCE_INVALID": 422,
             "KAKAO_CONCEPT_RESULT_NOT_READY": 409,
         }.get(code, 503)
         raise ApiError(
@@ -388,19 +396,15 @@ def download_export(
 def create_study(
     request: Request,
     response: Response,
-    body: KakaoStudyCreate,
+    body: KakaoStudyCreate | KakaoStudyReferenceEdit,
     authentication: Auth,
     idempotency_key: IdempotencyKey,
 ) -> SingleResponse[KakaoStudyMutation]:
-    value = cast(
-        KakaoStudyMutation,
-        _call(
-            request,
-            SaveKakaoStudyRequest.model_validate(
-                {**_identity(request), "command": body, "idempotency_key": idempotency_key}
-            ),
-        ),
-    )
+    if isinstance(body, KakaoStudyReferenceEdit) and not isinstance(body.command, KakaoStudyCreate):
+        raise ApiError(
+            422, "KAKAO_ARCHIVE_REQUEST_INVALID", "Study command differs", "Create a new study."
+        )
+    value = _save_study(request, body, idempotency_key)
     response.headers.update(
         {"Cache-Control": "no-store", "ETag": etag(value.study.resource_version)}
     )
@@ -417,31 +421,42 @@ def revise_study(
     request: Request,
     response: Response,
     study_id: StudyId,
-    body: KakaoStudyRevise,
+    body: KakaoStudyRevise | KakaoStudyReferenceEdit,
     authentication: Auth,
     expected: ExpectedVersion,
     idempotency_key: IdempotencyKey,
 ) -> SingleResponse[KakaoStudyMutation]:
-    if body.study_id != study_id or body.expected_resource_version != expected:
+    command = body.command if isinstance(body, KakaoStudyReferenceEdit) else body
+    if (
+        not isinstance(command, KakaoStudyRevise)
+        or command.study_id != study_id
+        or command.expected_resource_version != expected
+    ):
         raise ApiError(
             412,
             "KAKAO_ARCHIVE_PRECONDITION_FAILED",
             "Study version differs",
             "Select the current study revision.",
         )
-    value = cast(
-        KakaoStudyMutation,
-        _call(
-            request,
-            SaveKakaoStudyRequest.model_validate(
-                {**_identity(request), "command": body, "idempotency_key": idempotency_key}
-            ),
-        ),
-    )
+    value = _save_study(request, body, idempotency_key)
     response.headers.update(
         {"Cache-Control": "no-store", "ETag": etag(value.study.resource_version)}
     )
     return one(request, value)
+
+
+def _save_study(
+    request: Request,
+    body: KakaoStudyCreate | KakaoStudyRevise | KakaoStudyReferenceEdit,
+    idempotency_key: str,
+) -> KakaoStudyMutation:
+    identity = {**_identity(request), "idempotency_key": idempotency_key}
+    command: SaveKakaoStudyWithReferencesRequest | SaveKakaoStudyRequest
+    if isinstance(body, KakaoStudyReferenceEdit):
+        command = SaveKakaoStudyWithReferencesRequest.model_validate({**identity, "edit": body})
+    else:
+        command = SaveKakaoStudyRequest.model_validate({**identity, "command": body})
+    return cast(KakaoStudyMutation, _call(request, command))
 
 
 @router.get(
@@ -507,6 +522,40 @@ def read_study(
     response.headers.update(
         {"Cache-Control": "no-store", "ETag": etag(value.study.resource_version)}
     )
+    return one(request, value)
+
+
+@router.get(
+    "/studies/{study_id}/revisions/{revision_id}/reference-images",
+    operation_id="kakao_study_reference_images",
+    response_model=SingleResponse[KakaoStudyReferenceList | KakaoStudyReferenceImage],
+    dependencies=[Depends(READ)],
+)
+def read_study_reference_images(
+    request: Request,
+    response: Response,
+    study_id: StudyId,
+    revision_id: StudyRevisionId,
+    source_binding_id: BindingId,
+    authentication: Auth,
+    reference_image_id: str | None = Query(default=None, pattern=r"^kakaostudyimage_[0-9a-f]{32}$"),
+) -> SingleResponse[KakaoStudyReferenceList | KakaoStudyReferenceImage]:
+    value = cast(
+        KakaoStudyReferenceList | KakaoStudyReferenceImage,
+        _call(
+            request,
+            ReadKakaoStudyReferencesRequest.model_validate(
+                {
+                    **_identity(request),
+                    "source_binding_id": source_binding_id,
+                    "study_id": study_id,
+                    "study_revision_id": revision_id,
+                    "reference_image_id": reference_image_id,
+                }
+            ),
+        ),
+    )
+    response.headers["Cache-Control"] = "private, no-store"
     return one(request, value)
 
 

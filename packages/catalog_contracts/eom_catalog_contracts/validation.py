@@ -34,6 +34,12 @@ class CatalogSchemaResource:
 
 CATALOG_SCHEMA_RESOURCES: Mapping[str, CatalogSchemaResource] = MappingProxyType(
     {
+        "kakao-study-reference-images-v1": CatalogSchemaResource(
+            "schemas/kakao-archive/study-reference-images-v1.schema.json",
+            "resources/kakao-archive/study-reference-images-v1.schema.json",
+            "1.0",
+            "sha256:cdfe03bd18773de3a9c854bd2d0981a4fb3781bf80c36942e423bb4caaa285c9",
+        ),
         "catalog-kakao-study-v1": CatalogSchemaResource(
             "schemas/kakao-archive/catalog-kakao-study-v1.schema.json",
             "resources/kakao-archive/catalog-kakao-study-v1.schema.json",

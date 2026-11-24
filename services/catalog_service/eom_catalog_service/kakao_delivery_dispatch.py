@@ -10,6 +10,7 @@ from eom_catalog_contracts.kakao_delivery_rpc import (
     KAKAO_DELIVERY_OPERATIONS,
     KAKAO_STUDY_ERRORS,
     KAKAO_STUDY_OPERATIONS,
+    KAKAO_STUDY_REFERENCE_OPERATIONS,
     CreateKakaoExportRequest,
     CreateKakaoStudyExportRequest,
     KakaoDeliveryError,
@@ -25,10 +26,12 @@ from eom_catalog_contracts.kakao_delivery_rpc import (
     ReadKakaoExportRequest,
     ReadKakaoPacketRequest,
     ReadKakaoStudyExportRequest,
+    ReadKakaoStudyReferencesRequest,
     ReadKakaoStudyRequest,
     ReadKakaoStudySelectionRequest,
     SaveKakaoPacketRequest,
     SaveKakaoStudyRequest,
+    SaveKakaoStudyWithReferencesRequest,
     check_kakao_delivery_reply,
     parse_kakao_delivery_reply,
     parse_kakao_delivery_request,
@@ -54,7 +57,18 @@ def dispatch_kakao_delivery(
         request_id = TypeAdapter(RequestId).validate_python(value.get("request_id"))
 
     def failure(code: str) -> KakaoDeliveryFailure:
-        if code in KAKAO_STUDY_ERRORS and operation not in KAKAO_STUDY_OPERATIONS:
+        if (
+            code == "KAKAO_STUDY_REFERENCE_INVALID"
+            and operation not in KAKAO_STUDY_REFERENCE_OPERATIONS
+        ):
+            code = (
+                "KAKAO_STUDY_CONTRACT_INVALID"
+                if operation in KAKAO_STUDY_OPERATIONS
+                else "CATALOG_APPLICATION_INTERNAL_ERROR"
+            )
+        if code in KAKAO_STUDY_ERRORS and operation not in (
+            KAKAO_STUDY_OPERATIONS | KAKAO_STUDY_REFERENCE_OPERATIONS
+        ):
             code = "CATALOG_APPLICATION_INTERNAL_ERROR"
         return KakaoDeliveryFailure(
             operation=cast(KakaoDeliveryOperation, operation),
@@ -89,6 +103,18 @@ def dispatch_kakao_delivery(
                 if isinstance(request, SaveKakaoStudyRequest):
                     result = application.study_owner().save_study(
                         actor, request.command, idempotency_key=request.idempotency_key
+                    )
+                elif isinstance(request, SaveKakaoStudyWithReferencesRequest):
+                    result = application.study_owner().save_study(
+                        actor, request.edit, idempotency_key=request.idempotency_key
+                    )
+                elif isinstance(request, ReadKakaoStudyReferencesRequest):
+                    result = application.study_owner().read_references(
+                        actor,
+                        request.source_binding_id,
+                        request.study_id,
+                        request.study_revision_id,
+                        request.reference_image_id,
                     )
                 elif isinstance(request, ReadKakaoStudyRequest):
                     result = application.read_study(

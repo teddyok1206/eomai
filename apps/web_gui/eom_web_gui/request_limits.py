@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from eom_kakao_archive_contracts.study_http import STUDY_SAVE_HTTP_MAX_BYTES, is_study_save
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -24,6 +25,8 @@ PDF_REVIEW_CONTENT_PATH = re.compile(
 
 
 def request_body_limit(method: str, path: str) -> int:
+    if is_study_save(method, path, prefix="/studio/api/v1"):
+        return STUDY_SAVE_HTTP_MAX_BYTES
     if (method == "POST" and path == ITEM_PRODUCTION_LIST_PATH) or (
         method == "PUT" and ITEM_PRODUCTION_LIST_REPLACE_PATH.fullmatch(path)
     ):

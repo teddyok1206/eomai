@@ -283,8 +283,15 @@ def test_overflow_and_unsupported_glyph_are_not_clipped(prepared, case, code):
     assert not result.outputs and not list(prepared[1].iterdir())
 
 
-@pytest.mark.parametrize("availability", ["MISSING", "UNRESOLVED", "EXPIRED"])
-def test_missing_final_images_block_but_draft_reports_placeholder(prepared, availability):
+@pytest.mark.parametrize(
+    ("availability", "label"),
+    [
+        ("MISSING", "미확보 사진"),
+        ("UNRESOLVED", "연결 미확정 사진"),
+        ("EXPIRED", "만료된 사진"),
+    ],
+)
+def test_missing_final_images_block_but_draft_reports_placeholder(prepared, availability, label):
     def change(value):
         value["questions"][0]["images"] = [
             {
@@ -307,7 +314,7 @@ def test_missing_final_images_block_but_draft_reports_placeholder(prepared, avai
     assert result.status == "COMPLETED"
     with pymupdf.open(prepared[1] / "report.pdf") as pdf:
         text = pdf[0].get_text().replace("\u00a0", " ")
-        assert "검토용" in text and "미확보 사진" in text
+        assert "검토용" in text and label in text
 
 
 def test_bad_quality_final_requires_review(prepared):

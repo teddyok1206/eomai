@@ -1,0 +1,481 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/study-reference-images-v1/1.0",
+  "title": "Private Kakao study reference-image commands, revision index, previews and Catalog transport",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/edit"
+    },
+    {
+      "$ref": "#/$defs/index"
+    },
+    {
+      "$ref": "#/$defs/save"
+    },
+    {
+      "$ref": "#/$defs/read"
+    },
+    {
+      "$ref": "#/$defs/success"
+    },
+    {
+      "$ref": "#/$defs/failure"
+    }
+  ],
+  "$defs": {
+    "upload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "question_revision_id",
+        "caption",
+        "media_type",
+        "content_b64"
+      ],
+      "properties": {
+        "kind": {
+          "const": "PASTE"
+        },
+        "question_revision_id": {
+          "type": "string",
+          "pattern": "^kakaoquestionrev_[0-9a-f]{32}$"
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "media_type": {
+          "enum": [
+            "image/png",
+            "image/jpeg"
+          ]
+        },
+        "content_b64": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 1572864,
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+        }
+      }
+    },
+    "keep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "question_revision_id",
+        "reference_image_id",
+        "caption"
+      ],
+      "properties": {
+        "kind": {
+          "const": "KEEP"
+        },
+        "question_revision_id": {
+          "type": "string",
+          "pattern": "^kakaoquestionrev_[0-9a-f]{32}$"
+        },
+        "reference_image_id": {
+          "type": "string",
+          "pattern": "^kakaostudyimage_[0-9a-f]{32}$"
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    },
+    "edit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "command",
+        "reference_images"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "kakao-study-reference-edit/1.0"
+        },
+        "command": {
+          "oneOf": [
+            {
+              "$ref": "eom://schemas/kakao-archive/study-store-v1/1.0#/$defs/create"
+            },
+            {
+              "$ref": "eom://schemas/kakao-archive/study-store-v1/1.0#/$defs/revise"
+            }
+          ]
+        },
+        "reference_images": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/upload"
+              },
+              {
+                "$ref": "#/$defs/keep"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "pointer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact_id",
+        "artifact_revision_id",
+        "member_path",
+        "schema_ref",
+        "media_type",
+        "sha256"
+      ],
+      "properties": {
+        "artifact_id": {
+          "type": "string",
+          "pattern": "^artifact_[0-9a-f]{32}$"
+        },
+        "artifact_revision_id": {
+          "type": "string",
+          "pattern": "^rev_[0-9a-f]{32}$"
+        },
+        "member_path": {
+          "const": "reference.png"
+        },
+        "schema_ref": {
+          "const": "eom://schemas/kakao-archive/study-reference-image/1.0"
+        },
+        "media_type": {
+          "const": "image/png"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "index": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "study_id",
+        "study_revision_id",
+        "reference_images"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "kakao-study-reference-index/1.0"
+        },
+        "study_id": {
+          "$ref": "eom://schemas/kakao-archive/study-store-v1/1.0#/$defs/study"
+        },
+        "study_revision_id": {
+          "$ref": "eom://schemas/kakao-archive/study-store-v1/1.0#/$defs/revision"
+        },
+        "reference_images": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "question_revision_id",
+              "reference_image_id",
+              "caption",
+              "pointer",
+              "size_bytes"
+            ],
+            "properties": {
+              "question_revision_id": {
+                "type": "string",
+                "pattern": "^kakaoquestionrev_[0-9a-f]{32}$"
+              },
+              "reference_image_id": {
+                "type": "string",
+                "pattern": "^kakaostudyimage_[0-9a-f]{32}$"
+              },
+              "caption": {
+                "type": "string",
+                "maxLength": 500
+              },
+              "pointer": {
+                "$ref": "#/$defs/pointer"
+              },
+              "size_bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1179648
+              }
+            }
+          }
+        }
+      }
+    },
+    "list": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "study_id",
+        "study_revision_id",
+        "reference_images"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "kakao-study-reference-list/1.0"
+        },
+        "study_id": {
+          "$ref": "eom://schemas/kakao-archive/study-store-v1/1.0#/$defs/study"
+        },
+        "study_revision_id": {
+          "$ref": "eom://schemas/kakao-archive/study-store-v1/1.0#/$defs/revision"
+        },
+        "reference_images": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "question_revision_id",
+              "reference_image_id",
+              "caption"
+            ],
+            "properties": {
+              "question_revision_id": {
+                "type": "string",
+                "pattern": "^kakaoquestionrev_[0-9a-f]{32}$"
+              },
+              "reference_image_id": {
+                "type": "string",
+                "pattern": "^kakaostudyimage_[0-9a-f]{32}$"
+              },
+              "caption": {
+                "type": "string",
+                "maxLength": 500
+              }
+            }
+          }
+        }
+      }
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "study_id",
+        "study_revision_id",
+        "reference_image_id",
+        "content_b64"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "kakao-study-reference-image/1.0"
+        },
+        "study_id": {
+          "$ref": "eom://schemas/kakao-archive/study-store-v1/1.0#/$defs/study"
+        },
+        "study_revision_id": {
+          "$ref": "eom://schemas/kakao-archive/study-store-v1/1.0#/$defs/revision"
+        },
+        "reference_image_id": {
+          "type": "string",
+          "pattern": "^kakaostudyimage_[0-9a-f]{32}$"
+        },
+        "content_b64": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 1572864,
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+        }
+      }
+    },
+    "save": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "actor_id",
+        "session_id",
+        "request_id",
+        "authentication_time",
+        "edit",
+        "idempotency_key"
+      ],
+      "properties": {
+        "operation": {
+          "const": "SAVE_KAKAO_STUDY_WITH_REFERENCES"
+        },
+        "actor_id": {
+          "type": "string",
+          "pattern": "^operator_[0-9a-f]{32}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^apisession_[0-9a-f]{32}$"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]+$",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "authentication_time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "edit": {
+          "$ref": "#/$defs/edit"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "pattern": "^[!-~]{16,128}$"
+        }
+      }
+    },
+    "read": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "actor_id",
+        "session_id",
+        "request_id",
+        "authentication_time",
+        "source_binding_id",
+        "study_id",
+        "study_revision_id",
+        "reference_image_id"
+      ],
+      "properties": {
+        "operation": {
+          "const": "READ_KAKAO_STUDY_REFERENCES"
+        },
+        "actor_id": {
+          "type": "string",
+          "pattern": "^operator_[0-9a-f]{32}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^apisession_[0-9a-f]{32}$"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]+$",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "authentication_time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "source_binding_id": {
+          "$ref": "eom://schemas/kakao-archive/study-store-v1/1.0#/$defs/binding"
+        },
+        "study_id": {
+          "$ref": "eom://schemas/kakao-archive/study-store-v1/1.0#/$defs/study"
+        },
+        "study_revision_id": {
+          "$ref": "eom://schemas/kakao-archive/study-store-v1/1.0#/$defs/revision"
+        },
+        "reference_image_id": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^kakaostudyimage_[0-9a-f]{32}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "success": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "request_id",
+        "status",
+        "result",
+        "error_code"
+      ],
+      "properties": {
+        "operation": {
+          "enum": [
+            "SAVE_KAKAO_STUDY_WITH_REFERENCES",
+            "READ_KAKAO_STUDY_REFERENCES"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]+$",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "status": {
+          "const": "OK"
+        },
+        "result": {
+          "oneOf": [
+            {
+              "$ref": "eom://schemas/kakao-archive/study-store-v1/1.0#/$defs/mutation"
+            },
+            {
+              "$ref": "#/$defs/list"
+            },
+            {
+              "$ref": "#/$defs/image"
+            }
+          ]
+        },
+        "error_code": {
+          "type": "null"
+        }
+      }
+    },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "request_id",
+        "status",
+        "result",
+        "error_code"
+      ],
+      "properties": {
+        "operation": {
+          "enum": [
+            "SAVE_KAKAO_STUDY_WITH_REFERENCES",
+            "READ_KAKAO_STUDY_REFERENCES"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]+$",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "status": {
+          "const": "ERROR"
+        },
+        "result": {
+          "type": "null"
+        },
+        "error_code": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{2,95}$"
+        }
+      }
+    }
+  }
+}
