@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
 import typer
+from eom_catalog_service.knowledge_item_v07_activation import KnowledgeItemV07Activation
+from eom_content_pack import ContentPackError
 from eom_orchestrator.control_bootstrap import (
     bootstrap_knowledge_analysis_control_plane,
     bootstrap_standard_control_plane,
@@ -114,6 +117,9 @@ STANDARD_CONTENT_DIRECTORY_OPTION = typer.Option(
         "Reviewed canonical content directory required by standard-item "
         "reviewed-reference bootstraps"
     ),
+)
+V07_SOURCE_ROOT_OPTION = typer.Option(
+    ..., "--source-root", exists=True, file_okay=False, dir_okay=True, resolve_path=True
 )
 
 
@@ -382,3 +388,28 @@ def bootstrap_knowledge_item(
             sort_keys=True,
         )
     )
+
+
+@control_plane_app.command("activate-v07-authoring")
+def activate_v07_authoring(
+    source_root: Path = V07_SOURCE_ROOT_OPTION,
+    source_commit: str = typer.Option(..., "--source-commit"),
+    actor_id: str = typer.Option(..., "--actor-id"),
+    environment: str = typer.Option(..., "--environment"),
+) -> None:
+    """Switch the exact reviewed v07 Pack and Graph authoring prompts, without model calls."""
+
+    engine = build_engine()
+    try:
+        result = KnowledgeItemV07Activation(engine).activate(
+            source_root=source_root,
+            source_commit=source_commit,
+            actor_id=actor_id,
+            environment=environment,
+        )
+    except (ControlPlaneError, ContentPackError) as exc:
+        typer.echo(json.dumps({"status": "FAILED", "error_code": exc.code}, sort_keys=True))
+        raise typer.Exit(1) from None
+    finally:
+        engine.dispose()
+    typer.echo(json.dumps({"status": "SUCCEEDED", **asdict(result)}, sort_keys=True))

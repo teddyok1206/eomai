@@ -87,6 +87,9 @@ materialize하고 실제 실행 authority는 released instruction bundle이다. 
 마음대로 합쳐 수정하거나 staging 경로를 worker에게 직접 전달하지 않는다.
 v07 출제 참고본과 기존 EOM 연동을 함께 전환하는 경계 및 V05 legacy 보존 범위는
 [출제팀장 v07 연동 설계](../architecture/CONTENT_TEAM_AUTHORING_PROMPT_V7_DESIGN.md)를 확인한다.
+운영 전환은 `eomctl control-plane activate-v07-authoring` → Catalog의
+`knowledge_item_v07_activation.py`를 사용한다. Orchestrator의 지침 발행·프리셋 게시와
+기존 Pack 활성화를 연결하며, 퇴역 Standard나 슬롯 설정을 다시 bootstrap하지 않는다.
 
 자료는 발문·줄글·표·그림·조건·선지·해설의 의미를 canonical item 구조로 전달한다.
 줄글 설명에 무조건 `<자료>` 제목이나 별도 상자를 붙이지 않는다. 비교 수치가 많으면

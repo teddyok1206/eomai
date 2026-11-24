@@ -698,7 +698,7 @@ def _find_or_create_draft(
     )
     retrieval_policy = manifest.retrieval_policy.model_dump(mode="json")
     if current is not None and manifest.schema_version == "knowledge-item-control-bootstrap/15.0":
-        current_model = _prompt_successor_predecessor(current, manifest)
+        current_model = validate_prompt_successor_predecessor(current, manifest)
         pointers = {policy.role: policy for policy in base_model.role_policies}
         role_policies = [
             policy.model_copy(
@@ -815,7 +815,7 @@ def _find_or_create_draft(
     return base, draft
 
 
-def _prompt_successor_predecessor(
+def validate_prompt_successor_predecessor(
     current: ExecutionPresetRevisionRecord, manifest: KnowledgeItemBootstrapManifest
 ) -> ExecutionPresetRevisionV2:
     """Only replace prompt pointers on a verified, compatible live-configured preset."""

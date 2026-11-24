@@ -221,62 +221,89 @@ class ContentPackService:
     def activate(
         self, release_id: str, *, environment: str, actor_id: str
     ) -> ContentPackActivationRecord:
+        with transaction(self.sessions) as session:
+            activation = self.activate_in_session(
+                session, release_id, environment=environment, actor_id=actor_id
+            )
+            session.expunge(activation)
+            return activation
+
+    def activate_in_session(
+        self,
+        session: Session,
+        release_id: str,
+        *,
+        environment: str,
+        actor_id: str,
+        expected_activation_id: str | None = None,
+    ) -> ContentPackActivationRecord:
+        """Join a reviewed application transaction without bypassing pack ownership."""
         if environment not in {"development", "test"}:
             raise ContentPackError(
                 ContentPackErrorCode.CONTENT_PACK_ACTIVATION_CONFLICT,
                 "unsupported activation environment",
             )
-        with transaction(self.sessions) as session:
-            release = session.execute(
-                select(ContentPackReleaseRecord)
-                .where(ContentPackReleaseRecord.content_pack_release_id == release_id)
-                .with_for_update()
-            ).scalar_one_or_none()
-            if release is None or release.state != ContentPackState.RELEASED.value:
+        pack_id = session.scalar(
+            select(ContentPackReleaseRecord.content_pack_id).where(
+                ContentPackReleaseRecord.content_pack_release_id == release_id
+            )
+        )
+        # All activations of a pack take the same lock, including when there is
+        # not yet an active row or the writers request two different releases.
+        pack = session.get(ContentPackRecord, pack_id, with_for_update=True) if pack_id else None
+        release = session.get(
+            ContentPackReleaseRecord, release_id, with_for_update=True, populate_existing=True
+        )
+        if pack is None or release is None or release.state != ContentPackState.RELEASED.value:
+            raise ContentPackError(
+                ContentPackErrorCode.CONTENT_PACK_NOT_RELEASED,
+                "only a released content pack can be activated",
+            )
+        current = session.scalar(
+            select(ContentPackActivationRecord)
+            .where(
+                ContentPackActivationRecord.environment == environment,
+                ContentPackActivationRecord.pack_key == pack.pack_key,
+                ContentPackActivationRecord.active.is_(True),
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if expected_activation_id is not None:
+            if current is None or current.activation_id != expected_activation_id:
                 raise ContentPackError(
-                    ContentPackErrorCode.CONTENT_PACK_NOT_RELEASED,
-                    "only a released content pack can be activated",
+                    ContentPackErrorCode.CONTENT_PACK_ACTIVATION_CONFLICT,
+                    "content pack activation changed during preparation",
                 )
-            pack = session.get(ContentPackRecord, release.content_pack_id)
-            assert pack is not None
-            current = session.scalar(
-                select(ContentPackActivationRecord)
-                .where(
-                    ContentPackActivationRecord.environment == environment,
-                    ContentPackActivationRecord.pack_key == pack.pack_key,
-                    ContentPackActivationRecord.active.is_(True),
-                )
-                .with_for_update()
-            )
-            if current is not None and current.content_pack_release_id == release_id:
-                session.expunge(current)
-                return current
-            if current is not None:
-                current.active = False
-                current.deactivated_at = datetime.now(UTC)
-                current.lock_version += 1
-            activation = ContentPackActivationRecord(
-                activation_id=new_activation_id(),
-                environment=environment,
-                pack_key=pack.pack_key,
-                content_pack_release_id=release_id,
-                active=True,
-                activated_by=actor_id,
-                lock_version=1,
-            )
-            session.add(activation)
-            append_pack_event(
-                session,
-                release,
-                event_type="CONTENT_PACK_ACTIVATED",
-                prior_state=release.state,
-                new_state=release.state,
-                actor_id=actor_id,
-                payload={"environment": environment},
-            )
+            self._verify_bundle_pointer(session, release)
+        if current is not None and current.content_pack_release_id == release_id:
+            return current
+        if current is not None:
+            current.active = False
+            current.deactivated_at = datetime.now(UTC)
+            current.lock_version += 1
             session.flush()
-            session.expunge(activation)
-            return activation
+        activation = ContentPackActivationRecord(
+            activation_id=new_activation_id(),
+            environment=environment,
+            pack_key=pack.pack_key,
+            content_pack_release_id=release_id,
+            active=True,
+            activated_by=actor_id,
+            lock_version=1,
+        )
+        session.add(activation)
+        append_pack_event(
+            session,
+            release,
+            event_type="CONTENT_PACK_ACTIVATED",
+            prior_state=release.state,
+            new_state=release.state,
+            actor_id=actor_id,
+            payload={"environment": environment},
+        )
+        session.flush()
+        return activation
 
     def resolve(self, *, pack_key: str, environment: str) -> dict[str, Any]:
         with self.sessions() as session:

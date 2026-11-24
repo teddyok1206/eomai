@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import re
 import stat
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -683,23 +685,29 @@ class KnowledgeAnalysisBootstrapResult(BaseModel):
     source_commit: str
 
 
-def bootstrap_standard_control_plane(
-    engine: Engine,
-    *,
-    config_directory: Path,
-    content_directory: Path | None = None,
-    source_commit: str,
-    actor_id: str,
-    evaluation_cases_total: int,
-    settings: Settings | None = None,
-) -> StandardBootstrapResult:
-    """Publish reviewed inputs and one immutable standard preset without credential access."""
+@dataclass(frozen=True, slots=True)
+class _StandardPromptSources:
+    manifest: StandardBootstrapManifest
+    platform_payload: bytes
+    role_payloads: dict[str, bytes]
+    reference_payloads: dict[str, bytes]
+    reference_schema_refs: dict[str, str]
+    guidance_documents: dict[str, GuidanceMarkdownDocument]
 
-    if re.fullmatch(r"[0-9a-f]{40}", source_commit) is None:
-        raise ControlPlaneError("CONTROL_BOOTSTRAP_INVALID", "source commit is invalid")
-    if not actor_id or len(actor_id) > 128 or not 1 <= evaluation_cases_total <= 10000:
-        raise ControlPlaneError("CONTROL_BOOTSTRAP_INVALID", "bootstrap operator input is invalid")
-    manifest = load_standard_bootstrap_manifest(config_directory)
+
+@dataclass(frozen=True, slots=True)
+class StandardPromptRevisions:
+    instructions: Mapping[str, BundleRevisionPointer]
+    references: Mapping[str, BundleRevisionPointer]
+
+
+def _load_standard_prompt_sources(
+    config_directory: Path,
+    content_directory: Path | None,
+    *,
+    manifest: StandardBootstrapManifest | None = None,
+) -> _StandardPromptSources:
+    manifest = manifest or load_standard_bootstrap_manifest(config_directory)
     config_root = _safe_root(config_directory)
     control_config_root = (
         _safe_root(config_root.parent)
@@ -733,7 +741,7 @@ def bootstrap_standard_control_plane(
             "standard bootstrap with reviewed references requires the content directory",
         )
     platform_payload = _read_member(config_root, "instructions/platform.md")
-    role_payloads = {
+    role_payloads: dict[str, bytes] = {
         role.role: _read_member(config_root, role.instruction_path) for role in manifest.roles
     }
     reference_payloads: dict[str, bytes] = {}
@@ -799,27 +807,31 @@ def bootstrap_standard_control_plane(
                         "CONTROL_BOOTSTRAP_GUIDANCE_INVALID",
                         "reviewed guidance does not apply to the assigned role",
                     )
-    actual_settings = settings or Settings.from_environment()
-    sessions = build_session_factory(engine)
-    publisher = ControlArtifactPublisher(engine, actual_settings)
-    registry = resolve_worker_configuration(actual_settings).registry
-    _require_registry(manifest, registry.config.slots)
-    with transaction(sessions) as session:
-        for slot in registry.config.slots:
-            upsert_worker_slot(
-                session,
-                slot_id=slot.slot_id,
-                linux_user=slot.linux_user,
-                role=slot.role,
-                enabled=slot.enabled,
-                gpu=slot.gpu,
-            )
-        for protocol_version in manifest.compatible_workflow_protocols:
-            ensure_protocol_version(
-                session,
-                protocol_version,
-                role_schema_bundle_hash(protocol_version),
-            )
+    return _StandardPromptSources(
+        manifest,
+        platform_payload,
+        role_payloads,
+        reference_payloads,
+        reference_schema_refs,
+        guidance_documents,
+    )
+
+
+def _publish_standard_prompt_revisions(
+    publisher: ControlArtifactPublisher,
+    sessions: sessionmaker[Session],
+    sources: _StandardPromptSources,
+    *,
+    source_commit: str,
+    actor_id: str,
+    publication: Literal["CURRENT", "PINNED"],
+) -> StandardPromptRevisions:
+    manifest = sources.manifest
+    platform_payload = sources.platform_payload
+    role_payloads = sources.role_payloads
+    reference_payloads = sources.reference_payloads
+    reference_schema_refs = sources.reference_schema_refs
+    guidance_documents = sources.guidance_documents
     platform_artifact = _publish_markdown(
         publisher,
         payload=platform_payload,
@@ -884,6 +896,7 @@ def bootstrap_standard_control_plane(
             actor_id=actor_id,
             created_at=manifest.created_at,
             revision_number=STANDARD_BOOTSTRAP_INSTRUCTION_REVISIONS[manifest.schema_version],
+            publication=publication,
         )
     reference_pointers: dict[str, BundleRevisionPointer] = {}
     if manifest.schema_version == "standard-control-bootstrap/1.0":
@@ -937,11 +950,115 @@ def bootstrap_standard_control_plane(
                 # The stable guidance Revision identity is shared by later compatible presets.
                 created_at=STANDARD_GUIDANCE_BUNDLE_CREATED_AT,
                 revision_number=STANDARD_BOOTSTRAP_REFERENCE_REVISIONS[manifest.schema_version],
+                publication=publication,
                 # Legacy editorial compatibility still resolves the V05 authoring bundle.
                 authoring_source_successor=(
                     manifest.schema_version == "standard-control-bootstrap/18.0"
                 ),
             )
+    return StandardPromptRevisions(
+        MappingProxyType(instruction_pointers), MappingProxyType(reference_pointers)
+    )
+
+
+_STANDARD_V18_MANIFEST_SHA256 = "c3782d7c56b4eb2e979c41ec0f2383f45b50426a46c12076a18dd263cf744d31"
+
+
+def publish_standard_v18_prompt_revisions(
+    engine: Engine,
+    *,
+    config_directory: Path,
+    content_directory: Path,
+    source_commit: str,
+    actor_id: str,
+    expected_instruction_hashes: Mapping[str, str],
+    settings: Settings,
+) -> StandardPromptRevisions:
+    """Publish exact V18 material without advancing Standard, capacity, or bundle heads."""
+
+    if not re.fullmatch(r"[0-9a-f]{40}", source_commit) or not 1 <= len(actor_id) <= 128:
+        raise ControlPlaneError("CONTROL_BOOTSTRAP_INVALID", "prompt publication input differs")
+    root = _safe_root(config_directory)
+    manifest_bytes = _read_file(
+        root / "bootstrap.yaml", root=root, max_bytes=MAX_BOOTSTRAP_MANIFEST_BYTES
+    )
+    if hashlib.sha256(manifest_bytes).hexdigest() != _STANDARD_V18_MANIFEST_SHA256:
+        raise ControlPlaneError(
+            "CONTROL_BOOTSTRAP_INVALID", "reviewed Standard V18 manifest differs"
+        )
+    sources = _load_standard_prompt_sources(
+        root, content_directory, manifest=_parse_standard_bootstrap_manifest(manifest_bytes)
+    )
+    hashes = {
+        role: "sha256:" + hashlib.sha256(payload).hexdigest()
+        for role, payload in {"platform": sources.platform_payload, **sources.role_payloads}.items()
+    }
+    if (
+        sources.manifest.schema_version != "standard-control-bootstrap/18.0"
+        or hashes != expected_instruction_hashes
+    ):
+        raise ControlPlaneError(
+            "CONTROL_BOOTSTRAP_REFERENCE_HASH_MISMATCH", "reviewed V18 instruction hashes differ"
+        )
+    return _publish_standard_prompt_revisions(
+        ControlArtifactPublisher(engine, settings),
+        build_session_factory(engine),
+        sources,
+        source_commit=source_commit,
+        actor_id=actor_id,
+        publication="PINNED",
+    )
+
+
+def bootstrap_standard_control_plane(
+    engine: Engine,
+    *,
+    config_directory: Path,
+    content_directory: Path | None = None,
+    source_commit: str,
+    actor_id: str,
+    evaluation_cases_total: int,
+    settings: Settings | None = None,
+) -> StandardBootstrapResult:
+    """Publish reviewed inputs and one immutable standard preset without credential access."""
+
+    if re.fullmatch(r"[0-9a-f]{40}", source_commit) is None:
+        raise ControlPlaneError("CONTROL_BOOTSTRAP_INVALID", "source commit is invalid")
+    if not actor_id or len(actor_id) > 128 or not 1 <= evaluation_cases_total <= 10000:
+        raise ControlPlaneError("CONTROL_BOOTSTRAP_INVALID", "bootstrap operator input is invalid")
+    sources = _load_standard_prompt_sources(config_directory, content_directory)
+    manifest = sources.manifest
+    actual_settings = settings or Settings.from_environment()
+    sessions = build_session_factory(engine)
+    publisher = ControlArtifactPublisher(engine, actual_settings)
+    registry = resolve_worker_configuration(actual_settings).registry
+    _require_registry(manifest, registry.config.slots)
+    with transaction(sessions) as session:
+        for slot in registry.config.slots:
+            upsert_worker_slot(
+                session,
+                slot_id=slot.slot_id,
+                linux_user=slot.linux_user,
+                role=slot.role,
+                enabled=slot.enabled,
+                gpu=slot.gpu,
+            )
+        for protocol_version in manifest.compatible_workflow_protocols:
+            ensure_protocol_version(
+                session,
+                protocol_version,
+                role_schema_bundle_hash(protocol_version),
+            )
+    prompts = _publish_standard_prompt_revisions(
+        publisher,
+        sessions,
+        sources,
+        source_commit=source_commit,
+        actor_id=actor_id,
+        publication="CURRENT",
+    )
+    instruction_pointers, reference_pointers = prompts.instructions, prompts.references
+
     capacity_revision_id = _publish_capacity_policy(
         sessions,
         manifest=manifest,
@@ -1322,6 +1439,10 @@ def bootstrap_knowledge_analysis_control_plane(
 def load_standard_bootstrap_manifest(config_directory: Path) -> StandardBootstrapManifest:
     root = _safe_root(config_directory)
     raw = _read_file(root / "bootstrap.yaml", root=root, max_bytes=MAX_BOOTSTRAP_MANIFEST_BYTES)
+    return _parse_standard_bootstrap_manifest(raw)
+
+
+def _parse_standard_bootstrap_manifest(raw: bytes) -> StandardBootstrapManifest:
     try:
         value: object = yaml.safe_load(raw.decode("utf-8"))
         if isinstance(value, dict):
@@ -1432,6 +1553,7 @@ def _publish_instruction_bundle(
     created_at: datetime,
     revision_number: int = 1,
     predecessor: BundleRevisionCAS | None = None,
+    publication: Literal["CURRENT", "PINNED"] = "CURRENT",
 ) -> BundleRevisionPointer:
     bundle_id = _stable_id("instrbundle_", identity_key)
     revision_id = _stable_id("instrrev_", f"{identity_key}:v{revision_number}")
@@ -1482,13 +1604,13 @@ def _publish_instruction_bundle(
             document=document,
             created_by=actor_id,
         )
-        if predecessor is None:
+        if publication == "CURRENT" and predecessor is None:
             publish_bundle_revision(
                 session,
                 bundle_id=revision.bundle_id,
                 bundle_revision_id=revision.bundle_revision_id,
             )
-        else:
+        elif publication == "CURRENT" and predecessor is not None:
             publish_bundle_revision_successor(
                 session,
                 bundle_id=revision.bundle_id,
@@ -1578,6 +1700,7 @@ def _publish_role_reference_bundle(
     created_at: datetime,
     revision_number: int,
     authoring_source_successor: bool = False,
+    publication: Literal["CURRENT", "PINNED"] = "CURRENT",
 ) -> BundleRevisionPointer:
     """Publish one immutable role-specific guidance view without duplicating source artifacts."""
 
@@ -1585,14 +1708,9 @@ def _publish_role_reference_bundle(
         raise ControlPlaneError(
             "CONTROL_BOOTSTRAP_INVALID", "role-specific reference bundle input is invalid"
         )
-    identity_key = f"standard-item:{role}:guidance"
-    bundle_key = f"standard-item-{role}-guidance"
-    if role == "authoring" and authoring_source_successor:
-        identity_key = "standard-item:authoring:content-guidance"
-        bundle_key = "standard-item-authoring-content-guidance"
-        revision_number = 1
-    bundle_id = _stable_id("refbundle_", identity_key)
-    revision_id = _stable_id("refrev_", f"{identity_key}:v{revision_number}")
+    bundle_key, bundle_id, revision_id, revision_number = _role_reference_identity(
+        role, revision_number, authoring_source_successor=authoring_source_successor
+    )
     document: dict[str, object] = {
         "schema_version": "reference-bundle-manifest/1.0",
         "bundle_id": bundle_id,
@@ -1625,17 +1743,45 @@ def _publish_role_reference_bundle(
             document=document,
             created_by=actor_id,
         )
-        publish_bundle_revision(
-            session,
-            bundle_id=revision.bundle_id,
-            bundle_revision_id=revision.bundle_revision_id,
-        )
+        if publication == "CURRENT":
+            publish_bundle_revision(
+                session,
+                bundle_id=revision.bundle_id,
+                bundle_revision_id=revision.bundle_revision_id,
+            )
     return BundleRevisionPointer(
         bundle_id=bundle_id,
         bundle_revision_id=revision_id,
         manifest_artifact=manifest,
         manifest_sha256=manifest.sha256,
     )
+
+
+def _role_reference_identity(
+    role: str, revision_number: int, *, authoring_source_successor: bool
+) -> tuple[str, str, str, int]:
+    identity_key = f"standard-item:{role}:guidance"
+    bundle_key = f"standard-item-{role}-guidance"
+    if role == "authoring" and authoring_source_successor:
+        identity_key = "standard-item:authoring:content-guidance"
+        bundle_key = "standard-item-authoring-content-guidance"
+        revision_number = 1
+    return (
+        bundle_key,
+        _stable_id("refbundle_", identity_key),
+        _stable_id("refrev_", f"{identity_key}:v{revision_number}"),
+        revision_number,
+    )
+
+
+def standard_role_reference_revision_ids(version: Literal["17", "18"]) -> dict[str, str]:
+    revisions = STANDARD_BOOTSTRAP_REFERENCE_REVISIONS[f"standard-control-bootstrap/{version}.0"]
+    return {
+        role: _role_reference_identity(
+            role, revisions, authoring_source_successor=(version == "18")
+        )[2]
+        for role in EXPECTED_ROLE_SLOTS
+    }
 
 
 def _publish_capacity_policy(
