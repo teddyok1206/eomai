@@ -31,6 +31,7 @@ from eom_orchestrator.codex_compatibility_policy import (
     load_committed_compatibility_report,
     parse_compatibility_report,
     render_compatibility_policy,
+    require_compatibility_cutover_coverage,
 )
 from eom_orchestrator.codex_compatibility_probe import synthetic_probe_png
 from eom_orchestrator.control_commands import terminalize_codex_control_command
@@ -192,6 +193,72 @@ def test_support_update_cannot_carry_scopes_to_changed_runtime(field: str) -> No
     support["runtime"][field] = "sha256:" + "f" * 64
     selected = _render(support, baseline_policy=prior)
     assert _scoped_pairs(selected) == {("06", "chat-model", "medium")}
+
+
+def test_install_cutover_requires_proof_for_current_predecessor_slots() -> None:
+    full = _slot_report(tuple(COMPATIBILITY_SLOT_ROLES))
+    prior = _render(full, baseline_policy=_baseline("0.146.0"))
+    bindings = _bindings(full)
+    partial = _slot_report(("05",), "new-executor-model")
+    new_runtime_hash = "sha256:" + "f" * 64
+    partial["runtime"]["worker_exec_sha256"] = new_runtime_hash
+    candidate = _render(partial, baseline_policy=prior, bindings=bindings)
+    with pytest.raises(ControlPlaneError) as rejected:
+        require_compatibility_cutover_coverage(
+            baseline=prior, candidate=candidate, bindings=bindings
+        )
+    assert rejected.value.code == "CONTROL_COMPATIBILITY_POLICY_CUTOVER_INCOMPLETE"
+
+    complete = _slot_report(tuple(COMPATIBILITY_SLOT_ROLES), "new-executor-model")
+    complete["runtime"]["worker_exec_sha256"] = new_runtime_hash
+    candidate = _render(complete, baseline_policy=prior, bindings=bindings)
+    require_compatibility_cutover_coverage(baseline=prior, candidate=candidate, bindings=bindings)
+    assert len(_scoped_pairs(candidate)) == 6
+    assert {pair[1] for pair in _scoped_pairs(candidate)} == {"new-executor-model"}
+
+
+def test_unexecuted_slot_does_not_remove_previously_verified_scope() -> None:
+    full = _slot_report(tuple(COMPATIBILITY_SLOT_ROLES))
+    prior = _render(full, baseline_policy=_baseline("0.146.0"))
+    partial = _slot_report(("03", "04", "05"), "new-model")
+    partial["cases"][1].update(status="FAIL", error_code="WORKER_EXEC_FAILED", result_sha256=None)
+    partial["cases"][2].update(
+        status="NOT_RUN",
+        error_code="PREVIOUS_FAILURE",
+        invocation_sha256=None,
+        result_sha256=None,
+        elapsed_ms=0,
+    )
+    partial["model_calls"] = 2
+    candidate = _render(partial, baseline_policy=prior, bindings=_bindings(full))
+    assert _scoped_pairs(candidate) == {
+        (slot, "synthetic-model", "medium") for slot in ("01", "02", "05", "06")
+    } | {("03", "new-model", "medium")}
+
+
+def test_worker_exec_policy_check_keeps_the_protected_file_unchanged(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prior = _render()
+    assert prior.compatibility_runtime is not None
+    monkeypatch.setattr(installer, "load_reviewed_capability_policy", lambda _path: prior)
+
+    def forbidden(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("candidate worker guard must not contact DB or write policy")
+
+    monkeypatch.setattr(installer, "build_engine", forbidden)
+    monkeypatch.setattr(installer, "install_policy_bytes", forbidden)
+    assert (
+        installer.main(
+            ["--verify-worker-exec-sha256", prior.compatibility_runtime.worker_exec_sha256]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out) == {"status": "CHECKED"}
+    assert installer.main(["--verify-worker-exec-sha256", "sha256:" + "f" * 64]) == 1
+    assert json.loads(capsys.readouterr().err)["error_code"] == (
+        "CONTROL_COMPATIBILITY_POLICY_WORKER_EXEC_MISMATCH"
+    )
 
 
 @pytest.mark.parametrize("slot", ("01", "03"))

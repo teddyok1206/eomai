@@ -1,4 +1,4 @@
-"""Private Unix-socket streaming boundary for validated HWPX artifacts."""
+"""Private Unix-socket boundary for HWPX downloads and merge submission."""
 
 from __future__ import annotations
 
@@ -22,6 +22,12 @@ from eom_hwpx_contracts.curated_download import (
     CuratedManagerDownloadRequest,
     CuratedManagerDownloadResponse,
 )
+from eom_hwpx_contracts.variation_merge import (
+    MERGE_PROTOCOL,
+    VariationHwpxDownloadRequest,
+    VariationHwpxMergeOrder,
+    VariationHwpxMergeReceipt,
+)
 from jsonschema import ValidationError as JsonSchemaValidationError
 
 from eom_hwpx_manager.application_service import SecureHwpxDownload
@@ -29,6 +35,7 @@ from eom_hwpx_manager.errors import HwpxManagerError
 
 MANAGER_SOCKET = Path("/run/eom-hwpx-api/manager.sock")
 MAX_HEADER_BYTES = 4096
+MAX_MERGE_REQUEST_BYTES = 32 * 1024
 SOCKET_MODE = 0o660
 RUNTIME_DIRECTORY_MODE = 0o750
 
@@ -39,6 +46,12 @@ class SecureDownloadResolver(Protocol):
     def secure_download(self, build_id: str) -> SecureHwpxDownload: ...
 
     def secure_curated_download(self, build_id: str) -> SecureHwpxDownload: ...
+
+    def secure_variation_download(
+        self, request: VariationHwpxDownloadRequest
+    ) -> SecureHwpxDownload: ...
+
+    def request_variation_merge(self, order: VariationHwpxMergeOrder) -> str: ...
 
 
 class _ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -52,45 +65,51 @@ class _DownloadHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         if not self.server.peer_is_allowed(self.request):
             return
-        raw = self.rfile.readline(MAX_HEADER_BYTES + 1)
-        if not raw.endswith(b"\n") or len(raw) > MAX_HEADER_BYTES:
+        raw = self.rfile.readline(MAX_MERGE_REQUEST_BYTES + 1)
+        if not raw.endswith(b"\n") or len(raw) > MAX_MERGE_REQUEST_BYTES:
             self.server.write_error(self.wfile, "HWPX_DOWNLOAD_REQUEST_INVALID")
             return
         try:
             value: Any = json.loads(raw)
             if not isinstance(value, dict):
                 raise ValueError
-            if value.get("schema_version") == "2.0":
+            version = value.get("schema_version")
+            if version == MERGE_PROTOCOL:
+                self._merge(value)
+                return
+            if len(raw) > MAX_HEADER_BYTES:
+                raise ValueError
+            request: (
+                HwpxManagerDownloadRequest
+                | CuratedManagerDownloadRequest
+                | VariationHwpxDownloadRequest
+            )
+            if version == "3.0":
+                request = VariationHwpxDownloadRequest.model_validate(value)
+            elif version == "2.0":
                 validate_contract("manager-download-v2", value, definition="request")
-                request: HwpxManagerDownloadRequest | CuratedManagerDownloadRequest = (
-                    CuratedManagerDownloadRequest.model_validate(value)
-                )
+                request = CuratedManagerDownloadRequest.model_validate(value)
             else:
                 validate_contract("manager-download", value, definition="request")
                 request = HwpxManagerDownloadRequest.model_validate(value)
-        except (UnicodeError, ValueError, json.JSONDecodeError, JsonSchemaValidationError):
+        except (ValueError, JsonSchemaValidationError):
             self.server.write_error(self.wfile, "HWPX_DOWNLOAD_REQUEST_INVALID")
-            return
-        try:
-            download = (
-                self.server.service.secure_curated_download(request.build_id)
-                if isinstance(request, CuratedManagerDownloadRequest)
-                else self.server.service.secure_download(request.build_id)
-            )
-        except HwpxManagerError as exc:
-            self.server.write_error(
-                self.wfile,
-                exc.code.value,
-                response_type=CuratedManagerDownloadResponse
-                if isinstance(request, CuratedManagerDownloadRequest)
-                else HwpxManagerDownloadResponse,
-            )
             return
         response_type = (
             CuratedManagerDownloadResponse
-            if isinstance(request, CuratedManagerDownloadRequest)
+            if isinstance(request, (CuratedManagerDownloadRequest, VariationHwpxDownloadRequest))
             else HwpxManagerDownloadResponse
         )
+        try:
+            if isinstance(request, VariationHwpxDownloadRequest):
+                download = self.server.service.secure_variation_download(request)
+            elif isinstance(request, CuratedManagerDownloadRequest):
+                download = self.server.service.secure_curated_download(request.build_id)
+            else:
+                download = self.server.service.secure_download(request.build_id)
+        except HwpxManagerError as exc:
+            self.server.write_error(self.wfile, exc.code.value, response_type=response_type)
+            return
         header = response_type(
             status="OK",
             filename=download.filename,
@@ -104,6 +123,20 @@ class _DownloadHandler(socketserver.StreamRequestHandler):
                 self.wfile.write(chunk)
         finally:
             chunks.close()
+
+    def _merge(self, payload: dict[str, Any]) -> None:
+        try:
+            order = VariationHwpxMergeOrder.model_validate(payload)
+            receipt = VariationHwpxMergeReceipt(
+                status="ACCEPTED", job_id=self.server.service.request_variation_merge(order)
+            )
+        except HwpxManagerError as exc:
+            receipt = VariationHwpxMergeReceipt(status="ERROR", error_code=exc.code.value)
+        except ValueError:
+            receipt = VariationHwpxMergeReceipt(status="ERROR", error_code="HWPX_RESULT_INVALID")
+        self.server.write_bounded_header(
+            self.wfile, receipt.model_dump(mode="json", exclude_none=True)
+        )
 
 
 class HwpxDownloadServer(_ThreadingUnixServer):
@@ -174,6 +207,10 @@ class HwpxDownloadServer(_ThreadingUnixServer):
             payload,
             definition="response",
         )
+        HwpxDownloadServer.write_bounded_header(stream, payload)
+
+    @staticmethod
+    def write_bounded_header(stream: Any, payload: dict[str, Any]) -> None:
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")
         if len(encoded) + 1 > MAX_HEADER_BYTES:
             raise RuntimeError("HWPX manager response header exceeded its fixed bound")

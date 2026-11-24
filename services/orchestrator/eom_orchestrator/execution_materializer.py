@@ -89,12 +89,14 @@ from eom_workflow import (
     validate_control_contract,
 )
 from eom_workflow.control_plane import (
+    REGISTERED_VARIATION_WORKSPACE_ROOT,
     BundleRevisionPointer,
     ControlArtifactPointer,
     ResolvedExecutionPlanV33,
     ResolvedExecutionPlanV34,
     ResolvedExecutionPlanV40,
     ResolvedExecutionPlanV41,
+    ResolvedExecutionPlanV43,
     ResolvedStepExecution,
 )
 from eom_workflow.inference_transfer_control import (
@@ -106,6 +108,10 @@ from eom_workflow.inference_transfer_materialization import (
     InferenceTransferMaterializationContextV11,
     validate_inference_transfer_materialization_plan,
     validate_inference_transfer_materialization_plan_v11,
+)
+from eom_workflow.item_production_settings import (
+    SETTINGS_DEFINITION_KEY,
+    ItemProductionSettingsWork,
 )
 from eom_workflow.kakao_concept_images import concept_image_manifest, concept_image_path
 from eom_workflow.kakao_concept_plan import KakaoConceptExecutionPlan
@@ -159,6 +165,7 @@ from eom_orchestrator.public_similarity_materialization import (
     require_public_similarity_materialization_context,
     resolve_public_similarity_materials,
 )
+from eom_orchestrator.registered_variation_materials import RegisteredVariationWorkspaceReader
 from eom_orchestrator.similarity_materialization import (
     ORDINARY_SIMILARITY_ROLE_CONTRACT,
     SIMILARITY_MATERIALS_WORKSPACE_ALIAS,
@@ -262,6 +269,8 @@ def materialize_execution_step(
     | None = None,
     creative_page_publisher: ControlFileSetPublisher | None = None,
     kakao_concept_authorize: Callable[[KakaoConceptWork], None] | None = None,
+    registered_variation_reader: RegisteredVariationWorkspaceReader | None = None,
+    item_settings: ItemProductionSettingsWork | None = None,
 ) -> MaterializedExecution:
     """Materialize one exact plan step without resolving any mutable current pointer."""
 
@@ -405,6 +414,8 @@ def materialize_execution_step(
         plan = ResolvedExecutionPlan.model_validate(plan_record.canonical_document)
     if plan.plan_sha256 != plan_record.plan_sha256:
         raise ControlPlaneError("CONTROL_PLAN_HASH_MISMATCH", "resolved plan record is stale")
+    if (plan.workflow_definition_key == SETTINGS_DEFINITION_KEY) != (item_settings is not None):
+        raise ControlPlaneError("CONTROL_ITEM_SETTINGS_OWNER_MISMATCH", "settings context differs")
     matching = [step for step in plan.steps if step.step_key == step_key]
     if len(matching) != 1:
         raise ControlPlaneError("CONTROL_PLAN_STEP_MISSING", "resolved execution step is missing")
@@ -651,6 +662,41 @@ def materialize_execution_step(
                     _write_exclusive(similarity_path, payload, group_id=worker_group_id)
                     total_bytes += len(payload)
                     member_count += 1
+            if isinstance(plan, ResolvedExecutionPlanV43) and step.role in {
+                "authoring",
+                "review",
+            }:
+                if registered_variation_reader is None:
+                    raise ControlPlaneError(
+                        "CONTROL_VARIATION_SOURCE_OWNER_REQUIRED",
+                        "registered variation requires its Registry owner",
+                    )
+                registered_inputs = registered_variation_reader.read(
+                    session, plan=plan, maximum_bytes=MAX_MATERIALIZED_BYTES - total_bytes
+                )
+                root = workspace / REGISTERED_VARIATION_WORKSPACE_ROOT
+                _ensure_parent(root, workspace=workspace, group_id=worker_group_id)
+                _write_exclusive(
+                    root / "source-item.json", registered_inputs.content, group_id=worker_group_id
+                )
+                total_bytes += len(registered_inputs.content)
+                member_count += 1
+                if registered_inputs.images:
+                    stimuli = root / "stimuli"
+                    _ensure_parent(stimuli, workspace=workspace, group_id=worker_group_id)
+                    for image in registered_inputs.images:
+                        suffix = "png" if image.media_type == "image/png" else "jpg"
+                        _write_exclusive(
+                            stimuli / f"{image.source_ordinal}.{suffix}",
+                            image.payload,
+                            group_id=worker_group_id,
+                        )
+                        member_count += 1
+                        total_bytes += len(image.payload)
+                source_artifact_revision_id = (
+                    plan.registered_variation.source.content.artifact_revision_id
+                )
+                source_sha256 = plan.registered_variation.source.content.sha256
             _require_total_size(total_bytes, analysis=False)
             evidence_bundle_revision_id = plan.evidence_bundle_revision_id
             evidence_manifest_sha256 = plan.evidence_manifest_sha256
@@ -886,6 +932,24 @@ def materialize_execution_step(
             evidence_manifest_sha256 = plan.textbook_evidence.publication.manifest_sha256
             evidence_context_sha256 = plan.textbook_evidence.publication.context_artifact.sha256
         _require_total_size(total_bytes, analysis=True)
+
+    if item_settings is not None:
+        if registered_variation_reader is None:
+            raise ControlPlaneError(
+                "CONTROL_ITEM_SETTINGS_OWNER_MISMATCH", "settings source owner is unavailable"
+            )
+        registered_variation_reader.authorize_settings(
+            session, workflow_id=plan.workflow_id, work=item_settings
+        )
+        for ordinal, payload in registered_variation_reader.iter_settings_originals(
+            session, work=item_settings, maximum_bytes=MAX_MATERIALIZED_BYTES - total_bytes
+        ):
+            target = workspace / "references" / "item-settings" / f"{ordinal:02d}.json"
+            _ensure_parent(target.parent, workspace=workspace, group_id=worker_group_id)
+            _write_exclusive(target, payload, group_id=worker_group_id)
+            total_bytes += len(payload)
+            member_count += 1
+            _require_total_size(total_bytes, analysis=False)
 
     agents_bytes = _agents_document(instruction_docs)
     if isinstance(plan, SupportedPublicSimilarityExecutionPlan) and step.role in {

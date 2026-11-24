@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -699,7 +699,24 @@ def test_variation_item_production_pins_exact_target_into_private_retrieval() ->
         def get(self, _model: type[object], _identity: str) -> object:
             return SimpleNamespace()
 
-    sessions = iter((PreflightSession([None, corpus]), ResultSession([])))
+    prepared = None
+
+    class PreparationSession(PreflightSession):
+        def get(self, model: type[object], identity: str) -> object | None:
+            if model is retrieval_module.ItemProductionEvidencePreparationRecord:
+                return prepared
+            return super().get(model, identity)
+
+    sessions = iter(
+        (
+            PreparationSession([None]),
+            PreflightSession([corpus]),
+            PreflightSession([]),
+            PreparationSession([None]),
+            PreflightSession([]),
+            ResultSession([]),
+        )
+    )
     service = object.__new__(KnowledgeRetrievalApplicationService)
     cast(Any, service).sessions = lambda: next(sessions)
     captured: dict[str, object] = {}
@@ -708,15 +725,42 @@ def test_variation_item_production_pins_exact_target_into_private_retrieval() ->
         evidence_bundle_revision_id="evidencerev_" + "2" * 32,
     )
 
-    def create(inner: retrieval_module.CreateEvidenceBundleCommand, **_kwargs: object) -> object:
+    def seal(
+        outer: CreateItemProductionEvidenceCommand,
+        inner: retrieval_module.CreateEvidenceBundleCommand,
+    ) -> object:
+        nonlocal prepared
+        assert prepared is None
+        prepared = SimpleNamespace(
+            command_json=inner.model_dump(mode="json"),
+            outer_request_sha256=outer.submission_sha256,
+            prepared_at=datetime(2026, 11, 23, tzinfo=UTC),
+        )
+        return prepared
+
+    attempts: list[tuple[object, object]] = []
+
+    def create(inner: retrieval_module.CreateEvidenceBundleCommand, **kwargs: object) -> object:
         captured.update(inner.model_dump(mode="json"))
+        attempts.append((inner, kwargs["prepared_at"]))
+        if len(attempts) == 1:
+            raise KnowledgeRetrievalServiceError(
+                "KNOWLEDGE_RETRIEVAL_ARTIFACT_COMMIT_FAILED", "simulated interruption"
+            )
         return published
 
-    cast(Any, service).create = create
+    cast(Any, service)._pin_item_production_preparation = seal
+    cast(Any, service)._policy = lambda *_args: policy
+    cast(Any, service)._authorize = lambda *_args: None
+    cast(Any, service)._create = create
     cast(Any, service)._result_v2 = lambda *_args: published
     cast(Any, service)._require_solution_evidence_result = lambda *_args, **_kwargs: None
 
+    with pytest.raises(KnowledgeRetrievalServiceError) as failed:
+        service.create_item_production(command)
+    assert failed.value.code == "KNOWLEDGE_RETRIEVAL_ARTIFACT_COMMIT_FAILED"
     assert service.create_item_production(command) is published
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
     assert captured["target_item_revision_id"] == target
     assert captured["source_classes"] == ["PAST_EXAM"]
 

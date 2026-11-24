@@ -469,6 +469,14 @@ class _CatalogApplicationHandler(socketserver.StreamRequestHandler):
                 self.wfile.write(dispatch_item_visual_presentation(self.server.registry, raw))
                 self.wfile.flush()
                 return
+            if raw_operation == "RESOLVE_REGISTERED_VARIATION_SOURCE":
+                from eom_catalog_service.registered_variation_selection import (
+                    dispatch_registered_variation_selection,
+                )
+
+                self.wfile.write(dispatch_registered_variation_selection(self.server.registry, raw))
+                self.wfile.flush()
+                return
             if raw_operation == "AUTHORIZE_EXTERNAL_ITEM_LEARNING_INPUT":
                 self.wfile.write(
                     dispatch_external_item_learning_authorization_frame(

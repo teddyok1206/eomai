@@ -801,7 +801,7 @@ verify_mock_exam_deployment_admission() {
 prepare_runtime_dependencies() {
   getent group eom-codex-auth >/dev/null || \
     fail "eom-codex-auth identity must be deployed before the API unit"
-  run_release_operator MIGRATION_VERIFY_0097 "${COMMIT}"
+  run_release_operator MIGRATION_VERIFY_0099 "${COMMIT}"
   run_release_operator API_ROLE_BOOTSTRAP "${COMMIT}"
 }
 
@@ -1621,6 +1621,12 @@ with zipfile.ZipFile(platform_wheel) as archive:
         "eom_hwpx_manager/renderer_recovery.py",
         "eom_hwpx_manager/runner.py",
         "eom_hwpx_manager/runtime_privileges.py",
+        "eom_hwpx_manager/variation_merge_delivery.py",
+        "eom_hwpx_manager/variation_merge_queue.py",
+        "eom_hwpx_contracts/variation_merge.py",
+        "eom_hwpx_contracts/schemas/variation-hwpx-merge-order-v1.schema.json",
+        "eom_hwpx_contracts/schemas/variation-hwpx-merge-receipt-v1.schema.json",
+        "eom_hwpx_contracts/schemas/variation-hwpx-download-v1.schema.json",
     }
     if missing := identity_recovery_runtime - names:
         raise SystemExit(f"identity recovery runtime missing from wheel: {sorted(missing)}")
@@ -1936,6 +1942,11 @@ with tempfile.TemporaryDirectory(prefix="eom-workflow-wheel-check.") as temporar
             / "config/workflows/kakao-concepts.v1.yaml"
         ).read_bytes()
     )
+    item_settings_definition = root / "item-production-settings.v1.yaml"
+    item_settings_definition.write_bytes(
+        (Path(os.environ["REPOSITORY_ROOT"]) / "config/workflows" / item_settings_definition.name)
+        .read_bytes()
+    )
     pdf_document_review_definition_v1 = root / "pdf-document-review.v1.yaml"
     pdf_document_review_definition_v1.write_bytes(
         (
@@ -2137,6 +2148,7 @@ creative_office_definition = Path(legacy_definition).with_name("external-item-le
 material_definition = Path(legacy_definition).with_name("material-learning.v1.yaml")
 material_coverage_definition = Path(legacy_definition).with_name("material-learning.v2.yaml")
 material_exact_score_definition = Path(legacy_definition).with_name("material-learning.v3.yaml")
+item_settings_definition = Path(legacy_definition).with_name("item-production-settings.v1.yaml")
 
 spec = importlib.util.find_spec("eom_workflow")
 if (
@@ -2548,6 +2560,7 @@ admitted_definitions = (
     compile_definition(Path(editorial_definition), {"support"}),
     compile_definition(Path(customer_support_definition), {"support"}),
     compile_definition(Path(kakao_concept_definition), {"support"}),
+    compile_definition(item_settings_definition, {"authoring"}),
     compile_definition(Path(pdf_document_review_definition_v1), {"support"}),
     compile_definition(Path(pdf_document_review_definition_v1_1), {"support"}),
     compile_definition(Path(pdf_document_review_definition_v1_2), {"support"}),
@@ -2753,8 +2766,9 @@ install_wheels() {
 }
 
 verify_worker_executable_release_identity() {
-  local source_executable="${SOURCE_ROOT}/services/orchestrator/eom_orchestrator/worker_exec.py"
-  local source_contract="${SOURCE_ROOT}/services/orchestrator/eom_orchestrator/worker_systemd.py"
+  local release_root="${1:-${SOURCE_ROOT}}"
+  local source_executable="${release_root}/services/orchestrator/eom_orchestrator/worker_exec.py"
+  local source_contract="${release_root}/services/orchestrator/eom_orchestrator/worker_systemd.py"
   local installed_executable=/usr/local/libexec/eom-worker-exec
   local expected_sha source_sha
   [[ -f "${source_executable}" && ! -L "${source_executable}" && \
@@ -2771,6 +2785,9 @@ verify_worker_executable_release_identity() {
     fail 'protected worker executable identity is invalid'
   cmp --silent "${source_executable}" "${installed_executable}" || \
     fail 'WORKER_RUNTIME_DEPLOYMENT_REQUIRED: install the matching reviewed worker executable before replacing Platform wheels'
+  "${API_PYTHON}" -I "${release_root}/scripts/workflow/install_codex_compatibility_policy.py" \
+    --verify-worker-exec-sha256 "sha256:${expected_sha}" || \
+    fail 'worker executable capability policy is not aligned with the Platform release'
   printf 'worker_runtime_release_identity=PASS\n'
 }
 
@@ -3134,6 +3151,7 @@ case "${ACTION}" in
   install)
     sudo -n true || fail "noninteractive privileged access is required before installation"
     require_clean_tree
+    verify_worker_executable_release_identity "${REPOSITORY_ROOT}"
     verify_native_pdf_annotation_runtime
     activate_workflow_runner_deployment_hold
     prepare_workflow_runner_hold_release_boundary_before_admission

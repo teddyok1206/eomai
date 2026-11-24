@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/knowledge/registered-item-variation-source/1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "target", "content"],
+  "properties": {
+    "schema_version": {"const": "registered-item-variation-source/1.0"},
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["item_id", "item_revision_id", "item_manifest_sha256"],
+      "properties": {
+        "item_id": {"type": "string", "pattern": "^item_[0-9a-f]{32}$"},
+        "item_revision_id": {"type": "string", "pattern": "^itemrev_[0-9a-f]{32}$"},
+        "item_manifest_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "content": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifact_id", "artifact_revision_id", "sha256", "schema_ref", "media_type", "member_path"],
+      "properties": {
+        "artifact_id": {"type": "string", "pattern": "^artifact_[0-9a-f]{32}$"},
+        "artifact_revision_id": {"type": "string", "pattern": "^rev_[0-9a-f]{32}$"},
+        "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "schema_ref": {"type": "string", "minLength": 1, "maxLength": 256},
+        "media_type": {"const": "application/json"},
+        "member_path": {"const": "assessment-item-content.json"}
+      }
+    }
+  }
+}

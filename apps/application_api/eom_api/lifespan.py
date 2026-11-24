@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 
 from eom_catalog_contracts import load_integrated_science_editorial_outline
 from eom_catalog_service.registry_service import RegistryService
@@ -12,6 +13,7 @@ from eom_hwpx_manager import (
     HwpxApplicationService,
     HwpxCapabilityService,
 )
+from eom_hwpx_manager.variation_merge_queue import VariationMergeQueue
 from eom_identity_service.auth_service import AuthService, LoginPolicy
 from eom_identity_service.service import OperatorService
 from eom_identity_service.tokens import SessionTokenService, TokenCodec, TokenPolicy
@@ -77,10 +79,15 @@ from eom_api.services.item_db_similarity import ItemDbSimilarityApplicationServi
 from eom_api.services.item_db_similarity_client import CatalogItemDbSimilarityClient
 from eom_api.services.item_db_similarity_searches import ItemDbSimilaritySearchApplication
 from eom_api.services.item_db_similarity_store import ItemDbSimilaritySearchStore
+from eom_api.services.item_production_preparation import ItemProductionPreparation
 from eom_api.services.item_similarity_preparation import ItemSimilarityStartPreparationService
 from eom_api.services.item_similarity_publication_client import (
     CatalogItemSimilarityPublicationClient,
 )
+from eom_api.services.item_variation_documents import ItemVariationDocuments
+from eom_api.services.item_variation_generation import ItemVariationGeneration
+from eom_api.services.item_variation_lists import ItemVariationLists
+from eom_api.services.item_variation_runs import ItemVariationRuns
 from eom_api.services.paired_document_review_service import (
     PairedDocumentReviewApplicationService,
 )
@@ -166,6 +173,9 @@ class AppServices:
             fingerprint_key,
             catalog_application=self.catalog_application,
         )
+        self.item_variation_lists = ItemVariationLists(
+            engine, fingerprint_key, self.queries.require_variation_targets
+        )
         self.external_item_db_reads = ExternalItemDbReadApplication(engine, fingerprint_key)
         self.item_db_similarity = ItemDbSimilarityApplicationService(
             CatalogItemDbSimilarityClient(),
@@ -182,6 +192,7 @@ class AppServices:
         )
         self.registry = RegistryService(engine)
         self.commands = CommandAdapter(engine, catalog_application=self.catalog_application)
+        self.item_variation_runs = ItemVariationRuns(engine)
         self.pdf_review_upload_stager = PdfUploadStager(
             settings.pdf_document_review.upload_staging_root,
             maximum_bytes=settings.pdf_document_review.max_upload_bytes,
@@ -265,6 +276,32 @@ class AppServices:
         self.exam_hwpx = ExamHwpxApplicationService(engine, registry=self.registry)
         self.hwpx_downloads = HwpxDownloadClient()
         self.hwpx_capability = HwpxCapabilityService(manager_registered=True)
+        self.item_variation_documents = ItemVariationDocuments(
+            self.item_variation_runs,
+            self.hwpx,
+            self.hwpx_capability,
+            self.operators,
+            VariationMergeQueue(engine),
+            self.hwpx_downloads.request_variation_merge,
+        )
+        self.item_production_preparation = ItemProductionPreparation(
+            engine,
+            lists=self.item_variation_lists,
+            catalog=self.catalog_application,
+            commands=self.commands,
+            enabled=settings.item_variation_generation_enabled,
+        )
+        self.item_variation_generation = ItemVariationGeneration(
+            runs=self.item_variation_runs,
+            lists=self.item_variation_lists,
+            operators=self.operators,
+            catalog=self.catalog_application,
+            commands=self.commands,
+            queries=self.queries,
+            documents=self.item_variation_documents,
+            preparation=self.item_production_preparation,
+            enabled=settings.item_variation_generation_enabled,
+        )
         self.rate_limiter = BoundedRateLimiter(settings.rate_limit.maximum_buckets)
         self.fingerprint_key = fingerprint_key
 
@@ -284,12 +321,24 @@ def lifespan_for(
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        stop = asyncio.Event()
+        coordinator: asyncio.Task[None] | None = None
         try:
             # Validate immutable selection resources before concurrent HTTP requests
             # can race their first schema-registry construction and exceed BFF timeouts.
             load_integrated_science_editorial_outline()
+            if services.settings.item_variation_generation_enabled:
+                coordinator = asyncio.create_task(
+                    services.item_variation_generation.run_until(stop),
+                    name="item-variation-dispatch",
+                )
             yield
         finally:
+            stop.set()
+            if coordinator is not None:
+                # Unsettled admissions keep their original key on DB lease expiry.
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(coordinator, timeout=5)
             services.engine.dispose()
 
     return lifespan

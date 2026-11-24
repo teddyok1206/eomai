@@ -1,0 +1,19 @@
+schema_version: "1.0"
+definition_key: "item-production-settings"
+definition_version: "1.0.0"
+start_step: "prepare"
+
+limits:
+  max_rework_cycles: 0
+  max_step_attempts: 2
+
+steps:
+  - key: "prepare"
+    type: "agent"
+    worker_role: "authoring"
+    result_schema: "item-production-settings-result@1.0"
+    on_success: "complete"
+
+  - key: "complete"
+    type: "terminal"
+    terminal_status: "COMPLETED"

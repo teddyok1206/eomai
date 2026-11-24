@@ -36,6 +36,7 @@ from eom_identifiers import content_sha256, new_execution_plan_id
 from eom_workflow.control_plane import (
     ExecutionPresetRevision,
     ExecutionPresetRevisionV2,
+    RegisteredVariationPlanInput,
     ResolvedExecutionPlan,
     ResolvedExecutionPlanV2,
     ResolvedExecutionPlanV3,
@@ -64,11 +65,13 @@ from eom_workflow.control_plane import (
     ResolvedExecutionPlanV32,
     ResolvedExecutionPlanV34,
     ResolvedExecutionPlanV35,
+    ResolvedExecutionPlanV43,
     ResolvedStepExecution,
     ResolvedStepExecutionV3,
     ResolvedStepExecutionV12,
     WorkerRole,
     parse_creative_learning_execution_plan,
+    registered_variation_preset_key,
 )
 from eom_workflow.control_schemas import validate_control_contract
 from eom_workflow.creative_learning_profile import (
@@ -80,7 +83,8 @@ from eom_workflow.document_review import (
     PairedDocumentReviewRequestV2,
     PdfDocumentReviewRequest,
 )
-from eom_workflow.models import CustomerSupportCase
+from eom_workflow.item_production_settings import SETTINGS_DEFINITION_KEY, SETTINGS_ROLE_PROTOCOL
+from eom_workflow.models import CustomerSupportCase, ExpectedWorkflowResolution
 from eom_workflow.public_similarity_control import (
     PreparedPublicSimilarityPlan,
     SupportedPublicSimilarityExecutionPlan,
@@ -334,6 +338,7 @@ def resolve_knowledge_backed_execution_plan(
     steps: tuple[ExecutionStepRequirement, ...],
     resolved_at: datetime | None = None,
     similarity: PreparedSimilarityPlan | PreparedPublicSimilarityPlan | None = None,
+    registered_variation: RegisteredVariationPlanInput | None = None,
 ) -> (
     ResolvedExecutionPlanV3
     | ResolvedExecutionPlanV16
@@ -344,6 +349,16 @@ def resolve_knowledge_backed_execution_plan(
 
     if not steps:
         raise ControlPlaneError("CONTROL_PLAN_STEPS_MISSING", "execution plan has no steps")
+    if registered_variation is not None and (
+        similarity is not None
+        or not isinstance(requirement, EducationalRetrievalRequirement)
+        or dependencies.workflow_definition_version != "1.16.0"
+        or "TEXTBOOK" not in requirement.source_classes
+    ):
+        raise ControlPlaneError(
+            "CONTROL_VARIATION_PROTOCOL_MISMATCH",
+            "registered variation requires ordinary textbook-grounded 1.16 authoring",
+        )
     if similarity is not None:
         try:
             if not isinstance(similarity, PreparedSimilarityPlan | PreparedPublicSimilarityPlan):
@@ -365,6 +380,28 @@ def resolve_knowledge_backed_execution_plan(
                 in POST_REGISTRATION_GROUNDED_PLAN_SCHEMAS
             ):
                 replay = parse_post_registration_grounded_plan(existing.canonical_document)
+                prior_variation = (
+                    replay.registered_variation
+                    if isinstance(replay, ResolvedExecutionPlanV43)
+                    else None
+                )
+                if prior_variation != registered_variation:
+                    raise ControlPlaneError(
+                        "CONTROL_PLAN_CONFLICT",
+                        "existing plan pins another registered variation",
+                    )
+                if isinstance(replay, ResolvedExecutionPlanV43) and (
+                    replay.plan_id != existing.plan_id
+                    or replay.workflow_id != existing.workflow_id
+                    or replay.workflow_id != dependencies.workflow_id
+                    or replay.plan_sha256 != existing.plan_sha256
+                    or replay.preset_revision_id != preset_revision_id
+                    or replay.retrieval_requirement != requirement
+                    or replay.evidence_bundle_revision_id != evidence.evidence_bundle_revision_id
+                ):
+                    raise ControlPlaneError(
+                        "CONTROL_PLAN_CONFLICT", "registered variation replay differs from its plan"
+                    )
                 if isinstance(
                     replay,
                     SupportedSimilarityExecutionPlan | SupportedPublicSimilarityExecutionPlan,
@@ -402,7 +439,7 @@ def resolve_knowledge_backed_execution_plan(
                         "existing plan cannot acquire a new reference context",
                     )
                 return replay
-            if similarity is not None:
+            if similarity is not None or registered_variation is not None:
                 raise ControlPlaneError(
                     "CONTROL_PLAN_CONFLICT", "existing plan cannot acquire a new reference context"
                 )
@@ -429,6 +466,14 @@ def resolve_knowledge_backed_execution_plan(
             "CONTROL_PRESET_POLICY_INVALID", "knowledge-backed request requires a V2 preset"
         ) from exc
     validate_educational_retrieval_policy(preset, requirement)
+    if registered_variation is not None:
+        logical_preset = session.get(ExecutionPresetRecord, preset.preset_id)
+        if logical_preset is None or logical_preset.preset_key != registered_variation_preset_key(
+            registered_variation.level
+        ):
+            raise ControlPlaneError(
+                "CONTROL_VARIATION_PRESET_MISMATCH", "variation level differs from its preset"
+            )
     variation_successor = isinstance(requirement, EducationalRetrievalRequirementV2)
     textbook_variation = isinstance(requirement, EducationalRetrievalRequirementV3)
     post_registration_successor = dependencies.workflow_definition_version == "1.16.0"
@@ -626,6 +671,12 @@ def resolve_knowledge_backed_execution_plan(
         "resolved_at": actual_resolved_at.isoformat().replace("+00:00", "Z"),
         "plan_sha256": "sha256:" + "0" * 64,
     }
+    if registered_variation is not None:
+        document.update(
+            schema_version="resolved-execution-plan/43.0",
+            resolver_version="43.0.0",
+            registered_variation=registered_variation.model_dump(mode="json"),
+        )
     document["plan_sha256"] = compute_control_document_hash(document, "plan_sha256")
     model: (
         ResolvedExecutionPlanV3
@@ -636,7 +687,10 @@ def resolve_knowledge_backed_execution_plan(
         | ResolvedExecutionPlanV19
     )
     try:
-        if textbook_variation:
+        if registered_variation is not None:
+            validate_control_contract("resolved-execution-plan-v43", document)
+            model = ResolvedExecutionPlanV43.model_validate(document)
+        elif textbook_variation:
             validate_control_contract("resolved-execution-plan-v35", document)
             model = ResolvedExecutionPlanV35.model_validate(document)
         elif post_registration_successor:
@@ -853,6 +907,75 @@ def resolve_execution_plan(
         dependencies=dependencies,
     )
     return model_type.model_validate(record.canonical_document)
+
+
+def resolve_item_production_settings_plan(
+    session: Session,
+    *,
+    workflow_id: str,
+    definition_sha256: str,
+    authoring: ExpectedWorkflowResolution,
+) -> ResolvedExecutionPlan:
+    """Pin the same preset candidate and capacity as authoring without creating an Item."""
+    preset = pinned_knowledge_backed_preset(
+        session,
+        preset_id=authoring.execution_preset_id,
+        preset_revision_id=authoring.execution_preset_revision_id,
+        preset_key=authoring.execution_preset_key,
+        preset_content_sha256=authoring.execution_preset_content_sha256,
+        workflow_role_schema_version="workflow-role/1.24.0",
+    )
+    policy = next(
+        (role for role in preset.role_policies if role.role == WorkerRole.AUTHORING), None
+    )
+    if policy is None or not uses_shared_ordinary_slots(session, preset):
+        raise ControlPlaneError(
+            "CONTROL_PRESET_POLICY_INVALID", "settings use the released shared authoring role"
+        )
+    candidate = policy.model_candidates[0]
+    step = ResolvedStepExecution(
+        step_key="prepare",
+        role=WorkerRole.AUTHORING,
+        model=candidate.model,
+        reasoning_effort=candidate.reasoning_effort,
+        instruction_bundle=policy.instruction_bundle,
+        reference_bundle=policy.reference_bundle,
+        worker_pool_key=policy.worker_pool_key,
+        timeout_seconds=policy.timeout_seconds,
+        sandbox=policy.sandbox,
+        network=policy.network,
+        general_knowledge_mode="DENIED",
+    )
+    dependencies = ResolvedPlanDependencyEvidence(
+        workflow_id=workflow_id,
+        workflow_definition_key=SETTINGS_DEFINITION_KEY,
+        workflow_definition_version="1.0.0",
+        workflow_definition_sha256=definition_sha256,
+        workflow_role_schema_version=SETTINGS_ROLE_PROTOCOL,
+        content_pack_release_id=authoring.content_pack_release_id,
+        content_pack_sha256=authoring.content_pack_bundle_sha256,
+    )
+    plan = ResolvedExecutionPlan(
+        plan_id=new_execution_plan_id(),
+        workflow_id=workflow_id,
+        preset_id=preset.preset_id,
+        preset_revision_id=preset.preset_revision_id,
+        preset_sha256=preset.content_sha256,
+        workflow_definition_key=dependencies.workflow_definition_key,
+        workflow_definition_version=dependencies.workflow_definition_version,
+        workflow_definition_sha256=definition_sha256,
+        content_pack_release_id=dependencies.content_pack_release_id,
+        content_pack_sha256=dependencies.content_pack_sha256,
+        capacity_policy_revision_id=preset.capacity_policy_revision_id,
+        steps=(step,),
+        resolver_version=RESOLVER_VERSION,
+        resolved_at=datetime.now(UTC),
+        plan_sha256="sha256:" + "0" * 64,
+    )
+    document = plan.model_dump(mode="json")
+    document["plan_sha256"] = compute_control_document_hash(document, "plan_sha256")
+    record = record_resolved_execution_plan(session, document=document, dependencies=dependencies)
+    return ResolvedExecutionPlan.model_validate(record.canonical_document)
 
 
 def resolve_customer_support_plan(

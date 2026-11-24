@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
+from eom_workflow.item_production_settings import SETTINGS_DEFINITION_KEY, SETTINGS_ROLE_PROTOCOL
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -311,7 +312,19 @@ def transition_stage(
 ) -> WorkflowInstanceRecord:
     workflow = _lock_workflow(session, workflow_id)
     current = WorkflowStage(workflow.stage)
-    require_transition(current, target, STAGE_TRANSITIONS)
+    # Settings preparation uses the ordinary authoring slot, but its exact definition
+    # produces no Item and has no review or registration stages to advance through.
+    settings_terminal = (
+        current is WorkflowStage.AUTHORING
+        and target is WorkflowStage.COMPLETED
+        and workflow.definition_key == SETTINGS_DEFINITION_KEY
+        and workflow.definition_version == "1.0.0"
+        and workflow.role_schema_version == SETTINGS_ROLE_PROTOCOL
+        and workflow.state == WorkflowState.RUNNING.value
+        and workflow.current_step_key == current_step_key == "complete"
+    )
+    if not settings_terminal:
+        require_transition(current, target, STAGE_TRANSITIONS)
     workflow.stage = target.value
     workflow.current_step_key = current_step_key
     workflow.lock_version += 1

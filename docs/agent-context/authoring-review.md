@@ -44,6 +44,42 @@ brief·profile·그림 guard를 우회하지 않고 통과시키는 회귀를 �
 - `apps/application_api/eom_api/services/hwpx_item_revision_resolver.py`: 출력할 revision 자격.
 - `config/workflows`, `config/control-plane`, `content/packs`: 정본 실행 설정·내용 규칙.
 
+## 다중 생성 목록
+
+설계는 [다중 생성](../architecture/MULTI_ITEM_GENERATION.md)에 있다. DB 상세에서 고른
+등록 Item revision은 다중 생성 화면에서 새 목록이나 저장 목록에 담는다. API
+`item_variation_lists.py`가 소유자와 변경 버전을 검증한다. 목록에는 exact Item manifest
+pointer만 있고, Graph 풀이보고서가 없는 문항도 목록에 담을 수 있다. 목록 저장은 제작 시작이
+아니다. 기존 기출 1:1은 목록에서 원본을 골라 Graph의 정확한 기출 근거를 조회한 후 기존
+단일 요청 편집기를 연다.
+
+`item_variation_runs.py`는 목록의 버전을 실행 주문으로 고정하고 다중 변형의 미등록
+자식 claim을 최대 3개로 제한한다. `RegistryService.resolve_registered_variation_source`는
+Graph나 벡터 없이 원본 revision/manifest/member를 검증한다. 이 모듈은 현재 사용자
+재인가나 작업 실행 권한을 주지 않으며, 모델 dispatch와 publish는 별도 연결이다.
+
+내부 출제 시작은 `ResolvedExecutionPlanV43`에서 선택한 Shallow/Deep 프리셋과 등록 원본을
+고정한다. `registered_variation_selection.py`는 현재 사용자의 원본 접근을 확인하며,
+`registered_variation_workspace.py`는 출제·검토 workspace에만 원본과 본문 그림을 읽는다.
+단계별 추가 프롬프트는 `registered_variation_prompt.py`에 있고 기존 Content Pack과
+교과서 Evidence는 바뀌지 않는다. 두 프리셋은 게시된 경우 관리자 모델 설정에 개별로
+나타난다. 다중 실행의 스케줄러 연결 및 운영 게시 여부는 구현 체크리스트를 확인한다.
+
+`item_variation_generation.py`는 저장 목록→고정 주문→최대 3개 공유 Workflow를
+연결한다. `item_variation_documents.py`는 등록 이후 기존 HWPX Manager에 순번별 개별
+파일을 요청한다. 합본은 권한이 제한된 기존 Manager 소켓에 개별 출력 포인터만 제출하고,
+Manager가 동일 목록에 대해 하나의 Job을 발행한다. API DB 역할은 공용 Job을 생성하지
+않는다. 실제 실행에는 API의 옵트인 실행 설정과 선택한 모드(신규·Shallow·Deep)의 게시된
+프리셋이 필요하다.
+브라우저 닫기·재조회는 새 작업을 만들지 않는다.
+
+신규 및 변형의 설정 준비는 API `item_production_preparation.py` → 기존 Runner의
+`item-production-settings` 정의 → 공유 authoring slot → 검증된 `settings` Artifact다.
+목록의 정확한 버전·소유자·입력 해시와 결과 pointer를 확인한 뒤만 기존 출제에 전달한다.
+변형의 정확한 원문 JSON은 기존 Registry workspace reader가 준비 단계에 한해 별도로 읽는다.
+실제 출제부터는 기존 교과서 GraphRAG·등록·HWPX 경로를 그대로 쓴다. GUI는 `목록 → 설정 →
+제작과 다운로드`로 나뉜다. 활성화·실제 출제 증거는 운영 문서를 본다.
+
 ## 프롬프트와 문항 구성
 
 콘텐츠팀장 원문과 연동/투영 지침은 구분한다. 원문 참고 파일은 검증된 reference로

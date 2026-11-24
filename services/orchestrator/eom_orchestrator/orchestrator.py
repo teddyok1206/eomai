@@ -87,6 +87,11 @@ from eom_workflow.inference_transfer_workflow import (
     InferenceTransferWorkflowRequest,
     InferenceTransferWorkflowRequestV11,
 )
+from eom_workflow.item_production_settings import (
+    SETTINGS_DEFINITION_KEY,
+    SETTINGS_RESULT_SCHEMA,
+    ItemProductionSettingsWorkerRequest,
+)
 from eom_workflow.kakao_concept_plan import KakaoConceptExecutionPlan
 from eom_workflow.kakao_concept_request import (
     CONCEPT_RESULT_SCHEMA,
@@ -210,6 +215,7 @@ from eom_orchestrator.protocol import protocol_schema_hash
 from eom_orchestrator.public_similarity_materialization import (
     PublicSimilarityMaterializationContext,
 )
+from eom_orchestrator.registered_variation_materials import RegisteredVariationWorkspaceReader
 from eom_orchestrator.repository import (
     create_artifact_records,
     ensure_protocol_version,
@@ -265,6 +271,7 @@ _EVIDENCE_ACCESS_PLAN_SCHEMA_VERSIONS = POST_REGISTRATION_GROUNDED_PLAN_SCHEMAS 
 
 WorkflowRoleRequest = (
     WorkerRequest
+    | ItemProductionSettingsWorkerRequest
     | KnowledgeAnalysisWorkerRequest
     | LegacyItemExtractionWorkerRequest
     | ExternalItemLearningWorkerRequest
@@ -406,6 +413,8 @@ class Orchestrator:
         settings: Settings | None = None,
         worker_adapter: CodexWorkerAdapter | None = None,
         visual_reference_coordinator: VisualReferenceAcquisitionCoordinator | None = None,
+        *,
+        registered_variation_reader: RegisteredVariationWorkspaceReader | None = None,
     ) -> None:
         self.settings = settings or Settings.from_environment()
         self.sessions = build_session_factory(engine)
@@ -413,6 +422,7 @@ class Orchestrator:
         self.worker_adapter = worker_adapter or CodexWorkerAdapter(self.settings)
         self.capacity = CodexCapacityController(self.sessions)
         self.visual_reference_coordinator = visual_reference_coordinator
+        self.registered_variation_reader = registered_variation_reader
         if (
             self.visual_reference_coordinator is None
             and self.settings.runtime_source_commit is not None
@@ -753,6 +763,44 @@ class Orchestrator:
     ) -> JobRecord:
         if (prompt_path is None) == (prompt_text is None):
             raise ValueError("exactly one workflow prompt source is required")
+        settings = (
+            request.work if isinstance(request, ItemProductionSettingsWorkerRequest) else None
+        )
+        if (settings is not None) != (result_schema == SETTINGS_RESULT_SCHEMA):
+            raise ControlPlaneError("CONTROL_ITEM_SETTINGS_OWNER_MISMATCH", "settings role differs")
+
+        def reauthorize_settings() -> None:
+            if settings is None:
+                return
+            if (
+                role != "authoring"
+                or step_key != "prepare"
+                or upstream_artifacts
+                or execution_tier != "PRIMARY"
+                or self.registered_variation_reader is None
+            ):
+                raise ControlPlaneError(
+                    "CONTROL_ITEM_SETTINGS_OWNER_MISMATCH", "settings work lacks its fixed role"
+                )
+            with self.sessions() as session:
+                plan = session.scalar(
+                    select(ResolvedExecutionPlanRecord).where(
+                        ResolvedExecutionPlanRecord.workflow_id == workflow_id
+                    )
+                )
+                if (
+                    plan is None
+                    or plan.canonical_document.get("workflow_definition_key")
+                    != SETTINGS_DEFINITION_KEY
+                ):
+                    raise ControlPlaneError(
+                        "CONTROL_PLAN_MISSING", "settings work requires its released plan"
+                    )
+                self.registered_variation_reader.authorize_settings(
+                    session, workflow_id=workflow_id, work=settings
+                )
+
+        reauthorize_settings()
         is_concept = isinstance(request, KakaoConceptWorkerRequest)
 
         def reauthorize_concepts() -> None:
@@ -1284,6 +1332,11 @@ class Orchestrator:
                     )
                 else:
                     private_group = grp.getgrnam(slot.linux_user)
+                    variation_stage = (
+                        plan_document is not None
+                        and plan_document.get("schema_version") == "resolved-execution-plan/43.0"
+                        and role in {"authoring", "review"}
+                    )
 
                     def materialize(workspace: Path) -> MaterializedExecution:
                         with self.sessions() as materialization_session:
@@ -1320,6 +1373,12 @@ class Orchestrator:
                                     if external_item_learning is not None
                                     else None
                                 ),
+                                registered_variation_reader=(
+                                    self.registered_variation_reader
+                                    if variation_stage or settings is not None
+                                    else None
+                                ),
+                                item_settings=settings,
                             )
                         event_data: dict[str, object] = dict(evidence.event_data())
                         if (
@@ -1328,6 +1387,7 @@ class Orchestrator:
                             and not is_material
                             and not is_uploaded_knowledge
                             and not is_concept
+                            and not variation_stage
                         ):
                             self._transition(
                                 job_id,
@@ -1343,6 +1403,7 @@ class Orchestrator:
                         or is_material
                         or is_uploaded_knowledge
                         or is_concept
+                        or variation_stage
                     ):
                         # Preparation and materialization cannot have started a process.
                         # Only the actual launch boundary may retain an uncertain lease.
@@ -1369,7 +1430,7 @@ class Orchestrator:
                         ):
                             assert material_learning is not None
                             material_learning.reauthorize(request)
-                        else:
+                        elif is_creative:
                             assert external_item_learning is not None
                             assert isinstance(request, ExternalItemLearningWorkerRequest)
                             external_item_learning.reauthorize_source(request)
@@ -1415,6 +1476,7 @@ class Orchestrator:
 
             if recovery_state is not JobState.VALIDATING_RESULT:
                 self._transition(job_id, JobState.VALIDATING_RESULT, "WORKER_RESULT_RECEIVED")
+            reauthorize_settings()
             raw_result = load_worker_result(run.result_path, run.result_path.parent)
             result = validate_role_result_for_request(raw_result, role, result_schema, worker_input)
             if (

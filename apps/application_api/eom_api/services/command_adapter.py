@@ -21,6 +21,7 @@ from eom_api_contracts.workflows import (
     ContentTeamItemBriefRequestV5,
     KnowledgeItemBriefRequestV2,
     WorkflowActionRequest,
+    WorkflowExpectedResolutionV1,
     WorkflowStartRequest,
 )
 from eom_catalog_contracts import (
@@ -44,12 +45,14 @@ from eom_catalog_contracts import (
     derive_item_content_material_requirement_v2,
     resolve_integrated_science_curriculum_scope,
 )
+from eom_catalog_contracts.item_origin import OriginItemRevisionPointer
 from eom_catalog_service.content_pack_service import ContentPackService
 from eom_catalog_service.registry_service import RegistryService
 from eom_catalog_service.usage_service import UsageLedgerService
 from eom_catalog_service.workflow_catalog import WorkflowCatalogService
 from eom_identifiers import content_sha256
-from eom_operator_identity import ActorContext
+from eom_operator_identity import ActorContext, PermissionKey
+from eom_orchestrator.control_models import ResolvedExecutionPlanRecord
 from eom_orchestrator.control_service import ControlPlaneError, ResolvedPlanDependencyEvidence
 from eom_orchestrator.database import build_session_factory, transaction
 from eom_orchestrator.execution_resolver import (
@@ -76,8 +79,16 @@ from eom_workflow import (
     WorkflowRequest,
     compile_definition_data,
 )
-from eom_workflow.control_plane import WorkerRole
+from eom_workflow.control_plane import (
+    REGISTERED_VARIATION_PRESET_KEYS,
+    RegisteredVariationLevel,
+    RegisteredVariationPlanInput,
+    ResolvedExecutionPlanV43,
+    WorkerRole,
+    registered_variation_preset_key,
+)
 from eom_workflow.schemas import result_schema_protocol
+from eom_workflow.similarity_control import parse_post_registration_grounded_plan
 from eom_workflow_runner.errors import WorkflowError, WorkflowErrorCode
 from eom_workflow_runner.item_similarity_preparation import SupportedPreparedItemSimilarity
 from eom_workflow_runner.models import (
@@ -95,6 +106,7 @@ from eom_workflow_runner.repository import (
     workflow_request_storage_document,
 )
 from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session
 
 from eom_api.errors import ApiError
 from eom_api.services.catalog_application_client import (
@@ -329,6 +341,143 @@ class CommandAdapter:
             reference_preparation=preparation,
         )
 
+    def start_registered_item_variation(
+        self,
+        request: WorkflowStartRequest,
+        actor: ActorContext,
+        *,
+        idempotency_key: str,
+        variation: RegisteredVariationPlanInput,
+    ) -> tuple[str, str, int]:
+        """Trusted producer only; public Workflow requests cannot select this mode."""
+        if actor.actor_id != variation.actor_id or not {
+            PermissionKey.ITEM_READ,
+            PermissionKey.WORKFLOW_START,
+            PermissionKey.KNOWLEDGE_GRAPH_RETRIEVE,
+        }.issubset(actor.permissions):
+            raise ApiError(
+                403,
+                "VARIATION_OPERATOR_INELIGIBLE",
+                "Variation operator not eligible",
+                "Starting a variation requires current item, workflow and knowledge access.",
+            )
+        result = self._start_workflow(
+            request,
+            actor,
+            idempotency_key=idempotency_key,
+            prepared_similarity=None,
+            reference_preparation=None,
+            registered_variation=variation,
+        )
+        assert isinstance(result, tuple)
+        return result
+
+    def pin_item_production_release(
+        self, request: WorkflowStartRequest
+    ) -> WorkflowExpectedResolutionV1:
+        """Read the current released authoring controls without retrieving or launching."""
+        normalized = _workflow_request_from_api(request)
+        if normalized.execution_preset_key not in REGISTERED_VARIATION_PRESET_KEYS | {
+            "knowledge-grounded-item"
+        }:
+            raise ValueError("not a supported Item production preset")
+        assert normalized.execution_preset_key is not None
+        assert normalized.educational_retrieval is not None
+        with self.sessions() as session:
+            definition = admitted_workflow_definition(
+                session,
+                definition_key=request.definition_key,
+                definition_version=request.definition_version,
+            )
+            if definition is None:
+                raise ApiError(
+                    409,
+                    "WORKFLOW_DEFINITION_NOT_FOUND",
+                    "Workflow definition not found",
+                    "The compatible variation workflow is not active.",
+                )
+            compiled = compile_definition_data(
+                definition.canonical_definition,
+                definition.source_path,
+                {"authoring", "image", "review", "item_management"},
+            )
+            protocols = {
+                result_schema_protocol(step.result_schema)
+                for step in compiled.definition.steps
+                if isinstance(step, AgentStep)
+            }
+            if len(protocols) != 1:
+                raise ApiError(
+                    409,
+                    "WORKFLOW_DEFINITION_INVALID",
+                    "Workflow definition invalid",
+                    "The variation workflow has inconsistent role protocols.",
+                )
+            try:
+                preset = current_knowledge_backed_preset(
+                    session,
+                    preset_key=normalized.execution_preset_key,
+                    workflow_role_schema_version=str(next(iter(protocols))),
+                )
+                validate_educational_retrieval_policy(preset, normalized.educational_retrieval)
+            except ControlPlaneError as exc:
+                raise ApiError(
+                    409,
+                    exc.code,
+                    "Variation preset unavailable",
+                    "Publish the selected Shallow or Deep preset before starting.",
+                ) from exc
+            context = self.catalog.bind_request(
+                normalized,
+                definition_key=request.definition_key,
+                definition_version=request.definition_version,
+                session=session,
+            )
+            require_current_item_authoring_pack(normalized, context)
+            return WorkflowExpectedResolutionV1.model_validate(
+                selected_workflow_resolution(
+                    definition=definition,
+                    runtime_context=context,
+                    preset=preset,
+                    preset_key=normalized.execution_preset_key,
+                ).model_dump(mode="json")
+            )
+
+    def observe_accepted_registered_variation(
+        self,
+        *,
+        idempotency_key: str,
+        operator_id: str,
+        level: RegisteredVariationLevel,
+        target: OriginItemRevisionPointer,
+        expected: WorkflowExpectedResolutionV1,
+    ) -> str | None:
+        """Recover a committed receipt without reopening the source or running the workflow."""
+        with self.sessions() as session:
+            row = session.scalar(
+                select(WorkflowInstanceRecord).where(
+                    WorkflowInstanceRecord.idempotency_key == idempotency_key
+                )
+            )
+            if row is None:
+                return None
+            plan = self._registered_variation_plan(session, row)
+            if (
+                row.created_actor_type != "human"
+                or row.created_actor_id != operator_id
+                or plan is None
+                or plan.registered_variation.actor_id != operator_id
+                or plan.registered_variation.level != level
+                or plan.registered_variation.source.target != target
+                or row.runtime_context.get("accepted_resolution")
+                != expected.model_dump(mode="json")
+            ):
+                raise WorkflowError(
+                    WorkflowErrorCode.WORKFLOW_COMMAND_DUPLICATE,
+                    "registered variation admission receipt differs",
+                )
+            return row.workflow_id
+
     def _start_workflow(
         self,
         request: WorkflowStartRequest,
@@ -337,8 +486,35 @@ class CommandAdapter:
         idempotency_key: str,
         prepared_similarity: SupportedPreparedItemSimilarity | None,
         reference_preparation: ReferenceItemStartPreparationPort | None,
+        registered_variation: RegisteredVariationPlanInput | None = None,
     ) -> tuple[str, str, int] | ReferenceItemStartPending:
         workflow_request = _workflow_request_from_api(request)
+        if registered_variation is not None:
+            if (
+                request.definition_version != "1.16.0"
+                or workflow_request.request_name != "GENERATED_KNOWLEDGE_ITEM_REQUEST"
+                or workflow_request.execution_preset_key
+                != registered_variation_preset_key(registered_variation.level)
+                or workflow_request.production_occurrence is None
+                or workflow_request.expected_resolution is None
+                or type(workflow_request.educational_retrieval)
+                is not EducationalRetrievalRequirement
+                or prepared_similarity is not None
+                or reference_preparation is not None
+            ):
+                raise ApiError(
+                    422,
+                    "VARIATION_REQUEST_INVALID",
+                    "Variation request invalid",
+                    "The internal variation does not match the workflow or preset.",
+                )
+        elif workflow_request.execution_preset_key in REGISTERED_VARIATION_PRESET_KEYS:
+            raise ApiError(
+                422,
+                "VARIATION_REQUEST_INVALID",
+                "Variation request invalid",
+                "The variation preset requires an exact registered original from a variation run.",
+            )
         # Private trusted producer handoff only; never a public request field,
         # source permission grant or native executor constructed inside the API.
         checked_similarity = (
@@ -353,6 +529,7 @@ class CommandAdapter:
             definition_key=request.definition_key,
             definition_version=request.definition_version,
             similarity=checked_similarity,
+            registered_variation=registered_variation,
         )
         if replay is not None:
             return replay
@@ -736,6 +913,7 @@ class CommandAdapter:
                                     if checked_similarity is not None
                                     else None
                                 ),
+                                registered_variation=registered_variation,
                             )
                         else:
                             plan = resolve_execution_plan(
@@ -774,6 +952,10 @@ class CommandAdapter:
             else:
                 if checked_similarity is not None:
                     require_similarity_start_replay(workflow.runtime_context, checked_similarity)
+                if registered_variation is not None:
+                    self._require_registered_variation_replay(
+                        session, workflow, registered_variation
+                    )
                 command = session.scalar(
                     select(WorkflowCommandRecord)
                     .where(
@@ -1547,6 +1729,7 @@ class CommandAdapter:
         definition_key: str,
         definition_version: str | tuple[str, ...],
         similarity: CheckedSimilarityStart | None = None,
+        registered_variation: RegisteredVariationPlanInput | None = None,
     ) -> tuple[str, str, int] | None:
         """Return an exact prior receipt before consulting any mutable current pointer."""
 
@@ -1587,6 +1770,8 @@ class CommandAdapter:
                 )
             if similarity is not None:
                 require_similarity_start_replay(workflow.runtime_context, similarity)
+            if registered_variation is not None:
+                self._require_registered_variation_replay(session, workflow, registered_variation)
             command = session.scalar(
                 select(WorkflowCommandRecord)
                 .where(
@@ -1605,6 +1790,48 @@ class CommandAdapter:
                     "existing workflow occurrence has no start command",
                 )
             return command.command_id, workflow.workflow_id, workflow.lock_version
+
+    @staticmethod
+    def _require_registered_variation_replay(
+        session: Session,
+        workflow: WorkflowInstanceRecord,
+        variation: RegisteredVariationPlanInput,
+    ) -> None:
+        plan = CommandAdapter._registered_variation_plan(session, workflow)
+        if plan is None or plan.registered_variation != variation:
+            raise WorkflowError(
+                WorkflowErrorCode.WORKFLOW_COMMAND_DUPLICATE,
+                "workflow idempotency key was reused for another variation",
+            )
+
+    @staticmethod
+    def _registered_variation_plan(
+        session: Session,
+        workflow: WorkflowInstanceRecord,
+    ) -> ResolvedExecutionPlanV43 | None:
+        pin = workflow.runtime_context.get("execution_plan")
+        record = (
+            session.get(ResolvedExecutionPlanRecord, pin["plan_id"])
+            if isinstance(pin, dict) and isinstance(pin.get("plan_id"), str)
+            else None
+        )
+        if (
+            isinstance(pin, dict)
+            and record is not None
+            and (record.canonical_document.get("schema_version") == "resolved-execution-plan/43.0")
+        ):
+            plan = parse_post_registration_grounded_plan(record.canonical_document)
+            if (
+                isinstance(plan, ResolvedExecutionPlanV43)
+                and plan.workflow_id == record.workflow_id == workflow.workflow_id
+                and plan.plan_sha256 == record.plan_sha256 == pin.get("plan_sha256")
+                and plan.preset_id == record.preset_id == pin.get("preset_id")
+                and plan.preset_revision_id
+                == record.preset_revision_id
+                == pin.get("preset_revision_id")
+            ):
+                return plan
+        return None
 
     @staticmethod
     def _require_expected_definition(
@@ -1627,8 +1854,6 @@ class CommandAdapter:
     def _knowledge_requester_role(
         actor: ActorContext,
     ) -> Literal["ADMIN", "EDITOR", "REVIEWER"]:
-        from eom_operator_identity import PermissionKey
-
         if PermissionKey.KNOWLEDGE_GRAPH_RETRIEVE not in actor.permissions:
             raise ApiError(
                 403,

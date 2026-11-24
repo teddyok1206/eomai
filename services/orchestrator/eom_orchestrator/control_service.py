@@ -36,7 +36,14 @@ from eom_workflow import (
     WorkerLeaseView,
     validate_control_contract,
 )
-from eom_workflow.control_plane import BundleRevisionPointer, WorkerRole
+from eom_workflow.control_plane import (
+    REGISTERED_VARIATION_PRESET_KEYS,
+    BundleRevisionPointer,
+    ResolvedExecutionPlanV43,
+    WorkerRole,
+    registered_variation_preset_key,
+)
+from eom_workflow.item_production_settings import SETTINGS_DEFINITION_KEY, SETTINGS_ROLE_PROTOCOL
 from eom_workflow.public_similarity_control import (
     ResolvedExecutionPlanV30,
     ResolvedExecutionPlanV31,
@@ -1019,13 +1026,38 @@ def record_resolved_execution_plan(
             "CONTROL_PLAN_DEPENDENCY_MISMATCH", "resolved plan dependencies changed"
         )
     preset = session.get(ExecutionPresetRevisionRecord, model.preset_revision_id)
+    policy_protocol = dependencies.workflow_role_schema_version
+    if model.workflow_definition_key == SETTINGS_DEFINITION_KEY:
+        # This plan borrows only the released ordinary authoring role's model, bundle and
+        # shared pool. Its settings wire protocol is separately pinned by its definition.
+        logical = session.get(ExecutionPresetRecord, model.preset_id)
+        if (
+            policy_protocol != SETTINGS_ROLE_PROTOCOL
+            or model.workflow_definition_version != "1.0.0"
+            or model.graph_snapshot_revision_id is not None
+            or model.evidence_bundle_revision_id is not None
+            or len(model.steps) != 1
+            or model.steps[0].step_key != "prepare"
+            or model.steps[0].role != WorkerRole.AUTHORING
+            or model.steps[0].general_knowledge_mode != "DENIED"
+            or preset is None
+            or preset.schema_version != "execution-preset-revision/2.0"
+            or logical is None
+            or logical.state != "ACTIVE"
+            or logical.preset_key
+            not in (REGISTERED_VARIATION_PRESET_KEYS | {"knowledge-grounded-item"})
+        ):
+            raise ControlPlaneError(
+                "CONTROL_PRESET_POLICY_INVALID", "settings plan differs from its ordinary role"
+            )
+        policy_protocol = "workflow-role/1.24.0"
     if (
         preset is None
         or preset.preset_id != model.preset_id
         or preset.state != "RELEASED"
         or preset.content_sha256 != model.preset_sha256
         or preset.capacity_policy_revision_id != model.capacity_policy_revision_id
-        or dependencies.workflow_role_schema_version not in preset.compatible_workflow_protocols
+        or policy_protocol not in preset.compatible_workflow_protocols
     ):
         raise ControlPlaneError("CONTROL_PRESET_POINTER_INVALID", "resolved preset is stale")
     role_policies = {
@@ -1151,6 +1183,7 @@ def record_knowledge_backed_execution_plan(
         "resolved-execution-plan/31.0": "resolved-execution-plan-v31",
         "resolved-execution-plan/35.0": "resolved-execution-plan-v35",
         "resolved-execution-plan/36.0": "resolved-execution-plan-v36",
+        "resolved-execution-plan/43.0": "resolved-execution-plan-v43",
     }.get(str(schema_version), "resolved-execution-plan-v3")
     model_type: type[
         ResolvedExecutionPlanV3
@@ -1182,6 +1215,8 @@ def record_knowledge_backed_execution_plan(
         model_type = ResolvedExecutionPlanV35
     elif schema_version == "resolved-execution-plan/36.0":
         model_type = ResolvedExecutionPlanV36
+    elif schema_version == "resolved-execution-plan/43.0":
+        model_type = ResolvedExecutionPlanV43
     else:
         model_type = ResolvedExecutionPlanV3
     model, normalized = _validated_document(schema_name, document, model_type)
@@ -1219,6 +1254,14 @@ def record_knowledge_backed_execution_plan(
         raise ControlPlaneError(
             "CONTROL_PRESET_POLICY_INVALID", "knowledge-backed plan requires a V2 preset"
         ) from exc
+    if isinstance(model, ResolvedExecutionPlanV43):
+        logical_preset = session.get(ExecutionPresetRecord, preset_record.preset_id)
+        if logical_preset is None or logical_preset.preset_key != registered_variation_preset_key(
+            model.registered_variation.level
+        ):
+            raise ControlPlaneError(
+                "CONTROL_VARIATION_PRESET_MISMATCH", "variation level differs from its preset"
+            )
     if (
         preset.retrieval_policy.access_policy_revision_id != model.access_policy_revision_id
         or preset.retrieval_policy.access_policy_sha256 != model.access_policy_sha256

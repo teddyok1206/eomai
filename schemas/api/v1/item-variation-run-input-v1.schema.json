@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/api/item-variation-run-input/1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "list_version", "curriculum_fallback_key"],
+  "properties": {
+    "schema_version": {"const": "item-variation-run-input/1.0"},
+    "list_version": {"type": "integer", "minimum": 1},
+    "curriculum_fallback_key": {
+      "type": ["string", "null"],
+      "pattern": "^eom\\.is\\.(?:large\\.[1-6]|middle\\.[1-6]-[1-7])$"
+    }
+  }
+}

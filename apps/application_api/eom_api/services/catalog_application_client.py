@@ -385,6 +385,10 @@ from eom_catalog_contracts.material_native_item_read import (
     MaterialNativeItemSource,
 )
 from eom_catalog_contracts.material_native_prepare import PrepareNativeMaterialExamCommand
+from eom_catalog_contracts.registered_item_variation_source import (
+    RegisteredVariationSelectionQuery,
+    RegisteredVariationSelectionReply,
+)
 from eom_item_registry import RegistryError, RegistryErrorCode
 from eom_operator_identity import ActorContext
 from eom_workflow import PdfReviewDocumentPointer
@@ -2011,6 +2015,23 @@ class CatalogApplicationClient:
                 "Catalog application content response is invalid",
             )
         return response.content
+
+    def select_registered_variation_source(
+        self, query: RegisteredVariationSelectionQuery
+    ) -> RegisteredVariationSelectionReply:
+        value = self._raw_request(
+            query.model_dump(mode="json"), timeout_seconds=RESPONSE_TIMEOUT_SECONDS
+        )
+        try:
+            reply = RegisteredVariationSelectionReply.model_validate(value)
+            if reply.source is not None and reply.source.target != query.target:
+                raise ValueError("registered variation selection changed the target")
+        except (ValueError, JsonSchemaValidationError) as exc:
+            raise CatalogApplicationClientError(
+                CatalogApplicationErrorCode.CATALOG_APPLICATION_UNAVAILABLE,
+                "Catalog registered variation selection is invalid",
+            ) from exc
+        return reply
 
     def load_item_visual_presentation(self, item_revision_id: str) -> ItemVisualPresentation:
         """Read an explicitly identified rendering, without changing the canonical query."""

@@ -22,9 +22,10 @@ from eom_hwpx_contracts import (
     KordocRenderOptions,
     KordocSourcePointer,
 )
+from eom_hwpx_contracts.variation_merge import VariationHwpxMergeOrder
 from eom_identifiers import content_sha256, new_hwpx_build_id
 from eom_orchestrator.database import build_session_factory, transaction
-from eom_orchestrator.models import ArtifactRecord, ArtifactRevisionRecord
+from eom_orchestrator.models import ArtifactRecord, ArtifactRevisionRecord, JobRecord
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import Engine, select
 
@@ -351,6 +352,84 @@ class HwpxApplicationService:
                 )
             session.expunge(record)
             return record
+
+    def read_owned_builds(
+        self, build_ids: tuple[str, ...], *, operator_id: str
+    ) -> dict[str, HwpxApplicationBuildRecord]:
+        """Batch metadata only; file delivery still uses the authenticated download boundary."""
+        if not build_ids:
+            return {}
+        if len(build_ids) > 50:
+            raise ValueError("too many HWPX builds in one observation")
+        with self.sessions() as session:
+            rows = session.scalars(
+                select(HwpxApplicationBuildRecord).where(
+                    HwpxApplicationBuildRecord.build_id.in_(build_ids),
+                    HwpxApplicationBuildRecord.created_by_operator_id == operator_id,
+                )
+            )
+            return {row.build_id: row for row in rows}
+
+    def resolve_ordered_output_files(
+        self, order: VariationHwpxMergeOrder, *, canonical_root: Path
+    ) -> tuple[Path, ...]:
+        """Only exact, already validated single-Item output members cross into merge staging."""
+        builds = self.read_owned_builds(
+            tuple(source.build_id for source in order.sources), operator_id=order.operator_id
+        )
+        paths = []
+        with self.sessions() as session:
+            revisions = {
+                revision.revision_id: (revision, logical)
+                for revision, logical in session.execute(
+                    select(ArtifactRevisionRecord, ArtifactRecord)
+                    .join(
+                        ArtifactRecord,
+                        ArtifactRecord.logical_artifact_id
+                        == ArtifactRevisionRecord.logical_artifact_id,
+                    )
+                    .join(JobRecord, JobRecord.job_id == ArtifactRevisionRecord.job_id)
+                    .where(
+                        ArtifactRevisionRecord.revision_id.in_(
+                            tuple(source.artifact_revision_id for source in order.sources)
+                        ),
+                        JobRecord.status == "SUCCEEDED",
+                    )
+                )
+            }
+            for source in order.sources:
+                row = builds.get(source.build_id)
+                revision, logical = revisions.get(source.artifact_revision_id, (None, None))
+                if (
+                    row is None
+                    or row.state != "SUCCEEDED"
+                    or row.validation_state != "PASS"
+                    or row.item_revision_id != source.item_revision_id
+                    or row.output_artifact_id != source.artifact_id
+                    or row.output_artifact_revision_id != source.artifact_revision_id
+                    or row.output_sha256 != source.sha256
+                    or revision is None
+                    or not revision.approved
+                    or logical is None
+                    or not logical.approved
+                    or revision.logical_artifact_id != source.artifact_id
+                    or revision.content_hash != source.sha256
+                    or revision.job_id != logical.job_id
+                    or Path(revision.nas_path)
+                    != canonical_root / source.artifact_id / source.artifact_revision_id
+                ):
+                    raise HwpxManagerError(
+                        HwpxManagerErrorCode.HWPX_KORDOC_SOURCE_INVALID,
+                        "ordered HWPX source differs from the completed owner output",
+                    )
+                path = self._primary_file(revision)
+                if path.suffix.casefold() != ".hwpx":
+                    raise HwpxManagerError(
+                        HwpxManagerErrorCode.HWPX_KORDOC_SOURCE_INVALID,
+                        "ordered output must be a native HWPX",
+                    )
+                paths.append(path)
+        return tuple(paths)
 
     def recover_interrupted(self) -> ItemRecoveryResult:
         """Startup-only reconciliation; never relaunch or rewrite a terminal build."""

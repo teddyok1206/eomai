@@ -77,6 +77,7 @@ from eom_api_contracts.item_db_registration import (
     MaterialItemDbEntryView,
     MaterialNativeItemDbEntryView,
 )
+from eom_api_contracts.item_variation_lists import ItemVariationTarget
 from eom_api_contracts.items import (
     ItemApprovalView,
     ItemComponentView,
@@ -4644,6 +4645,51 @@ class QueryAdapter:
             row = self._require(session, ItemRevisionRecord, revision_id, "ITEM_REVISION_NOT_FOUND")
             events = self._approval_events(session, (row.item_id,))
             return self._revision(row, events.get(revision_id))
+
+    def require_variation_targets(self, targets: tuple[ItemVariationTarget, ...]) -> None:
+        """Validate the bounded Item read projection in one query, not N full previews."""
+        with self.sessions() as session:
+            rows = session.execute(
+                select(
+                    ItemRevisionRecord.item_revision_id,
+                    ItemRevisionRecord.item_id,
+                    ItemRevisionRecord.manifest_sha256,
+                )
+                .join(ItemRecord, ItemRecord.item_id == ItemRevisionRecord.item_id)
+                .join(
+                    ItemComponentRecord,
+                    and_(
+                        ItemComponentRecord.item_revision_id == ItemRevisionRecord.item_revision_id,
+                        ItemComponentRecord.component_type == "ITEM_CONTENT",
+                        ItemComponentRecord.ordinal == 0,
+                        ItemComponentRecord.media_type == "application/json",
+                    ),
+                )
+                .where(
+                    ItemRevisionRecord.item_revision_id.in_(
+                        [target.item_revision_id for target in targets]
+                    ),
+                    ItemRecord.lifecycle_state.not_in(("RETIRED", "DELETED_SOFT")),
+                    or_(
+                        ItemRevisionRecord.revision_state.in_(("APPROVED", "SUPERSEDED")),
+                        and_(
+                            ItemRevisionRecord.revision_state == "IN_REVIEW",
+                            ItemRevisionRecord.workflow_definition_version == "1.16.0",
+                        ),
+                    ),
+                )
+            )
+            accessible = {(revision, item, sha) for revision, item, sha in rows}
+        if any(
+            (target.item_revision_id, target.item_id, target.item_manifest_sha256) not in accessible
+            for target in targets
+        ):
+            raise ApiError(
+                409,
+                "ITEM_VARIATION_TARGET_UNAVAILABLE",
+                "Variation target unavailable",
+                "One or more references do not resolve to the selected registered Item revisions.",
+            )
 
     def components(self, revision_id: str) -> tuple[ItemComponentView, ...]:
         with self.sessions() as session:

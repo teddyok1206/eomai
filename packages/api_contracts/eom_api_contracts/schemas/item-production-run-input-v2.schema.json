@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:eom:schema:api:item-production-run-input:2.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "list_version"],
+  "properties": {
+    "schema_version": {"const": "item-production-run-input/2.0"},
+    "list_version": {"type": "integer", "minimum": 1}
+  }
+}

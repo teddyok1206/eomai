@@ -1,4 +1,4 @@
-"""Application API adapter for the private HWPX manager streaming socket."""
+"""Application API adapter for HWPX downloads and merge submission."""
 
 from __future__ import annotations
 
@@ -20,10 +20,18 @@ from eom_hwpx_contracts.curated_download import (
     CuratedManagerDownloadRequest,
     CuratedManagerDownloadResponse,
 )
-from eom_hwpx_manager.download_server import MANAGER_SOCKET, MAX_HEADER_BYTES
+from eom_hwpx_contracts.variation_merge import (
+    VariationHwpxDownloadRequest,
+    VariationHwpxMergeOrder,
+    parse_variation_merge_receipt,
+)
+from eom_hwpx_manager.download_server import (
+    MANAGER_SOCKET,
+    MAX_HEADER_BYTES,
+    MAX_MERGE_REQUEST_BYTES,
+)
 from eom_hwpx_manager.errors import HwpxManagerError, HwpxManagerErrorCode
 from jsonschema import ValidationError as JsonSchemaValidationError
-from pydantic import ValidationError
 
 CONNECT_TIMEOUT_SECONDS = 5.0
 STREAM_TIMEOUT_SECONDS = 30.0
@@ -65,29 +73,59 @@ class HwpxDownloadClient:
     def download_curated(self, build_id: str) -> ProxiedHwpxDownload:
         return self._download(CuratedManagerDownloadRequest(build_id=build_id))
 
-    def _download(
-        self, request: HwpxManagerDownloadRequest | CuratedManagerDownloadRequest
-    ) -> ProxiedHwpxDownload:
-        curated = isinstance(request, CuratedManagerDownloadRequest)
-        contract = "manager-download-v2" if curated else "manager-download"
-        payload = request.model_dump(mode="json")
-        validate_contract(contract, payload, definition="request")
+    def download_variation(self, request: VariationHwpxDownloadRequest) -> ProxiedHwpxDownload:
+        return self._download(request)
+
+    def request_variation_merge(self, order: VariationHwpxMergeOrder) -> str:
+        try:
+            with self._connect() as connection:
+                payload = order.model_dump_json().encode("ascii") + b"\n"
+                if len(payload) > MAX_MERGE_REQUEST_BYTES:
+                    raise ValueError("variation merge exceeds request bound")
+                connection.sendall(payload)
+                receipt = parse_variation_merge_receipt(self._read_header(connection))
+                if receipt.status == "ERROR":
+                    self._raise_manager_error(receipt.error_code)
+                assert receipt.job_id is not None
+                return receipt.job_id
+        except (OSError, ValueError, JsonSchemaValidationError) as exc:
+            raise HwpxManagerError(
+                HwpxManagerErrorCode.HWPX_BUILDER_UNAVAILABLE,
+                "HWPX manager merge submission is unavailable",
+            ) from exc
+
+    def _connect(self) -> socket.socket:
         try:
             metadata = self.socket_path.lstat()
-        except OSError as exc:
+            if not stat.S_ISSOCK(metadata.st_mode) or self.socket_path.is_symlink():
+                raise ValueError("HWPX manager socket metadata is invalid")
+            connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                connection.settimeout(CONNECT_TIMEOUT_SECONDS)
+                connection.connect(str(self.socket_path))
+                return connection
+            except OSError:
+                connection.close()
+                raise
+        except (OSError, ValueError) as exc:
             raise HwpxManagerError(
                 HwpxManagerErrorCode.HWPX_BUILDER_UNAVAILABLE,
-                "HWPX manager download boundary is unavailable",
+                "HWPX manager socket is unavailable",
             ) from exc
-        if not stat.S_ISSOCK(metadata.st_mode) or self.socket_path.is_symlink():
-            raise HwpxManagerError(
-                HwpxManagerErrorCode.HWPX_BUILDER_UNAVAILABLE,
-                "HWPX manager download boundary is invalid",
-            )
-        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+
+    def _download(
+        self,
+        request: HwpxManagerDownloadRequest
+        | CuratedManagerDownloadRequest
+        | VariationHwpxDownloadRequest,
+    ) -> ProxiedHwpxDownload:
+        curated = isinstance(request, (CuratedManagerDownloadRequest, VariationHwpxDownloadRequest))
+        contract = "manager-download-v2" if curated else "manager-download"
+        payload = request.model_dump(mode="json")
+        if not isinstance(request, VariationHwpxDownloadRequest):
+            validate_contract(contract, payload, definition="request")
+        connection = self._connect()
         try:
-            connection.settimeout(CONNECT_TIMEOUT_SECONDS)
-            connection.connect(str(self.socket_path))
             encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")
             connection.sendall(encoded + b"\n")
             raw = self._read_header(connection)
@@ -113,14 +151,7 @@ class HwpxDownloadClient:
         except HwpxManagerError:
             connection.close()
             raise
-        except (
-            OSError,
-            ValueError,
-            json.JSONDecodeError,
-            UnicodeError,
-            ValidationError,
-            JsonSchemaValidationError,
-        ) as exc:
+        except (OSError, ValueError, JsonSchemaValidationError) as exc:
             connection.close()
             raise HwpxManagerError(
                 HwpxManagerErrorCode.HWPX_BUILDER_UNAVAILABLE,
@@ -145,4 +176,4 @@ class HwpxDownloadClient:
             code = HwpxManagerErrorCode(str(error_code))
         except ValueError:
             code = HwpxManagerErrorCode.HWPX_APPLICATION_DOWNLOAD_UNAVAILABLE
-        raise HwpxManagerError(code, "HWPX manager refused the download request")
+        raise HwpxManagerError(code, "HWPX manager refused the request")

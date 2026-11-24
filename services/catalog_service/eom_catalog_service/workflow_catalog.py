@@ -180,6 +180,9 @@ from eom_catalog_service.models import (
     ContentPackReleaseRecord,
 )
 from eom_catalog_service.pack_resources import PackResourceResolver
+from eom_catalog_service.registered_variation_prompt import (
+    registered_variation_prompt_supplement,
+)
 from eom_catalog_service.registry_service import RegistryService
 from eom_catalog_service.settings import CatalogSettings
 from eom_catalog_service.similarity_prompt_context import (
@@ -236,6 +239,20 @@ def _review_correction_prompt_supplement(context: dict[str, str]) -> str:
         + context["source_review_result_json"]
         + "\n"
     )
+
+
+def _prompt_supplement(context: dict[str, Any], role: str | None) -> str:
+    variation = context.get("registered_variation")
+    correction = context.get("review_correction")
+    return (
+        registered_variation_prompt_supplement(
+            level=variation["level"],
+            instruction_version=variation["instruction_version"],
+            role=role,
+        )
+        if isinstance(variation, dict)
+        else ""
+    ) + (_review_correction_prompt_supplement(correction) if isinstance(correction, dict) else "")
 
 
 # Explicit immutable release families, not a semver range or an implicit latest policy.
@@ -727,10 +744,7 @@ class WorkflowCatalogService:
         )
         required = tuple(cast(list[str], profile_snapshot["required_context"]))
         rendered = render_prompt(template, context, required)
-        correction = context.get("review_correction")
-        prompt_text = rendered.text
-        if isinstance(correction, dict):
-            prompt_text += _review_correction_prompt_supplement(correction)
+        prompt_text = rendered.text + _prompt_supplement(context, step.worker_role)
         prompt_hash = sha256_bytes(prompt_text.encode("utf-8"))
         envelope = {
             "schema_version": "1.0",
@@ -869,21 +883,21 @@ class WorkflowCatalogService:
         if stored_envelope != envelope or sha256_bytes(prompt_bytes) != pointer["sha256"]:
             raise ValueError("pinned prompt content does not match its envelope")
         raw_correction = input_manifest.get("review_correction_directive")
-        if raw_correction is not None:
+        if raw_correction is not None or requires_similarity_prompt_context(workflow, step):
             context = self._prompt_context(
                 workflow, step, request, upstream, str(pack_snapshot["release_id"])
             )
-            correction = context["review_correction"]
-            if content_sha256(context) != envelope[
-                "render_context_sha256"
-            ] or not prompt_text.endswith(_review_correction_prompt_supplement(correction)):
-                raise ValueError("pinned review correction prompt context changed")
-        elif requires_similarity_prompt_context(workflow, step):
-            context = self._prompt_context(
-                workflow, step, request, upstream, str(pack_snapshot["release_id"])
-            )
-            if content_sha256(context) != envelope["render_context_sha256"]:
-                raise ValueError("pinned similarity prompt context changed")
+            if content_sha256(context) != envelope["render_context_sha256"] or not (
+                prompt_text.endswith(_prompt_supplement(context, step.worker_role))
+            ):
+                kind = (
+                    "registered variation"
+                    if "registered_variation" in context
+                    else "review correction"
+                    if raw_correction is not None
+                    else "similarity"
+                )
+                raise ValueError(f"pinned {kind} prompt context changed")
         if raw_correction is None and REVIEW_CORRECTION_PROMPT_MARKER in prompt_text:
             raise ValueError("pinned review correction directive was removed")
         return PreparedPrompt(prompt_text, dict(pointer), dict(envelope))
@@ -2335,12 +2349,18 @@ class WorkflowCatalogService:
         }
         if requires_similarity_prompt_context(workflow, step):
             with self.sessions() as session:
-                context["similarity"] = read_similarity_prompt_context(
+                reference = read_similarity_prompt_context(
                     session,
                     workflow=workflow,
                     step=step,
                     pack_release_id=release_id,
-                ).as_dict()
+                )
+            context["similarity"] = reference.as_dict()
+            if (variation := reference.registered_variation) is not None:
+                context["registered_variation"] = {
+                    "level": variation.level,
+                    "instruction_version": variation.instruction_version,
+                }
         raw_history = workflow.runtime_context.get("review_rework_history")
         if raw_history is not None:
             history = validate_review_rework_history(raw_history)

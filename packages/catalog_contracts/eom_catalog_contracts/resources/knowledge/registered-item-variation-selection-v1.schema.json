@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/knowledge/registered-item-variation-selection/1.0",
+  "$defs": {
+    "query": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "actor_id",
+        "target"
+      ],
+      "properties": {
+        "operation": {
+          "const": "RESOLVE_REGISTERED_VARIATION_SOURCE"
+        },
+        "actor_id": {
+          "type": "string",
+          "pattern": "^operator_[0-9a-f]{32}$"
+        },
+        "target": {
+          "$ref": "eom://schemas/knowledge/registered-item-variation-source/1.0#/properties/target"
+        }
+      }
+    },
+    "reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "source",
+        "curriculum_unit_key",
+        "error_code"
+      ],
+      "properties": {
+        "operation": {
+          "const": "RESOLVE_REGISTERED_VARIATION_SOURCE"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "eom://schemas/knowledge/registered-item-variation-source/1.0"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "curriculum_unit_key": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^eom\\.is\\.(large|middle)\\.[1-6](?:-[1-9][0-9]*)?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error_code": {
+          "enum": [
+            null,
+            "VARIATION_REQUEST_INVALID",
+            "VARIATION_OPERATOR_INELIGIBLE",
+            "VARIATION_SOURCE_INVALID",
+            "VARIATION_SOURCE_UNAVAILABLE"
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "source": {
+              "$ref": "eom://schemas/knowledge/registered-item-variation-source/1.0"
+            },
+            "error_code": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "properties": {
+            "source": {
+              "type": "null"
+            },
+            "curriculum_unit_key": {
+              "type": "null"
+            },
+            "error_code": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/query"
+    },
+    {
+      "$ref": "#/$defs/reply"
+    }
+  ]
+}

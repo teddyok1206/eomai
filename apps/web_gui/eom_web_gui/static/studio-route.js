@@ -1,7 +1,7 @@
 import {readContentPlanningLocation, writeContentPlanningLocation} from "./content-planning-location.js";
 
 const VIEW_NAMES = new Set([
-  "dashboard", "workflow", "request", "item", "item-db", "hwpx",
+  "dashboard", "workflow", "request", "multi-generate", "item", "item-db", "hwpx",
   "pdf-review", "quality-review", "control", "admin-settings", "learning",
   "knowledge", "knowledge-quality", "explorer", "support", "account", "chat", "excel", "kakao-archive",
 ]);

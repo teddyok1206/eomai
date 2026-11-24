@@ -14,6 +14,7 @@ from eom_workflow.feature_model_settings import (
     FEATURE_PRESET_KEYS,
     MODEL_SETTINGS_FEATURES,
     OBSOLETE_PRESET_KEYS,
+    REQUIRED_FEATURE_PRESET_KEYS,
 )
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
@@ -64,7 +65,11 @@ def test_feature_catalog_is_unique_and_excludes_old_slot_variants() -> None:
         "ChatGPT",
     ]
     keys = [s.preset_key for f in MODEL_SETTINGS_FEATURES for s in f.stages]
-    assert len(keys) == len(set(keys)) == 13
+    assert len(keys) == len(set(keys)) == 15
+    assert {
+        "registered-item-variation-shallow",
+        "registered-item-variation-deep",
+    } == FEATURE_PRESET_KEYS - REQUIRED_FEATURE_PRESET_KEYS
     assert not FEATURE_PRESET_KEYS & OBSOLETE_PRESET_KEYS
 
 

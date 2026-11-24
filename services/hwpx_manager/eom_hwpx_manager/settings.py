@@ -43,6 +43,7 @@ class HwpxSettings:
     native_hwp_converter_bundle_sha256: str = _REVIEWED_NATIVE_HWP_CONVERTER_BUNDLE
     qualified_hwp_converter_bundle_sha256: str | None = None
     memory_max: str = "1G"
+    variation_merge_enabled: bool = False
 
     @classmethod
     def from_environment(cls) -> HwpxSettings:
@@ -112,4 +113,5 @@ class HwpxSettings:
             timeout_seconds=int(os.environ.get("EOM_HWPX_TIMEOUT_SECONDS", "180")),
             native_hwp_converter_bundle_sha256=converter_bundle,
             qualified_hwp_converter_bundle_sha256=qualified_bundle,
+            variation_merge_enabled=os.environ.get("EOM_HWPX_VARIATION_MERGE_ENABLED") == "1",
         )

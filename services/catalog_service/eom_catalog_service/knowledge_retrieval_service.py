@@ -73,7 +73,7 @@ from eom_identifiers import canonical_json_bytes, content_sha256
 from eom_identity_service.models import OperatorRecord
 from eom_orchestrator.database import build_session_factory, transaction
 from eom_orchestrator.knowledge_analysis_models import KnowledgeAnalysisRunRecord
-from eom_orchestrator.models import ArtifactRecord, ArtifactRevisionRecord
+from eom_orchestrator.models import ArtifactRecord, ArtifactRevisionRecord, JobRecord
 from eom_protocol.artifact_members import ArtifactMemberPointer
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import BaseModel, ValidationError
@@ -115,6 +115,7 @@ from eom_catalog_service.knowledge_graph_models import (
     EvidenceBundleRecord,
     EvidenceBundleRevisionRecord,
     ItemElementReferenceRecord,
+    ItemProductionEvidencePreparationRecord,
     KnowledgeCorpusRecord,
     KnowledgeEdgeRecord,
     KnowledgeGraphSnapshotRecord,
@@ -732,6 +733,16 @@ def _typed_id(prefix: str, value: dict[str, object]) -> str:
     return prefix + content_sha256(value).removeprefix("sha256:")[:32]
 
 
+def _retrieval_request_id(command: CreateEvidenceBundleCommand) -> str:
+    return _typed_id(
+        "retrieval_",
+        {
+            "submission_sha256": command.submission_sha256,
+            "idempotency_key": command.idempotency_key,
+        },
+    )
+
+
 def _utc_json(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
@@ -846,6 +857,61 @@ class KnowledgeRetrievalApplicationService:
                     self._require_published_textbook(session, result.evidence_bundle_revision_id)
                     self._require_textbook_context(result)
                 return result
+            prepared = session.get(ItemProductionEvidencePreparationRecord, internal_key)
+        if prepared is None:
+            inner = self._resolve_item_production_command(command, internal_key)
+            prepared = self._pin_item_production_preparation(command, inner)
+        inner = CreateEvidenceBundleCommand.model_validate(prepared.command_json)
+        if prepared.outer_request_sha256 != command.submission_sha256:
+            raise KnowledgeRetrievalServiceError(
+                "KNOWLEDGE_RETRIEVAL_IDEMPOTENCY_CONFLICT",
+                "item production preparation key has different immutable input",
+            )
+        if inner.idempotency_key != internal_key:
+            raise KnowledgeRetrievalServiceError(
+                "KNOWLEDGE_RETRIEVAL_PREPARATION_INVALID",
+                "item production preparation identity does not resolve",
+            )
+        with self.sessions() as session:
+            policy = self._policy(session, inner.access_policy_revision_id)
+            if policy.content_sha256 != command.access_policy_sha256:
+                raise KnowledgeRetrievalServiceError(
+                    "KNOWLEDGE_RETRIEVAL_POLICY_INVALID",
+                    "the prepared retrieval policy no longer matches the exact request",
+                )
+            self._authorize(session, inner, policy)
+        published = self._create(
+            inner,
+            include_solution_evidence=solution_evidence_required,
+            require_solution_evidence=solution_evidence_required,
+            source_family=EvidenceSourceFamily.RELEASED_CONSUMER,
+            required_grounding_class="TEXTBOOK" if textbook_required else None,
+            prepared_at=prepared.prepared_at,
+        )
+        with self.sessions() as session:
+            request = session.get(EducationRetrievalRequestRecord, published.retrieval_request_id)
+            revision = session.get(
+                EvidenceBundleRevisionRecord, published.evidence_bundle_revision_id
+            )
+            if request is None or revision is None:
+                raise KnowledgeRetrievalServiceError(
+                    "KNOWLEDGE_RETRIEVAL_PUBLICATION_INCOMPLETE",
+                    "published item production Evidence Bundle cannot be reloaded",
+                )
+            result = self._result_v2(session, request, revision)
+            self._require_solution_evidence_result(
+                result,
+                required=solution_evidence_required,
+            )
+            if textbook_required:
+                self._require_published_textbook(session, result.evidence_bundle_revision_id)
+                self._require_textbook_context(result)
+            return result
+
+    def _resolve_item_production_command(
+        self, command: CreateItemProductionEvidenceCommand, internal_key: str
+    ) -> CreateEvidenceBundleCommand:
+        with self.sessions() as session:
             corpus = session.scalar(
                 select(KnowledgeCorpusRecord).where(
                     KnowledgeCorpusRecord.corpus_key == command.requirement.corpus_key
@@ -942,41 +1008,42 @@ class KnowledgeRetrievalApplicationService:
                 if key not in {"idempotency_key", "submission_sha256"}
             }
         )
-        inner_command = CreateEvidenceBundleCommand.model_validate(inner_value)
-        if textbook_required:
-            published = self._create(
-                inner_command,
-                include_solution_evidence=solution_evidence_required,
-                require_solution_evidence=solution_evidence_required,
-                source_family=EvidenceSourceFamily.RELEASED_CONSUMER,
-                required_grounding_class="TEXTBOOK",
+        return CreateEvidenceBundleCommand.model_validate(inner_value)
+
+    def _pin_item_production_preparation(
+        self, outer: CreateItemProductionEvidenceCommand, inner: CreateEvidenceBundleCommand
+    ) -> ItemProductionEvidencePreparationRecord:
+        key = inner.idempotency_key
+        with transaction(self.sessions) as session:
+            session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": key}
             )
-        else:
-            # Historical exact-reference/document consumers retain their original scope.
-            published = self.create(
-                inner_command,
-                include_solution_evidence=solution_evidence_required,
-                require_solution_evidence=solution_evidence_required,
-            )
-        with self.sessions() as session:
-            request = session.get(EducationRetrievalRequestRecord, published.retrieval_request_id)
-            revision = session.get(
-                EvidenceBundleRevisionRecord, published.evidence_bundle_revision_id
-            )
-            if request is None or revision is None:
-                raise KnowledgeRetrievalServiceError(
-                    "KNOWLEDGE_RETRIEVAL_PUBLICATION_INCOMPLETE",
-                    "published item production Evidence Bundle cannot be reloaded",
+            existing = session.get(ItemProductionEvidencePreparationRecord, key)
+            if existing is not None:
+                return existing
+            self._authorize(session, inner, self._policy(session, inner.access_policy_revision_id))
+            if (
+                session.scalar(
+                    select(JobRecord.job_id).where(
+                        JobRecord.idempotency_key
+                        == f"evidence-context:{_retrieval_request_id(inner)}"
+                    )
                 )
-            result = self._result_v2(session, request, revision)
-            self._require_solution_evidence_result(
-                result,
-                required=solution_evidence_required,
+                is not None
+            ):
+                raise KnowledgeRetrievalServiceError(
+                    "KNOWLEDGE_RETRIEVAL_PREPARATION_UNRECOVERABLE",
+                    "a pre-upgrade context commit exists without the original request",
+                )
+            prepared = ItemProductionEvidencePreparationRecord(
+                idempotency_key=key,
+                outer_request_sha256=outer.submission_sha256,
+                command_json=inner.model_dump(mode="json"),
+                prepared_at=datetime.now(UTC),
             )
-            if textbook_required:
-                self._require_published_textbook(session, result.evidence_bundle_revision_id)
-                self._require_textbook_context(result)
-            return result
+            session.add(prepared)
+            session.flush()
+            return prepared
 
     def _require_textbook_context(
         self, publication: EvidencePublicationContract | ItemProductionEvidencePublicationContract
@@ -1260,6 +1327,7 @@ class KnowledgeRetrievalApplicationService:
         require_solution_evidence: bool,
         source_family: EvidenceSourceFamily,
         required_grounding_class: Literal["TEXTBOOK"] | None = None,
+        prepared_at: datetime | None = None,
     ) -> EvidencePublicationContract:
         existing = self._existing(command)
         if existing is not None:
@@ -1280,14 +1348,8 @@ class KnowledgeRetrievalApplicationService:
                     self._require_published_textbook(session, existing.evidence_bundle_revision_id)
                 self._require_textbook_context(existing)
             return existing
-        created_at = datetime.now(UTC)
-        retrieval_request_id = _typed_id(
-            "retrieval_",
-            {
-                "submission_sha256": command.submission_sha256,
-                "idempotency_key": command.idempotency_key,
-            },
-        )
+        created_at = prepared_at or datetime.now(UTC)
+        retrieval_request_id = _retrieval_request_id(command)
         evidence_bundle_id = _typed_id("evidence_", {"retrieval_request_id": retrieval_request_id})
         evidence_bundle_revision_id = _typed_id(
             "evidencerev_", {"retrieval_request_id": retrieval_request_id, "revision_number": 1}

@@ -33,6 +33,10 @@ from eom_api.services.item_similarity_start import (
     SIMILARITY_PREPARATION_ACCEPTANCE_KEY,
     check_similarity_start,
 )
+from eom_api.services.item_variation_generation_request import (
+    registered_variation_request,
+    variation_occurrence,
+)
 from eom_api.services.similarity_context_client import CatalogSimilarityContextClient
 from eom_api_contracts.workflows import WorkflowStartRequest
 from eom_catalog_service import item_similarity_publication_service as publication_module
@@ -42,8 +46,9 @@ from eom_catalog_service.item_similarity_publication_service import (
 from eom_identifiers import canonical_json_bytes
 from eom_operator_identity import PermissionKey
 from eom_orchestrator import execution_resolver as resolver_module
-from eom_orchestrator.control_models import ResolvedExecutionPlanRecord
+from eom_orchestrator.control_models import ExecutionPresetRecord, ResolvedExecutionPlanRecord
 from eom_orchestrator.general_chat_socket import ChatSocketEndpoint
+from eom_workflow.control_plane import registered_variation_preset_key
 from eom_workflow.similarity_control import parse_post_registration_grounded_plan
 from eom_workflow_runner.models import (
     WorkflowCommandRecord,
@@ -60,6 +65,7 @@ from tests.unit.item_similarity_start_fixtures import start_source
 from tests.unit.test_catalog_application_boundary import _server
 from tests.unit.test_item_similarity_preparation import prepare
 from tests.unit.test_knowledge_backed_execution import _Session
+from tests.unit.test_registered_variation_modes import _variation
 from tests.unit.test_similarity_context_artifact import SOURCE
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -144,7 +150,15 @@ def start_case(tmp_path, monkeypatch, request):
 
     def resolve(actual, **kwargs):
         current_sessions.append(actual)
-        return real_resolve(_Session(source.preset), **kwargs)
+        synthetic = _Session(source.preset)
+        if (variation := kwargs.get("registered_variation")) is not None:
+            original_get = synthetic.get
+            synthetic.get = lambda model, identity: (
+                SimpleNamespace(preset_key=registered_variation_preset_key(variation.level))
+                if model is ExecutionPresetRecord
+                else original_get(model, identity)
+            )
+        return real_resolve(synthetic, **kwargs)
 
     monkeypatch.setattr(module, "resolve_knowledge_backed_execution_plan", resolve)
     monkeypatch.setattr(resolver_module, "record_knowledge_backed_execution_plan", record)
@@ -170,6 +184,83 @@ def start(value, *, prepared=True, key=KEY):
         idempotency_key=key,
         prepared_similarity=value.prepared if prepared else None,
     )
+
+
+@pytest.mark.parametrize("start_case", [True], indirect=True)
+def test_registered_variation_uses_real_workflow_occurrence_and_exact_receipt(
+    start_case, monkeypatch
+):
+    value = start_case
+    level = "DEEP"
+    policy = value.source.preset.model_dump(mode="json")
+    policy["retrieval_policy"]["allowed_corpus_keys"] = ["integrated-science-textbooks"]
+    policy["retrieval_policy"]["allowed_source_classes"] = [
+        "APPROVED_ITEM",
+        "PAST_EXAM",
+        "TEXTBOOK",
+    ]
+    value.source.preset = type(value.source.preset).model_validate(seal(policy, "content_sha256"))
+    monkeypatch.setattr(
+        module, "pinned_knowledge_backed_preset", lambda *a, **k: value.source.preset
+    )
+    draft = registered_variation_request(level=level, unit_key="eom.is.middle.1-1")
+    expected = value.adapter.pin_registered_variation_release(draft)
+    run_id = "variationrun_" + "a" * 32
+    first = _variation(level).model_copy(update={"actor_id": value.actor.actor_id})
+    source = first.source
+    second = first.model_copy(
+        update={
+            "source": source.model_copy(
+                update={
+                    "target": source.target.model_copy(
+                        update={
+                            "item_id": "item_" + "0" * 32,
+                            "item_revision_id": "itemrev_" + "0" * 32,
+                        }
+                    ),
+                }
+            ),
+        }
+    )
+    work = []
+    for position, variation in enumerate((first, second), 1):
+        request = registered_variation_request(
+            level=level,
+            unit_key="eom.is.middle.1-1",
+            expected=expected,
+            occurrence=variation_occurrence(run_id, position),
+        )
+        key = f"variation:{run_id[13:]}:{position}:start"
+        receipt = value.adapter.start_registered_item_variation(
+            request,
+            value.actor,
+            idempotency_key=key,
+            variation=variation,
+        )
+        assert (
+            value.adapter.start_registered_item_variation(
+                request,
+                value.actor,
+                idempotency_key=key,
+                variation=variation,
+            )
+            == receipt
+        )
+        assert (
+            value.adapter.observe_accepted_registered_variation(
+                idempotency_key=key,
+                operator_id=value.actor.actor_id,
+                level=level,
+                target=variation.source.target,
+                expected=expected,
+            )
+            == receipt[1]
+        )
+        work.append(receipt[1])
+    assert len(set(work)) == 2
+    assert row_counts(value) == (2, 2, 2)
+    assert value.client.create_item_production_evidence.call_count == 2
+    assert all(schema == "resolved-execution-plan/43.0" for schema, _, _ in value.records)
 
 
 def row_counts(value):

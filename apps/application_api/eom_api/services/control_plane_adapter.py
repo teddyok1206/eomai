@@ -72,7 +72,11 @@ from eom_workflow import (
     CodexControlCommandResultV4,
     validate_control_contract,
 )
-from eom_workflow.feature_model_settings import FEATURE_PRESET_KEYS, MODEL_SETTINGS_FEATURES
+from eom_workflow.feature_model_settings import (
+    FEATURE_PRESET_KEYS,
+    MODEL_SETTINGS_FEATURES,
+    REQUIRED_FEATURE_PRESET_KEYS,
+)
 from sqlalchemy import Engine, and_, func, or_, select
 from sqlalchemy.orm import aliased
 
@@ -468,8 +472,9 @@ class ControlPlaneAdapter:
         presets = {
             v.preset_key: v
             for v in self.list_presets(preset_keys=FEATURE_PRESET_KEYS, current_only=True)
+            if v.state == "ACTIVE" and v.current_revision_id is not None
         }
-        if set(presets) != FEATURE_PRESET_KEYS:
+        if not REQUIRED_FEATURE_PRESET_KEYS.issubset(presets):
             self._not_found("CONTROL_FEATURE_PRESET_MISSING")
         return tuple(
             FeatureModelSettingsView.model_validate(
@@ -482,6 +487,7 @@ class ControlPlaneAdapter:
                             stage_key=stage.key, label=stage.label, preset=presets[stage.preset_key]
                         )
                         for stage in feature.stages
+                        if stage.preset_key in presets
                     ),
                 )
             )
