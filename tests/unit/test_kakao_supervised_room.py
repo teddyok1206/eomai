@@ -4,6 +4,7 @@ import os
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from importlib.resources import files
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -25,6 +26,13 @@ from tests.unit.kakao_manual_fixtures import BINDING, IDENTITY, KEY, LEASE
 
 ROOM = "kakaoroom_" + "7" * 32
 OP = "kakaosupervised_" + "8" * 32
+
+
+def test_supervised_worker_schema_in_wheel_matches_canonical_source():
+    root = Path(__file__).resolve().parents[2]
+    name = "supervised-room-v1.schema.json"
+    packaged = files("eom_kakao_archive_contracts").joinpath("schemas", name)
+    assert packaged.read_bytes() == (root / "schemas/kakao-archive" / name).read_bytes()
 
 
 def command(**changes):

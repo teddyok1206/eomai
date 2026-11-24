@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/supervised-room/1.0",
+  "oneOf": [
+    {"$ref": "#/$defs/start"},
+    {"$ref": "#/$defs/stop"},
+    {"$ref": "#/$defs/result"}
+  ],
+  "$defs": {
+    "id": {"type": "string", "pattern": "^kakaosupervised_[0-9a-f]{32}$"},
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "download": {"type": "string", "pattern": "^kakaodownload_[0-9a-f]{32}$"},
+    "key": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+    "utc": {"type": "string", "format": "date-time", "pattern": "Z$"},
+    "fence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "profile_id", "browser_run_id", "fence_epoch", "mode"],
+      "properties": {
+        "schema_version": {"const": "kakao-profile-fence/1.0"},
+        "profile_id": {"type": "string", "pattern": "^kakaoprofile_[0-9a-f]{32}$"},
+        "browser_run_id": {"type": "string", "pattern": "^kakaobrowserrun_[0-9a-f]{32}$"},
+        "fence_epoch": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "mode": {"const": "MANUAL"}
+      }
+    },
+    "start": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version", "operation_id", "lease_id", "slot", "fence",
+        "source_binding_id", "room_id", "binding_version", "space_key", "channel_key",
+        "room_key", "created_at", "expires_at"
+      ],
+      "properties": {
+        "schema_version": {"const": "kakao-supervised-room-start/1.0"},
+        "operation_id": {"$ref": "#/$defs/id"},
+        "lease_id": {"type": "string", "pattern": "^kakaoremotelease_[0-9a-f]{32}$"},
+        "slot": {"type": "integer", "minimum": 1, "maximum": 4},
+        "fence": {"$ref": "#/$defs/fence"},
+        "source_binding_id": {"type": "string", "pattern": "^kakaobinding_[0-9a-f]{32}$"},
+        "room_id": {"type": "string", "pattern": "^kakaoroom_[0-9a-f]{32}$"},
+        "binding_version": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "space_key": {"$ref": "#/$defs/key"},
+        "channel_key": {"$ref": "#/$defs/key"},
+        "room_key": {"$ref": "#/$defs/key"},
+        "created_at": {"$ref": "#/$defs/utc"},
+        "expires_at": {"$ref": "#/$defs/utc"}
+      }
+    },
+    "stop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "operation_id", "command_sha256"],
+      "properties": {
+        "schema_version": {"const": "kakao-supervised-room-stop/1.0"},
+        "operation_id": {"$ref": "#/$defs/id"},
+        "command_sha256": {"$ref": "#/$defs/digest"}
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version", "operation_id", "command_sha256", "state", "finished_at",
+        "control_restored", "csv_capture_id", "photo_capture_ids", "unresolved_photo_count", "reason"
+      ],
+      "properties": {
+        "schema_version": {"const": "kakao-supervised-room-result/1.0"},
+        "operation_id": {"$ref": "#/$defs/id"},
+        "command_sha256": {"$ref": "#/$defs/digest"},
+        "state": {"enum": ["FILES_RECEIVED", "STOPPED", "FAILED"]},
+        "finished_at": {"$ref": "#/$defs/utc"},
+        "control_restored": {"type": "boolean"},
+        "csv_capture_id": {"oneOf": [{"$ref": "#/$defs/download"}, {"type": "null"}]},
+        "photo_capture_ids": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/download"},
+          "maxItems": 6,
+          "uniqueItems": true
+        },
+        "unresolved_photo_count": {"type": "integer", "minimum": 0, "maximum": 2048},
+        "reason": {"enum": [
+          null, "ROOM_NOT_OPEN", "INPUT_UNAVAILABLE", "TRANSFER_FAILED", "DEADLINE",
+          "STOP_REQUESTED", "SESSION_ENDING", "MANUAL_TRANSFER_BUSY", "CAPTURE_LIMIT"
+        ]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"state": {"const": "FILES_RECEIVED"}}},
+          "then": {"properties": {
+            "csv_capture_id": {"$ref": "#/$defs/download"},
+            "reason": {"type": "null"},
+            "control_restored": {"const": true}
+          }},
+          "else": {"properties": {"reason": {"not": {"type": "null"}}}}
+        },
+        {
+          "if": {"properties": {"state": {"const": "STOPPED"}}},
+          "then": {"properties": {"reason": {"enum": ["DEADLINE", "STOP_REQUESTED", "SESSION_ENDING"]}}}
+        }
+      ]
+    }
+  }
+}
