@@ -57,7 +57,7 @@ def document(entries, *, truncated=False):
 
 
 def plan(value):
-    return capture._visible_photo_plan(value, channel_key="channel", room_key="room")
+    return capture.visible_photo_plan(value, channel_key="channel", room_key="room")
 
 
 def test_duplicated_unknown_and_album_bubbles_only_affect_coverage():
