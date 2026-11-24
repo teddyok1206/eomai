@@ -12,10 +12,10 @@ const policy = {include_images:true,interval_minutes:1440,question_rule_version:
 const policyHash = "sha256:" + createHash("sha256").update(JSON.stringify(policy)).digest("hex");
 const app = `
 import {createKakaoArchive} from './kakao-archive.js';
-const id = prefix => prefix + '_' + '1'.repeat(32), bindingId=id('kakaobinding');
-const fixture=window.fixture={calls:[],binding:null,failCreate:true,failRetire:false,staleRetire:false,held:false,release:null,receipts:new Map()};
-const fresh=name=>({schema_version:'kakao-source-binding/1.0',source_binding_id:bindingId,display_name:name,state:'DRAFT',resource_version:1,
-  policy_revision:{source_binding_id:bindingId,policy_revision_id:id('kakaopolicyrev'),previous_revision_id:null,revision_number:1,
+const id = (prefix, digit='1') => prefix + '_' + digit.repeat(32), bindingId=id('kakaobinding'), otherId=id('kakaobinding','2');
+const fixture=window.fixture={calls:[],binding:null,other:null,failCreate:true,failRetire:false,staleRetire:false,held:false,release:null,receipts:new Map()};
+const fresh=(name,digit='1')=>({schema_version:'kakao-source-binding/1.0',source_binding_id:id('kakaobinding',digit),display_name:name,state:'DRAFT',resource_version:1,
+  policy_revision:{source_binding_id:id('kakaobinding',digit),policy_revision_id:id('kakaopolicyrev',digit),previous_revision_id:null,revision_number:1,
     sha256:${JSON.stringify(policyHash)},policy:${JSON.stringify(policy)},created_at:'2026-11-16T00:00:00Z'},
   schedule_enabled:false,capability_state:'NOT_VERIFIED',created_at:'2026-11-16T00:00:00Z',updated_at:'2026-11-16T00:00:00Z'});
 const api=async(path,options={})=>{
@@ -26,13 +26,14 @@ const api=async(path,options={})=>{
   if(path.startsWith('/kakao-archive/question-packets?'))return {schema_version:'kakao-packet-page/1.0',items:[],next_cursor:null};
   if(fixture.held&&options.method==='POST'){fixture.held=false;await new Promise(resolve=>fixture.release=resolve);}
   if(path==='/kakao-archive/source-bindings'){
-    if(options.method!=='POST')return {items:fixture.binding?[fixture.binding]:[],next_cursor:null};
+    if(options.method!=='POST')return {items:[fixture.binding,fixture.other].filter(Boolean),next_cursor:null};
     const key=options.headers['Idempotency-Key'];
     if(fixture.receipts.has(key))return {...fixture.receipts.get(key),replayed:true};
     fixture.binding=fresh(options.body.display_name);const result={binding:fixture.binding,replayed:false};fixture.receipts.set(key,result);
     if(fixture.failCreate){fixture.failCreate=false;throw new Error('RESPONSE_LOST');}return result;
   }
   if(path==='/kakao-archive/source-bindings/'+bindingId)return fixture.binding;
+  if(path==='/kakao-archive/source-bindings/'+otherId)return fixture.other;
   if(path==='/kakao-archive/source-bindings/'+bindingId+'/commands'){
     const key=options.headers['Idempotency-Key'];if(fixture.receipts.has(key))return {...fixture.receipts.get(key),replayed:true};
     if(fixture.staleRetire){fixture.staleRetire=false;fixture.binding={...fixture.binding,resource_version:2};throw Object.assign(new Error('STALE'),{code:'KAKAO_ARCHIVE_PRECONDITION_FAILED'});}
@@ -44,7 +45,7 @@ const api=async(path,options={})=>{
   throw Error('UNIMPLEMENTED_DOWNSTREAM_ROUTE:'+path);
 };
 const controller=createKakaoArchive({document,api,explainError:error=>error.code||'합성 오류',setStateStatus(el,_domain,value){el.textContent=value;}});
-fixture.controller=controller;fixture.id=bindingId;controller.install();controller.setOwner('owner-a');
+fixture.controller=controller;fixture.id=bindingId;fixture.addDuplicate=()=>{fixture.other=fresh(fixture.binding.display_name,'2');};controller.install();controller.setOwner('owner-a');
 controller.setPermissions(['kakao_archive:read','kakao_archive:collect']);await controller.open();
 `;
 const server=createServer((request,response)=>{
@@ -55,7 +56,7 @@ const server=createServer((request,response)=>{
   response.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html');response.end(content);
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-const browser=await chromium.launch({headless:true,channel:process.env.EOM_WEB_PLAYWRIGHT_CHANNEL||undefined});
+const browser=await chromium.launch({headless:true,channel:process.env.EOM_WEB_PLAYWRIGHT_CHANNEL||undefined,executablePath:process.env.EOM_WEB_PLAYWRIGHT_EXECUTABLE||undefined});
 try {
   const page=await browser.newPage({viewport:{width:1200,height:900}}),errors=[];
   page.on('pageerror',error=>errors.push(error.message));
@@ -91,8 +92,11 @@ try {
   mutations=await page.evaluate(()=>fixture.calls.filter(call=>call.method==='POST'));
   assert.equal(mutations.at(-1).headers['If-Match'],'"v1"');
   assert.equal(mutations.at(-1).body.expected_resource_version,1);
+  await page.evaluate(()=>fixture.addDuplicate());
   await page.getByRole('button',{name:'새로고침',exact:true}).click();
-  await page.getByRole('combobox',{name:'카카오 채널'}).selectOption({label:'합성 채널 <script>'});
+  const bindingSelect=page.getByRole('combobox',{name:'카카오 채널'});
+  await bindingSelect.selectOption({label:'합성 채널 <script> · 연결 1'});
+  assert.equal(await bindingSelect.locator('option').last().textContent(),'합성 채널 <script> · 연결 2');
   await page.locator('[data-kakao="retire-confirm"]').check();
   await page.evaluate(()=>{fixture.failRetire=true;});
   await page.getByRole('button',{name:'연결 준비 해제',exact:true}).click();
@@ -109,6 +113,16 @@ try {
   assert.notEqual(mutations[2].headers['Idempotency-Key'],mutations[3].headers['Idempotency-Key']);
   assert.deepEqual(mutations[3].body,mutations[4].body);
   assert.equal(await page.getByRole('button',{name:'연결 준비 해제',exact:true}).count(),0);
+  assert.deepEqual(await bindingSelect.locator('option').allTextContents(),['채널 선택','합성 채널 <script>']);
+  await page.getByText('해제한 연결 이력',{exact:true}).click();
+  await page.getByRole('button',{name:'합성 채널 <script> · 해제됨',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('[role="status"]').textContent==='연결 준비를 해제했습니다.');
+  assert.equal(await bindingSelect.inputValue(),'','viewing a retired binding must not reselect it for operation');
+  await bindingSelect.selectOption({label:'합성 채널 <script>'});
+  await page.getByRole('button',{name:'연결 준비 해제',exact:true}).waitFor();
+  assert.equal(await bindingSelect.inputValue(),'kakaobinding_'+'2'.repeat(32),'remaining identity changed');
+  await page.getByRole('button',{name:'새로고침',exact:true}).click();
+  assert.deepEqual(await bindingSelect.locator('option').allTextContents(),['채널 선택','합성 채널 <script>']);
 
   // Schema maxLength counts Unicode code points, not UTF-16 units or graphemes.
   const unicodeName='😀'.repeat(128);

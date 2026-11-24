@@ -251,7 +251,8 @@ GET/결과 열기만 재시도한다. lookup 실패로 source pin을 버리지 �
 방 version·mapping parent·학생 표시 revision을 함께 확인한다. hard reload는 확정된 DB
 상태를 다시 읽으며, 아직 응답이 확정되지 않은 변경 intent는 같은 화면 세션에서만 보존한다.
 학생·채널 이름과 변경 이유의 길이는 브라우저에서도 schema와 같은 Unicode code point 기준이다.
-동명 channel binding은 화면에서만 목록 내 연결 번호로 구분하고 실제 요청은 exact ID를
+동명 channel binding은 사용할 수 있는 연결이 둘 이상일 때만 화면에서 번호로 구분하고,
+해제한 연결은 별도 이력에 남기며 실제 요청은 exact ID를
 유지한다. 이름으로 합치거나 특정 채널명을 코드에 고정하지 않는다. MANUAL START의 확정된
 PROFILE_UNAVAILABLE 거절은 선택 수정이 가능하지만 timeout/응답 유실은 같은 intent를 유지한다.
 서버의 profile owner/fence를 UI 편의상 풀지 않는다. source는 실제 STOPPED 확인 뒤 같은

@@ -144,7 +144,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     clearDetails(); stopTimer();
   }
   function clearPrivateView() {
-    clearSelection(); bindingRows.clear(); nodes.bindings.replaceChildren();
+    clearSelection(); bindingRows.clear(); renderBindingOptions();
     nodes.bindingName.value = bindingIntent?.kind === "CREATE" && !bindingIntent.receipt ? bindingIntent.body.display_name : "";
     syncBootstrapControls();
     message(owner ? "연결을 선택해 주세요." : "로그인 후 학생 질문을 열어 주세요.");
@@ -185,6 +185,10 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     nodes.bindings = node("select"); nodes.bindings.setAttribute("aria-label", "카카오 채널");
     nodes.bindings.addEventListener("change", () => void selectBinding(nodes.bindings.value));
     bindingLabel.append(nodes.bindings);
+    nodes.retiredBindings = node("details", undefined, "kakao-binding-history");
+    nodes.retiredBindings.hidden = true;
+    nodes.retiredBindingList = node("ul");
+    nodes.retiredBindings.append(node("summary", "해제한 연결 이력"), nodes.retiredBindingList);
     nodes.connection = node("div", undefined, "kakao-connection");
     nodes.run = node("section", undefined, "kakao-run"); nodes.run.setAttribute("aria-label", "수집 진행");
     const work = node("div", undefined, "kakao-workspace");
@@ -205,7 +209,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     rooms.install(nodes.rooms);
     nodes.selectedRoomCollection = node("section", undefined, "kakao-run"); roomCollection.install(nodes.selectedRoomCollection);
     nodes.rooms.parentNode.append(nodes.selectedRoomCollection);
-    root.replaceChildren(toolbar, nodes.message, nodes.bootstrap, nodes.bindingRecovery, bindingLabel, nodes.connection, nodes.manual, nodes.captures, nodes.students, nodes.run, nodes.candidates, work, nodes.composer, publicationSection);
+    root.replaceChildren(toolbar, nodes.message, nodes.bootstrap, nodes.bindingRecovery, bindingLabel, nodes.retiredBindings, nodes.connection, nodes.manual, nodes.captures, nodes.students, nodes.run, nodes.candidates, work, nodes.composer, publicationSection);
     clearDetails(); syncBootstrapControls();
   }
 
@@ -294,15 +298,29 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
   }
 
   function renderBindingOptions(selected = "") {
+    const available = [];
     const counts = new Map(), ordinals = new Map();
-    for (const value of bindingRows.values()) counts.set(value.display_name, (counts.get(value.display_name) || 0) + 1);
-    nodes.bindings.replaceChildren(node("option", "채널 선택")); nodes.bindings.firstChild.value = "";
+    nodes.retiredBindingList.replaceChildren();
     for (const value of bindingRows.values()) {
+      if (value.state === "RETIRED") {
+        const row = node("li");
+        row.append(button(`${value.display_name} · 해제됨`, () => void selectBinding(value.source_binding_id)));
+        nodes.retiredBindingList.append(row);
+      } else {
+        available.push(value);
+        counts.set(value.display_name, (counts.get(value.display_name) || 0) + 1);
+      }
+    }
+    nodes.retiredBindings.hidden = !nodes.retiredBindingList.childElementCount;
+    if (nodes.retiredBindings.hidden) nodes.retiredBindings.open = false;
+    nodes.bindings.replaceChildren(node("option", "채널 선택")); nodes.bindings.firstChild.value = "";
+    for (const value of available) {
       const ordinal = (ordinals.get(value.display_name) || 0) + 1; ordinals.set(value.display_name, ordinal);
       const label = counts.get(value.display_name) > 1 ? `${value.display_name} · 연결 ${ordinal}` : value.display_name;
       const option = node("option", label); option.value = value.source_binding_id; nodes.bindings.append(option);
     }
-    nodes.bindings.value = selected;
+    nodes.bindings.value = bindingRows.get(selected)?.state === "RETIRED" ? "" : selected;
+    return available.length > 0;
   }
 
   async function refresh() {
@@ -320,14 +338,13 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
         rows.set(value.source_binding_id, value);
       }
       bindingRows = rows;
-      renderBindingOptions(binding?.source_binding_id || "");
+      const hasAvailable = renderBindingOptions(binding?.source_binding_id || "");
       if (page.next_cursor) message("연결 목록 일부만 표시했습니다. 현재 운영 범위의 채널을 확인해 주세요.");
       if (binding && rows.has(binding.source_binding_id)) {
-        const selected = binding.source_binding_id; nodes.bindings.value = selected;
-        await selectBinding(selected);
+        await selectBinding(binding.source_binding_id);
       } else {
         clearSelection();
-        message(rows.size ? "채널을 선택하면 대화와 질문을 확인할 수 있습니다." : "아직 연결된 채널이 없습니다. 관리자에게 채널 연결을 요청해 주세요.");
+        message(hasAvailable ? "채널을 선택하면 대화와 질문을 확인할 수 있습니다." : "사용할 수 있는 채널 연결이 없습니다.");
       }
     } catch (error) {
       if (live(token) && request === listGeneration) {
@@ -352,7 +369,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
       else if (detail.capability_state !== "VERIFIED" || detail.state !== "ACTIVE" || !detail.allowed_actions?.includes("READ_ARCHIVE")) {
         throw new Error("지원하지 않는 채널 연결 상태입니다.");
       }
-      binding = detail; nodes.bindings.value = value;
+      binding = detail; nodes.bindings.value = detail.state === "RETIRED" ? "" : value;
       await rooms.setBinding(detail);
       await manual.setBinding(detail);
       captures.setBinding(detail);
