@@ -109,6 +109,8 @@ TEXT_ONLY = AUTO_HTML.replace(
         "supervised-ambiguous",
         "supervised-open-menu",
         "supervised-hidden-photo-controls",
+        "supervised-hover-photo-control",
+        "supervised-hover-preview-obscured",
         "supervised-download-overlay-clears",
         "supervised-drawer-backdrop",
         "supervised-foreign-overlay",
@@ -315,6 +317,32 @@ def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_pat
                     body = body.replace(
                         b"id=download class=btn_save", b"id=download class=btn_save style=opacity:0"
                     )
+                if route == POPUP and receiver in {
+                    "supervised-hover-photo-control",
+                    "supervised-hover-preview-obscured",
+                }:
+                    body = (
+                        body.replace(
+                            b"</head>",
+                            b"<style>.set_chat{position:relative}.link_pic{display:inline-block}"
+                            b".thumb_g{width:100px;height:60px}#download{opacity:0}"
+                            b".link_pic:hover~#download{opacity:1}"
+                            b"#preview-cover{position:absolute;top:0;left:0;width:100px;height:60px}"
+                            b"</style></head>",
+                        )
+                        .replace(
+                            b"<a class=link_pic>",
+                            b'<a class=link_pic onclick="window.danger++" '
+                            b'onpointerenter="window.previewMoves++">',
+                            1,
+                        )
+                        .replace(b"window.danger=0;", b"window.danger=0;window.previewMoves=0;")
+                    )
+                    if receiver == "supervised-hover-preview-obscured":
+                        body = body.replace(
+                            b"<a id=download",
+                            b'<div id=preview-cover onclick="window.danger++"></div><a id=download',
+                        )
                 if route == POPUP and receiver == "supervised-csv-button-unavailable":
                     body = body.replace("대화 내보내기".encode(), "다른 메뉴".encode())
                 if route == POPUP and receiver == "supervised-photo-unassociated":
@@ -564,11 +592,17 @@ async def visible_manual(sdk, root, manager, fence):
    assert observed==('FILES_RECEIVED',True,6,9,8,0),observed
    latest=(manager.run/receipt.csv_capture_id/'payload.bin').read_bytes()
    assert latest==b'DATE,USER,MESSAGE'+bytes([10])
-  elif scenario=='supervised-hidden-photo-controls':
+  elif scenario in {'supervised-hidden-photo-controls','supervised-hover-preview-obscured'}:
    outcome=(receipt.state,bool(receipt.csv_capture_id),len(receipt.photo_capture_ids),
             receipt.unresolved_photo_count,len(records))
-   assert outcome==('FILES_RECEIVED',True,0,1,2),outcome
+   assert outcome==('FILES_RECEIVED',True,0,1,1),outcome
    assert 'refused_photos=1' in detail.read_text()
+   if scenario=='supervised-hover-preview-obscured':
+    assert 'photo_guards=KAKAO_GUARD_PHOTO_PREVIEW_UNAVAILABLE:1' in detail.read_text()
+    assert await page.evaluate('window.previewMoves')==0
+    await page.locator('#preview-cover').evaluate('(node)=>node.remove()')
+   else:
+    assert 'photo_guards=KAKAO_GUARD_PHOTO_CONTROL_STILL_HIDDEN:1' in detail.read_text()
    assert await page.locator('#menu').is_hidden()
    assert (manager.run/receipt.csv_capture_id/'payload.bin').is_file()
    await page.locator('#download').evaluate("(node)=>node.style.opacity='1'")
@@ -615,6 +649,9 @@ async def visible_manual(sdk, root, manager, fence):
     if scenario=='supervised-drawer-backdrop':
      assert await page.evaluate('window.backdropClicks')==1
      assert await page.locator('#menu').is_hidden()
+    if scenario=='supervised-hover-photo-control':
+     assert await page.evaluate('window.previewMoves')==1
+     await page.locator('#download').evaluate("(node)=>node.style.opacity='1'")
   # The normal listener accepts the next user-initiated fixture download on the same window.
   await page.evaluate("document.querySelector('#menu').hidden=true")
   async with page.expect_download(timeout=10000) as pending:

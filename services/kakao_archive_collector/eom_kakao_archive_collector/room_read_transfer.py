@@ -55,7 +55,7 @@ class CompletedUnassociatedPhoto(BrowserRuntimeError):
     """An observed direct photo transfer ended, but its bytes cannot be assigned."""
 
 
-class RefusedPhotoAction(BrowserRuntimeError):
+class RefusedPhotoAction(RoomReadActionRefused):
     """The photo was not clicked and no download event was observed."""
 
 
@@ -156,7 +156,7 @@ async def receive_room_transfer(
             )
         except RoomReadActionRefused as error:
             if image and not received.done() and download_page_path(page) == path:
-                raise RefusedPhotoAction(error.code) from None
+                raise RefusedPhotoAction(error.code, guard=error.guard) from None
             raise
         try:
             download, match = await asyncio.wait_for(asyncio.shield(received), _EVENT_SECONDS)

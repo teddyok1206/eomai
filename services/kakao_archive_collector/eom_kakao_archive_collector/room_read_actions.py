@@ -25,6 +25,8 @@ _GUARD_REFUSALS = frozenset(
         "CONTROL_NOT_FOUND",
         "CONTROL_DISABLED",
         "CONTROL_OBSCURED",
+        "PHOTO_PREVIEW_UNAVAILABLE",
+        "PHOTO_CONTROL_STILL_HIDDEN",
     }
 )
 
@@ -34,6 +36,7 @@ class RoomReadAction(StrEnum):
     CLOSE_EXPORT_MENU = "CLOSE_EXPORT_MENU"
     CLOSE_EXPORT_BACKDROP = "CLOSE_EXPORT_BACKDROP"
     EXPORT_CSV = "EXPORT_CSV"
+    PREPARE_IMAGE = "PREPARE_IMAGE"
     DOWNLOAD_IMAGE = "DOWNLOAD_IMAGE"
 
 
@@ -46,13 +49,15 @@ class RoomReadActionRefused(BrowserRuntimeError):
 
     def __init__(self, code: str, *, guard: str | None = None) -> None:
         super().__init__(code)
-        self.guard_code = f"KAKAO_GUARD_{guard}" if guard in _GUARD_REFUSALS else None
+        self.guard = guard if guard in _GUARD_REFUSALS else None
+        self.guard_code = f"KAKAO_GUARD_{self.guard}" if self.guard else None
 
 
 @dataclass(frozen=True, slots=True)
 class RoomReadActivation:
     triggered: bool
     photo_url_digests: frozenset[str] = field(default_factory=frozenset, repr=False)
+    photo_hover: tuple[float, float] | None = field(default=None, repr=False)
 
 
 # Provider structure actually observed on a real popup. There is no click by a
@@ -81,6 +86,7 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
   const shownRoom = popup.getAttribute('data-chat-id');
   if (shownRoom !== null && shownRoom !== room) return 'ROOM_CONTEXT';
   const key = /^[A-Za-z0-9_-]{1,128}$/;
+  const photoAction = action === 'DOWNLOAD_IMAGE' || action === 'PREPARE_IMAGE';
   const links = [];
   let verifiedLinks = 0;
   for (const link of popup.querySelectorAll('.item_chat .set_chat a.btn_save')) {
@@ -98,11 +104,13 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
     // The room witness is a typed path in the rendered bubble, not whether its
     // download button happens to be transparent while the mouse is away.
     verifiedLinks++;
-    if (action === 'DOWNLOAD_IMAGE' && !url.search && !url.hash && visible(link) &&
+    if (photoAction && !url.search && !url.hash &&
         !bubble.querySelector('.box_package, .link_pic_temp') &&
         bubble.querySelectorAll('a.link_pic').length === 1 &&
         bubble.querySelectorAll('a.btn_save').length === 1 &&
-        bubble.querySelector('a.link_pic img.thumb_g')) links.push({link, path:url.pathname});
+        bubble.querySelectorAll('a.link_pic img.thumb_g').length === 1) {
+      links.push({link, path:url.pathname, preview:bubble.querySelector('a.link_pic')});
+    }
   }
   if (!verifiedLinks && shownRoom === null) return 'ROOM_EVIDENCE';
   const menus = () => Array.from(document.querySelectorAll('.menu_side_type2')).filter(visible);
@@ -117,6 +125,13 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
   const headerMenu = () => unique(popup,
     '.popup_head .area_util button.btn_tooltip.btn_util.btn_menu');
   const allMenus = menus();
+  const hitCenter = node => {
+    const box = node.getBoundingClientRect();
+    if (!box.width || !box.height) return null;
+    const x = box.left + box.width/2, y = box.top + box.height/2;
+    const hit = document.elementFromPoint(x, y);
+    return hit && node.contains(hit) ? [x, y] : null;
+  };
   const backdropClose = action === 'CLOSE_EXPORT_BACKDROP';
   const closing = action === 'CLOSE_EXPORT_MENU' || backdropClose;
   let target = null;
@@ -137,10 +152,19 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
   } else if (action === 'EXPORT_CSV') {
     if (allMenus.length !== 1) return 'MENU_STATE';
     target = exportButton(allMenus[0]);
-  } else if (action === 'DOWNLOAD_IMAGE') {
+  } else if (photoAction) {
     if (allMenus.length !== 0) return 'MENU_STATE';
     const found = links.filter(entry => entry.path === image);
     if (found.length !== 1) return 'CONTROL_NOT_FOUND';
+    if (action === 'PREPARE_IMAGE') {
+      if (visible(found[0].link)) return 'PHOTO_READY';
+      const preview = found[0].preview;
+      if (!visible(preview)) return 'PHOTO_PREVIEW_UNAVAILABLE';
+      preview.scrollIntoView({block:'center', inline:'nearest', behavior:'instant'});
+      const point = hitCenter(preview);
+      if (!visible(preview) || !point) return 'PHOTO_PREVIEW_UNAVAILABLE';
+      return ['PHOTO_HOVER', ...point];
+    }
     target = found[0].link;
   } else return 'UNAVAILABLE';
 
@@ -149,7 +173,9 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
       (target instanceof HTMLButtonElement &&
        (target.disabled || target.form || target.type === 'reset')))
     return 'CONTROL_DISABLED';
-  if (!backdropClose) target.scrollIntoView({block:'center', inline:'nearest', behavior:'instant'});
+  // Keep the photo preview under the pointer if the revealed control is already reachable.
+  if (!backdropClose && !(photoAction && hitCenter(target)))
+    target.scrollIntoView({block:'center', inline:'nearest', behavior:'instant'});
   const box = target.getBoundingClientRect();
   if (!box.width || !box.height || !visible(target)) return 'CONTROL_OBSCURED';
   if (backdropClose) {
@@ -162,10 +188,7 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
       [l, t, r, Math.min(b, panel.top)], [l, Math.max(t, panel.bottom), r, b]];
     if (!strips.some(([x1,y1,x2,y2]) => x2 > x1 && y2 > y1 &&
         document.elementFromPoint((x1+x2)/2, (y1+y2)/2) === target)) return 'CONTROL_OBSCURED';
-  } else {
-    const hit = document.elementFromPoint(box.left + box.width/2, box.top + box.height/2);
-    if (!hit || !target.contains(hit)) return 'CONTROL_OBSCURED';
-  }
+  } else if (!hitCenter(target)) return 'CONTROL_OBSCURED';
   const photoUrls = () => {
     if (action !== 'DOWNLOAD_IMAGE' || !globalThis.crypto?.subtle) return [];
     const selected = target.closest('.set_chat')?.querySelector('a.link_pic');
@@ -237,7 +260,8 @@ async def activate_room_read_action(
         or not isinstance(room_key, str)
         or _KEY.fullmatch(channel_key) is None
         or _KEY.fullmatch(room_key) is None
-        or (action is RoomReadAction.DOWNLOAD_IMAGE) != (image_path is not None)
+        or (action in {RoomReadAction.DOWNLOAD_IMAGE, RoomReadAction.PREPARE_IMAGE})
+        != (image_path is not None)
         or (
             image_path is not None
             and (not isinstance(image_path, str) or _IMAGE.fullmatch(image_path) is None)
@@ -263,12 +287,22 @@ async def activate_room_read_action(
     except Exception:
         # The remote evaluation may have reached the click before transport failure.
         raise BrowserRuntimeError("KAKAO_ROOM_READ_ACTION_UNCERTAIN") from None
-    if response == "TRIGGERED":
+    if response == "TRIGGERED" and action is not RoomReadAction.PREPARE_IMAGE:
         return RoomReadActivation(True)
     if isinstance(response, str) and (response == "UNAVAILABLE" or response in _GUARD_REFUSALS):
         raise RoomReadActionRefused("KAKAO_ROOM_READ_ACTION_UNAVAILABLE", guard=response)
     if response == "ALREADY_OPEN" and action is RoomReadAction.OPEN_EXPORT_MENU:
         return RoomReadActivation(False)
+    if action is RoomReadAction.PREPARE_IMAGE:
+        if response == "PHOTO_READY":
+            return RoomReadActivation(False)
+        if (
+            isinstance(response, list)
+            and len(response) == 3
+            and response[0] == "PHOTO_HOVER"
+            and all(type(value) in {int, float} and 0 <= value < 32768 for value in response[1:])
+        ):
+            return RoomReadActivation(False, photo_hover=(response[1], response[2]))
     if action in {RoomReadAction.CLOSE_EXPORT_MENU, RoomReadAction.CLOSE_EXPORT_BACKDROP}:
         if response == "ALREADY_CLOSED":
             return RoomReadActivation(False)

@@ -62,9 +62,10 @@ async def fetch(page, workspace, *, image=False):
         RoomReadAction.OPEN_EXPORT_MENU,
         RoomReadAction.CLOSE_EXPORT_MENU,
         RoomReadAction.CLOSE_EXPORT_BACKDROP,
+        RoomReadAction.PREPARE_IMAGE,
     ],
 )
-def test_menu_actions_cannot_enter_transfer_receiver(workspace, action):
+def test_actions_without_download_cannot_enter_transfer_receiver(workspace, action):
     incoming, destination = workspace
     page = Page()
     with pytest.raises(BrowserRuntimeError, match="READ_ACTION_INVALID"):

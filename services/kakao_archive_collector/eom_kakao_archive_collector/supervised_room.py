@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import pwd
+from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -31,12 +32,18 @@ from .manual_observation import download_page_path
 from .open_room_capture import visible_photo_plan
 from .profile import BrowserRuntimeError, read_protected
 from .remote_input import InputSnapshot, XvncInputControl
-from .room_read_actions import RoomReadAction, RoomReadActionRefused, trigger_room_read_action
+from .room_read_actions import (
+    RoomReadAction,
+    RoomReadActionRefused,
+    activate_room_read_action,
+    trigger_room_read_action,
+)
 from .room_read_transfer import RefusedPhotoAction, RoomTransferPage, observe_room_document
 from .supervisor import REQUEST
 
 _MENU_OBSCURED_WAIT_SECONDS = 7.0
 _MENU_RECHECK_SECONDS = 0.25
+_PHOTO_HOVER_SETTLE_SECONDS = 0.2
 _UNCERTAIN = frozenset({"KAKAO_ROOM_READ_ACTION_UNCERTAIN", "KAKAO_ROOM_TRANSFER_UNCERTAIN"})
 _DIAGNOSTIC_CODES = _UNCERTAIN | {
     "ROOM_NOT_OPEN",
@@ -65,7 +72,14 @@ type _Phase = Literal[
 ]
 
 
+class _Mouse(Protocol):
+    async def move(self, x: float, y: float) -> None: ...
+
+
 class _Page(RoomTransferPage, Protocol):
+    @property
+    def mouse(self) -> _Mouse: ...
+
     async def bring_to_front(self) -> None: ...
 
 
@@ -84,7 +98,7 @@ class _Receipts:
     phase: _Phase = "INPUT_CONTROL"
     targets: int = 0
     unresolved: int = 0
-    refused_photos: int = 0
+    photo_refusals: Counter[str] = field(default_factory=Counter)
     unassigned_photo: bool = False
     photos: list[str] = field(default_factory=list)
     csv: str | None = None
@@ -119,6 +133,41 @@ async def _open_room(
     if len(matches) != 1:
         raise BrowserRuntimeError("ROOM_NOT_OPEN")
     return matches[0]
+
+
+async def _prepare_photo(
+    page: _Page, start: SupervisedRoomStart, path: str, target: str, check: Callable[[], None]
+) -> None:
+    async def probe() -> tuple[float, float] | None:
+        check()
+        activation = await activate_room_read_action(
+            page,
+            RoomReadAction.PREPARE_IMAGE,
+            channel_key=start.channel_key,
+            room_key=start.room_key,
+            image_path=target,
+            expected_path=path,
+        )
+        return activation.photo_hover
+
+    point = await probe()
+    if point is None:
+        return
+    check()
+    if download_page_path(page) != path:
+        raise RoomReadActionRefused("KAKAO_ROOM_READ_ACTION_UNAVAILABLE", guard="ROOM_CONTEXT")
+    try:
+        # This is a pointer move on a verified thumbnail, never a coordinate click.
+        await asyncio.wait_for(page.mouse.move(*point), timeout=1)
+    except Exception:
+        raise RoomReadActionRefused(
+            "KAKAO_ROOM_READ_ACTION_UNAVAILABLE", guard="PHOTO_PREVIEW_UNAVAILABLE"
+        ) from None
+    await asyncio.sleep(_PHOTO_HOVER_SETTLE_SECONDS)
+    if await probe() is not None:
+        raise RoomReadActionRefused(
+            "KAKAO_ROOM_READ_ACTION_UNAVAILABLE", guard="PHOTO_CONTROL_STILL_HIDDEN"
+        )
 
 
 async def _read(
@@ -189,6 +238,12 @@ async def _read(
         if not downloads.has_capacity():
             break
         try:
+            await _prepare_photo(page, start, path, target, check)
+        except RoomReadActionRefused as error:
+            receipts.photo_refusals[_diagnostic_code(error)] += 1
+            continue
+        check()
+        try:
             receipt = await downloads.capture_from_reserved_page(
                 RoomReadAction.DOWNLOAD_IMAGE,
                 channel_key=start.channel_key,
@@ -196,8 +251,8 @@ async def _read(
                 expected_path=path,
                 image_path=target,
             )
-        except RefusedPhotoAction:
-            receipts.refused_photos += 1
+        except RefusedPhotoAction as error:
+            receipts.photo_refusals[_diagnostic_code(error)] += 1
             continue
         if receipt is None:
             receipts.unassigned_photo = True
@@ -340,14 +395,18 @@ class SupervisedRoomDriver:
             unresolved_photo_count=receipts.unresolved + receipts.targets - len(receipts.photos),
         )
         self._write(result_name, result.encoded())
-        if diagnostic or receipts.refused_photos or receipts.unassigned_photo:
+        if diagnostic or receipts.photo_refusals or receipts.unassigned_photo:
             # Operational detail only; never needed for authorization or receipt recovery.
+            guards = ",".join(
+                f"{code}:{count}" for code, count in sorted(receipts.photo_refusals.items())
+            )
+            detail = f" photo_guards={guards}" if guards else ""
             with suppress(OSError):
                 write_capture_receipt(
                     self.downloads.run / (start.file_key + ".diagnostic.txt"),
                     f"phase={receipts.phase} code={diagnostic or 'NONE'} "
-                    f"refused_photos={receipts.refused_photos} "
-                    f"unassigned_photo={int(receipts.unassigned_photo)}\n".encode("ascii"),
+                    f"refused_photos={sum(receipts.photo_refusals.values())} "
+                    f"unassigned_photo={int(receipts.unassigned_photo)}{detail}\n".encode("ascii"),
                 )
         if not handback and not self.stopping.is_set():
             raise BrowserRuntimeError("KAKAO_SUPERVISED_HAND_BACK_UNCONFIRMED")
