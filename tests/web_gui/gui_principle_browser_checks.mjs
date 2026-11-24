@@ -23,7 +23,7 @@ try {
   await page.goto('https://design.invalid/studio/');
   await page.waitForFunction(() => window.ready);
   const views = await page.locator('.view').evaluateAll(nodes => nodes.map(node => node.dataset.view));
-  assert.deepEqual([...views].sort(), ['excel', 'chat', 'kakao-archive', 'workflow', 'request', 'item', 'item-db', 'hwpx', 'control', 'admin-settings', 'account', 'learning', 'knowledge', 'knowledge-quality', 'explorer', 'quality-review', 'pdf-review', 'support', 'dashboard'].sort());
+  assert.deepEqual([...views].sort(), ['excel', 'chat', 'kakao-archive', 'workflow', 'request', 'multi-generate', 'item', 'item-db', 'hwpx', 'control', 'admin-settings', 'account', 'learning', 'knowledge', 'knowledge-quality', 'explorer', 'quality-review', 'pdf-review', 'support', 'dashboard'].sort());
   const icons = await page.locator('.navigation .nav-item').evaluateAll(nodes => nodes.map(node => {
     const icon = node.querySelector('svg.nav-icon');
     const style = icon && getComputedStyle(icon);

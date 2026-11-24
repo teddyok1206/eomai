@@ -6,6 +6,7 @@ from typing import Any, cast, get_args
 
 from eom_api_contracts import HwpxBuildState, HwpxCapabilityState
 from eom_item_registry import ItemRevisionState
+from eom_kakao_archive_contracts.capture import CollectionState
 from eom_web_gui.contracts import (
     AssessmentLearningBatchStatus,
     AssessmentLearningCorpusStatusV2,
@@ -48,6 +49,7 @@ def test_kakao_bootstrap_states_do_not_claim_collection_is_ready() -> None:
     states = _vocabulary()["domains"]["kakao_archive"]["states"]
     assert set(states) == {
         "DRAFT",
+        "ACTIVE",
         "RETIRED",
         "NOT_VERIFIED",
         "UNREVIEWED",
@@ -66,6 +68,16 @@ def test_kakao_bootstrap_states_do_not_claim_collection_is_ready() -> None:
     assert states["CONFIRMED"]["label"] == "질문 확인 완료"
     assert states["EXCLUDED"]["tone"] == "neutral"
     assert _vocabulary()["errors"]["KAKAO_ARCHIVE_PRECONDITION_FAILED"]["action"]
+
+
+def test_kakao_collection_displays_collection_status_not_pdf_status() -> None:
+    domains = _vocabulary()["domains"]
+    states = domains["kakao_collection"]["states"]
+    assert set(states) == set(get_args(CollectionState))
+    assert states["COMPLETED"]["label"] == "수집 완료"
+    assert states["PARTIAL"]["tone"] == "warning"
+    assert states["AUTH_REQUIRED"]["label"] == "카카오 로그인 필요"
+    assert domains["kakao_archive"]["states"]["COMPLETED"]["label"] == "PDF 준비 완료"
 
 
 def test_domain_specific_states_are_human_readable() -> None:

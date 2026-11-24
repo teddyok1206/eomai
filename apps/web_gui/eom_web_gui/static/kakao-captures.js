@@ -168,7 +168,8 @@ export function createKakaoCaptures({document, api, explainError, onConfirmed = 
     nodes.checkPhoto = button("사진 위치 확인", () => void checkPhoto());
     nodes.photoStatus = node("p", undefined, "form-message"); nodes.photoStatus.setAttribute("role", "status");
     nodes.photoForm.append(nodes.checkPhoto, node("p", "같은 카카오 로그인 회차에서 받은 대화 CSV와 사진을 골라 주세요.", "muted-label"), nodes.photoStatus);
-    root.replaceChildren(node("h3", "받은 자료 확인"), nodes.message, nodes.refresh, nodes.list, nodes.photoForm, nodes.form, nodes.recovery); clear();
+    const header = node("div", undefined, "kakao-panel-header"); header.append(node("h2", "받은 자료 확인"), nodes.refresh);
+    root.replaceChildren(header, nodes.message, nodes.list, nodes.photoForm, nodes.form, nodes.recovery); clear();
   }
   function setOwner(value) { if (owner === value) return; owner = value || null; roles.clear(); permissions.clear(); binding = null; intent = null; pending = false; generation++; clear(); }
   function setRoles(values) { roles = new Set(values); generation++; clear(); }

@@ -14,6 +14,7 @@ const ACTIVE_RUNS = new Set(["QUEUED", "INVENTORY", "COLLECTING", "RECONCILING"]
 const MAX_PAGE = 100;
 const BINDING_ID = /^kakaobinding_[a-f0-9]{32}$/;
 const POLICY_ID = /^kakaopolicyrev_[a-f0-9]{32}$/;
+const WORK_AREAS = [["collection", "대화 수집"], ["questions", "질문 검토"], ["pdf", "학생별 PDF"]];
 const DENIED_RESOURCE_CODES = new Set(["PERMISSION_DENIED", "KAKAO_ARCHIVE_PERMISSION_DENIED", "HTTP_403", "HTTP_404", "HTTP_410",
   "KAKAO_ARCHIVE_RESOURCE_NOT_FOUND", "KAKAO_ARCHIVE_RESOURCE_STALE", "API_PRECONDITION_FAILED"]);
 
@@ -58,11 +59,16 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
   let permissions = new Set(), roles = new Set(), binding = null, run = null, currentRoom = null;
   let collectionIntent = null, collectionPending = false, bindingRows = new Map();
   let bindingIntent = null, bindingPending = false;
-  let questionRows = new Map();
+  let selectedArea = "collection", openedQuestion = null;
+  const questionRows = new Map(), questionButtons = new Map(), areas = new Map();
   const nodes = {};
   const students = createKakaoStudents({document, api, explainError});
   const manual = createKakaoManual({document, api, explainError, schedule, unschedule});
-  const publications = createKakaoPublications({document, api, explainError, setStateStatus, schedule, unschedule});
+  const publications = createKakaoPublications({document, api, explainError, setStateStatus, schedule, unschedule,
+    onSelectionChange: count => {
+      nodes.pdfCount.textContent = count ? `질문 ${count}개` : "";
+      nodes.pdfCount.hidden = !count;
+    }});
   const composer = createKakaoQuestionComposer({document, api, explainError,
     captureView: () => ({generation, detailGeneration, currentRoom}), onSaved: async (result, view) => {
     const unchanged = () => view.generation === generation && view.detailGeneration === detailGeneration && view.currentRoom === currentRoom;
@@ -74,7 +80,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     return await openQuestion(result.outputs[0].question_id, result.outputs[0].question_revision_id) === true;
   }});
   const candidates = createKakaoQuestionCandidates({document, api, explainError,
-    onOpen: reference => openQuestion(reference.question_id, reference.question_revision_id),
+    onOpen: reference => openQuestion(reference.question_id, reference.question_revision_id, true),
     onSaved: async question => {
       const token = generation, room = currentRoom;
       if (!live(token) || question.source_binding_id !== binding?.source_binding_id || question.room_id !== room) return false;
@@ -86,7 +92,9 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
   const rooms = createKakaoRooms({document, api, explainError, onClear: () => roomCollection.setScope(null, null, null, false), onSelect: row => {
     if (!active || !readReady() || row.source_binding_id !== binding?.source_binding_id) return;
     roomCollection.setScope(owner, binding, row, mayManage());
-    const token = generation; currentRoom = row.room_id; clearDetails(); questionRows.clear(); candidates.setRoom(row);
+    const token = generation; currentRoom = row.room_id; clearDetails(); questionRows.clear(); questionButtons.clear(); candidates.setRoom(row);
+    nodes.questionScope.textContent = row.display_name;
+    nodes.questionFeedback.textContent = "";
     empty(nodes.questions, "이 대화방의 질문을 불러오고 있습니다.");
     void loadQuestions(token).catch(error => { if (live(token)) message(explainError(error), true); });
   }});
@@ -111,9 +119,9 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     nodes.message.textContent = text;
     nodes.message.className = `form-message${error ? " error" : ""}`;
   }
-  function status(value) {
+  function status(value, domain = "kakao_archive") {
     const badge = node("span", "상태 확인 필요", "status-badge");
-    if (setStateStatus) setStateStatus(badge, "kakao_archive", value);
+    if (setStateStatus) setStateStatus(badge, domain, value);
     else badge.dataset.rawState = value;
     return badge;
   }
@@ -129,17 +137,21 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
   function stopTimer() { if (timer !== null) unschedule(timer); timer = null; }
   function clearDetails() {
     detailGeneration++;
+    markQuestion(null);
     nodes.detail.replaceChildren(node("p", "질문을 선택하면 원문과 사진을 확인할 수 있습니다.", "empty-state"));
   }
   function clearSelection() {
     binding = null; run = null; currentRoom = null; runGeneration++; questionListGeneration++;
-    void rooms.setBinding(null); questionRows.clear();
+    void rooms.setBinding(null); questionRows.clear(); questionButtons.clear();
     void manual.setBinding(null);
     captures.setBinding(null);
     void publications.setBinding(null);
     composer.setBinding(null);
     candidates.setBinding(null);
-    nodes.connection.replaceChildren(); nodes.run.replaceChildren();
+    nodes.workflow.hidden = true;
+    nodes.connection.replaceChildren(); nodes.bindingRetirement.replaceChildren(); nodes.bindingTechnical.replaceChildren();
+    nodes.collectionAction.replaceChildren(); nodes.run.replaceChildren();
+    nodes.questionScope.textContent = "채널 전체"; nodes.questionFeedback.textContent = "";
     nodes.questions.replaceChildren();
     clearDetails(); stopTimer();
   }
@@ -160,6 +172,53 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
   }
   function empty(target, text) { target.replaceChildren(node("p", text, "empty-state")); }
 
+  // These are views over the same mounted controllers, not collection or review states.
+  function showArea(name, moveFocus = false) {
+    selectedArea = name;
+    for (const [key, {tab, panel}] of areas) {
+      const selected = key === name;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      panel.hidden = !selected;
+    }
+    if (moveFocus) areas.get(name).tab.focus();
+  }
+
+  function installWorkAreas() {
+    nodes.workflow = node("div", undefined, "kakao-workflow"); nodes.workflow.hidden = true;
+    const tabs = node("div", undefined, "kakao-tabs");
+    tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "KakaoTalk 작업");
+    for (const [index, [key, title]] of WORK_AREAS.entries()) {
+      const tab = button(title, () => showArea(key), "kakao-tab");
+      tab.id = `kakao-${key}-tab`; tab.setAttribute("role", "tab");
+      tab.dataset.guideKey = `kakao:${key}`;
+      const panel = node("div", undefined, "kakao-tab-panel");
+      panel.id = `kakao-${key}-panel`; panel.setAttribute("role", "tabpanel"); panel.setAttribute("aria-labelledby", tab.id);
+      tab.setAttribute("aria-controls", panel.id);
+      tab.addEventListener("keydown", event => {
+        const last = WORK_AREAS.length - 1;
+        const next = ({ArrowLeft: index ? index - 1 : last, ArrowRight: index === last ? 0 : index + 1, Home: 0, End: last})[event.key];
+        if (!Number.isInteger(next)) return;
+        event.preventDefault(); showArea(WORK_AREAS[next][0], true);
+      });
+      areas.set(key, {tab, panel}); tabs.append(tab);
+    }
+    nodes.pdfCount = node("span", undefined, "kakao-tab-count");
+    nodes.pdfCount.id = "kakao-pdf-selection-count"; nodes.pdfCount.hidden = true;
+    const pdfTab = areas.get("pdf").tab;
+    pdfTab.setAttribute("aria-label", "학생별 PDF"); pdfTab.setAttribute("aria-describedby", nodes.pdfCount.id);
+    pdfTab.append(nodes.pdfCount);
+    nodes.workflow.append(tabs, ...[...areas.values()].map(({panel}) => panel));
+    showArea(selectedArea);
+  }
+
+  function workPanel(title, className) {
+    const section = node("section", undefined, `panel kakao-panel ${className}`);
+    const heading = node("h2", title); heading.id = `${className}-title`; heading.tabIndex = -1;
+    section.setAttribute("aria-labelledby", heading.id); section.append(heading);
+    return {section, heading};
+  }
+
   function install() {
     if (installed) return;
     root ||= document.querySelector("#kakao-archive-root");
@@ -167,9 +226,11 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     installed = true; root.classList.add("kakao-archive");
     const toolbar = node("div", undefined, "kakao-toolbar");
     nodes.refresh = button("새로고침", () => void Promise.all([refresh(), students.refresh()]));
+    nodes.refresh.dataset.guideKey = "kakao:refresh";
     const heading = node("h1", "KakaoTalk"); heading.id = "kakao-archive-title";
     toolbar.append(heading, nodes.refresh);
     nodes.message = node("p", "로그인 후 학생 질문을 열어 주세요.", "form-message");
+    nodes.message.id = "kakao-channel-status";
     nodes.message.setAttribute("role", "status"); nodes.message.setAttribute("aria-live", "polite");
     nodes.bootstrap = node("form", undefined, "kakao-bootstrap");
     nodes.bootstrap.setAttribute("aria-label", "채널 연결 준비");
@@ -178,11 +239,12 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     nodes.bindingName.required = true; nodes.bindingName.autocomplete = "off"; nameLabel.append(nodes.bindingName);
     nodes.createBinding = node("button", "연결 준비 저장", "button secondary"); nodes.createBinding.type = "submit";
     nodes.bootstrap.append(nameLabel, nodes.createBinding,
-      node("p", "채널 이름만 저장합니다. 아직 카카오에 로그인하거나 대화를 가져오지 않습니다.", "muted-label"));
+      node("p", "채널 이름만 저장합니다. 로그인이나 대화 수집은 별도로 시작합니다.", "muted-label"));
     nodes.bootstrap.addEventListener("submit", event => { event.preventDefault(); void createBinding(); });
     nodes.bindingRecovery = node("div", undefined, "kakao-binding-recovery");
     const bindingLabel = node("label", "카카오 채널", "kakao-binding");
     nodes.bindings = node("select"); nodes.bindings.setAttribute("aria-label", "카카오 채널");
+    nodes.bindings.dataset.guideKey = "kakao:channel";
     nodes.bindings.addEventListener("change", () => void selectBinding(nodes.bindings.value));
     bindingLabel.append(nodes.bindings);
     nodes.retiredBindings = node("details", undefined, "kakao-binding-history");
@@ -190,36 +252,67 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     nodes.retiredBindingList = node("ul");
     nodes.retiredBindings.append(node("summary", "해제한 연결 이력"), nodes.retiredBindingList);
     nodes.connection = node("div", undefined, "kakao-connection");
-    nodes.run = node("section", undefined, "kakao-run"); nodes.run.setAttribute("aria-label", "수집 진행");
-    const work = node("div", undefined, "kakao-workspace");
-    for (const [name, title] of [["rooms", "대화방"], ["questions", "질문 목록"], ["detail", "질문 검토"]]) {
-      const section = node("section", undefined, `kakao-${name}`);
-      section.setAttribute("aria-label", title); section.append(node("h3", title));
-      nodes[name] = node("div"); nodes[name].dataset.kakao = name; section.append(nodes[name]); work.append(section);
-    }
-    const publicationSection = node("section", undefined, "kakao-publications");
-    publicationSection.setAttribute("aria-label", "만든 자료"); publicationSection.append(node("h3", "만든 자료"));
-    nodes.packets = node("div"); publicationSection.append(nodes.packets);
-    publications.install(nodes.packets);
+    nodes.bindingRetirement = node("div", undefined, "kakao-binding-retirement");
+    nodes.bindingTechnical = node("div");
+    nodes.bindingSettings = node("details", undefined, "kakao-settings");
+    const bindingSummary = node("summary", "연결 관리"); bindingSummary.id = "kakao-binding-settings";
+    bindingSummary.dataset.guideKey = "kakao:channel";
+    nodes.bindingSettings.append(bindingSummary, nodes.bootstrap, nodes.bindingRetirement, nodes.retiredBindings, nodes.bindingTechnical);
     nodes.students = node("section"); students.install(nodes.students);
-    nodes.manual = node("section"); manual.install(nodes.manual);
-    nodes.captures = node("section"); captures.install(nodes.captures);
-    nodes.composer = node("section", undefined, "kakao-question-composer"); composer.install(nodes.composer);
-    nodes.candidates = node("section", undefined, "kakao-question-candidates"); candidates.install(nodes.candidates);
+    nodes.studentSettings = node("details", undefined, "kakao-settings");
+    const studentSummary = node("summary", "학생 관리"); studentSummary.id = "kakao-student-settings";
+    studentSummary.dataset.guideKey = "kakao:students";
+    nodes.studentSettings.append(studentSummary, nodes.students);
+    const context = node("section", undefined, "panel kakao-context"); context.setAttribute("aria-label", "채널 선택과 관리");
+    const contextBar = node("div", undefined, "kakao-context-bar"), management = node("div", undefined, "kakao-management");
+    management.append(nodes.bindingSettings, nodes.studentSettings);
+    contextBar.append(bindingLabel, nodes.connection, management);
+    context.append(contextBar, nodes.message, nodes.bindingRecovery);
+
+    installWorkAreas();
+    const collection = areas.get("collection").panel;
+    nodes.collectionAction = node("div", undefined, "kakao-collection-action");
+    nodes.run = node("section", undefined, "panel kakao-panel kakao-run"); nodes.run.setAttribute("aria-label", "수집 진행");
+    nodes.manual = node("section", undefined, "panel kakao-panel"); manual.install(nodes.manual);
+    nodes.captures = node("section", undefined, "panel kakao-panel"); captures.install(nodes.captures);
+    const roomPanel = workPanel("대화방", "kakao-rooms");
+    nodes.rooms = node("div"); nodes.rooms.dataset.kakao = "rooms";
     rooms.install(nodes.rooms);
     nodes.selectedRoomCollection = node("section", undefined, "kakao-run"); roomCollection.install(nodes.selectedRoomCollection);
-    nodes.rooms.parentNode.append(nodes.selectedRoomCollection);
-    root.replaceChildren(toolbar, nodes.message, nodes.bootstrap, nodes.bindingRecovery, bindingLabel, nodes.retiredBindings, nodes.connection, nodes.manual, nodes.captures, nodes.students, nodes.run, nodes.candidates, work, nodes.composer, publicationSection);
+    roomPanel.section.append(nodes.rooms, nodes.selectedRoomCollection);
+    const collectionGrid = node("div", undefined, "kakao-collection-grid");
+    collectionGrid.append(roomPanel.section, nodes.captures);
+    collection.append(nodes.manual, nodes.collectionAction, nodes.run, collectionGrid);
+
+    const questions = areas.get("questions").panel;
+    const scope = node("div", undefined, "kakao-question-context");
+    nodes.questionScope = node("strong", "채널 전체");
+    const roomContext = node("p", "보기 범위: ", "muted-label"); roomContext.append(nodes.questionScope);
+    scope.append(roomContext, button("대화방 선택", () => { showArea("collection"); roomPanel.heading.focus(); }));
+    nodes.questionFeedback = node("p", undefined, "form-message kakao-question-feedback"); nodes.questionFeedback.setAttribute("role", "status");
+    const questionList = workPanel("질문 목록", "kakao-questions"), detail = workPanel("질문 원문", "kakao-detail");
+    nodes.questions = node("div"); nodes.questions.dataset.kakao = "questions"; questionList.section.append(nodes.questions);
+    nodes.detail = node("div"); nodes.detail.dataset.kakao = "detail"; detail.section.append(nodes.detail); nodes.detailHeading = detail.heading;
+    const work = node("div", undefined, "kakao-workspace"); work.append(questionList.section, detail.section);
+    nodes.composer = node("section", undefined, "panel kakao-panel kakao-question-composer"); composer.install(nodes.composer);
+    nodes.candidates = node("section", undefined, "panel kakao-panel kakao-question-candidates"); candidates.install(nodes.candidates);
+    questions.append(scope, nodes.questionFeedback, work, nodes.composer, nodes.candidates);
+
+    const pdf = areas.get("pdf").panel;
+    publications.install(pdf);
+    root.replaceChildren(toolbar, context, nodes.workflow);
     clearDetails(); syncBootstrapControls();
   }
 
   function syncBootstrapControls() {
     if (!installed) return;
     nodes.bootstrap.hidden = !mayManage();
+    nodes.bindingSettings.hidden = !mayManage() && !binding && nodes.retiredBindings.hidden;
+    nodes.studentSettings.hidden = !owner || !allowed("read");
     nodes.bindingName.disabled = bindingPending || (bindingIntent?.kind === "CREATE" && !bindingIntent.receipt);
     nodes.createBinding.disabled = !mayManage() || bindingPending || (bindingIntent?.kind === "RETIRE" && !bindingIntent.receipt);
     nodes.createBinding.textContent = bindingIntent?.kind === "CREATE" && !bindingIntent.receipt ? "같은 준비 요청 확인" : "연결 준비 저장";
-    const retire = nodes.connection.querySelector('[data-kakao="retire"]');
+    const retire = nodes.bindingRetirement.querySelector('[data-kakao="retire"]');
     if (retire) retire.disabled = !mayManage() || bindingPending || binding?.state !== "DRAFT";
     nodes.bindingRecovery.replaceChildren();
     const intent = bindingIntent;
@@ -243,7 +336,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
 
   async function retireBinding(selected, token) {
     if (!live(token) || !mayManage() || binding !== selected || selected.state !== "DRAFT" || bindingPending) return;
-    const check = nodes.connection.querySelector('[data-kakao="retire-confirm"]');
+    const check = nodes.bindingRetirement.querySelector('[data-kakao="retire-confirm"]');
     if (!check?.checked) { message("연결 준비를 해제하려면 확인란을 먼저 선택해 주세요.", true); return; }
     const value = bootstrapBinding(selected);
     await mutateBinding("RETIRE", `${BASE}/source-bindings/${identifier(value.source_binding_id)}/commands`, {
@@ -294,7 +387,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     bindingRows.set(value.source_binding_id, value);
     renderBindingOptions(value.source_binding_id);
     nodes.bindingName.value = "";
-    await selectBinding(value.source_binding_id);
+    await selectBinding(value.source_binding_id, value.state === "DRAFT");
   }
 
   function renderBindingOptions(selected = "") {
@@ -344,7 +437,10 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
         await selectBinding(binding.source_binding_id);
       } else {
         clearSelection();
-        message(hasAvailable ? "채널을 선택하면 대화와 질문을 확인할 수 있습니다." : "사용할 수 있는 채널 연결이 없습니다.");
+        syncBootstrapControls();
+        if (!hasAvailable && mayManage()) nodes.bindingSettings.open = true;
+        message(hasAvailable ? "작업할 카카오 채널을 선택해 주세요." :
+          (mayManage() ? "새 채널을 사용하려면 연결 관리에서 채널 이름을 저장해 주세요." : "사용할 수 있는 채널 연결이 없습니다."));
       }
     } catch (error) {
       if (live(token) && request === listGeneration) {
@@ -354,7 +450,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     } finally { if (live(token) && request === listGeneration) nodes.refresh.disabled = false; }
   }
 
-  async function selectBinding(value) {
+  async function selectBinding(value, prepared = false) {
     if (!active || !owner || !allowed("read")) return;
     generation++; listGeneration++; clearSelection();
     const row = bindingRows.get(value);
@@ -370,6 +466,8 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
         throw new Error("지원하지 않는 채널 연결 상태입니다.");
       }
       binding = detail; nodes.bindings.value = detail.state === "RETIRED" ? "" : value;
+      nodes.workflow.hidden = !readReady();
+      if (readReady()) empty(nodes.questions, "질문 목록을 불러오고 있습니다.");
       await rooms.setBinding(detail);
       await manual.setBinding(detail);
       captures.setBinding(detail);
@@ -377,37 +475,41 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
       composer.setBinding(detail);
       candidates.setBinding(detail);
       if (!live(token)) return;
-      nodes.connection.replaceChildren(node("strong", detail.display_name), status(detail.state));
+      nodes.connection.replaceChildren();
+      if (detail.state === "RETIRED") nodes.connection.append(node("strong", detail.display_name));
+      nodes.connection.append(status(detail.state));
       if (!archiveReady()) {
         const retired = detail.state === "RETIRED";
-        nodes.connection.append(node("p", retired ? "해제된 연결 준비입니다. 보관된 이력은 유지됩니다." : "채널 전체 자동 수집은 꺼져 있습니다. 등록된 대화방을 선택하면 해당 방의 수집 기능을 확인할 수 있습니다."));
         empty(nodes.questions, "대화를 수집한 뒤 질문을 확인할 수 있습니다.");
         if (!retired && mayManage()) {
           const label = node("label", undefined, "kakao-retire-confirm"), check = node("input");
           check.type = "checkbox"; check.dataset.kakao = "retire-confirm";
           label.append(check, node("span", "이 연결 준비를 해제합니다. 보관 이력은 삭제하지 않습니다."));
-          const retire = button("연결 준비 해제", () => void retireBinding(detail, token)); retire.dataset.kakao = "retire";
-          nodes.connection.append(label, retire);
+          const retire = button("연결 준비 해제", () => void retireBinding(detail, token), "button danger"); retire.dataset.kakao = "retire";
+          nodes.bindingRetirement.append(label, retire);
         }
-        nodes.connection.append(technicalDetails([["연결", value], ["설정 버전", detail.resource_version], ["수집 정책", detail.policy_revision.policy_revision_id]]));
-        syncBootstrapControls(); message(retired ? "연결 준비를 해제했습니다." : "채널 전체 수집 설정은 연결 준비만 저장된 상태입니다.");
+        nodes.bindingTechnical.append(technicalDetails([["연결", value], ["설정 버전", detail.resource_version], ["수집 정책", detail.policy_revision.policy_revision_id]]));
+        if (!retired) nodes.collectionAction.append(node("p", "채널 전체 자동 수집은 꺼져 있습니다. 등록된 방을 선택해 방별 수집 기능을 확인하세요.", "muted-label"));
+        syncBootstrapControls();
+        message(retired ? "연결 준비를 해제했습니다." : prepared ? "채널 연결 준비만 저장했습니다. 수집은 시작되지 않았습니다." : "");
         if (!retired) {
           try { await loadQuestions(token); }
           catch (error) { if (live(token)) { empty(nodes.questions, "질문 목록을 불러오지 못했습니다."); message(explainError(error), true); } }
         }
         return;
       }
-      const collect = button("전체 다시 수집", () => void collectAll());
+      const collect = button("전체 다시 수집", () => void collectAll(), "button primary");
       collect.dataset.kakao = "collect";
       collect.disabled = collectionPending || !allowed("collect") || !detail.allowed_actions?.includes("COLLECT");
-      nodes.connection.append(collect);
+      nodes.collectionAction.append(collect);
       if (collectionIntent?.bindingId === value && !collectionIntent.receipt) {
         collect.textContent = "같은 수집 요청 확인";
       }
-      nodes.connection.append(technicalDetails([["연결", value], ["수집 정책", detail.collection_policy_revision_id]]));
+      nodes.bindingTechnical.append(technicalDetails([["연결", value], ["수집 정책", detail.collection_policy_revision_id]]));
+      syncBootstrapControls();
       await loadQuestions(token);
       if (live(token)) {
-        message("원문을 확인한 뒤 학생과 질문 범위를 검토해 주세요.");
+        message("");
         if (detail.latest_run_id) await observeRun(detail.latest_run_id, token);
       }
     } catch (error) { if (live(token)) { clearSelection(); message(`채널을 열지 못했습니다. ${explainError(error)}`, true); } }
@@ -431,7 +533,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     const intent = collectionIntent;
     if (intent.receipt) { await observeRun(intent.receipt.resource_id, token); return; }
     collectionPending = true;
-    const collect = nodes.connection.querySelector('[data-kakao="collect"]'); if (collect) collect.disabled = true;
+    const collect = nodes.collectionAction.querySelector('[data-kakao="collect"]'); if (collect) collect.disabled = true;
     message("수집 요청의 접수 여부를 확인하고 있습니다.");
     try {
       const reply = await api(`${BASE}/collection-runs`, {method: "POST", mutation: true, body,
@@ -447,7 +549,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     } finally {
       if (collectionIntent === intent) collectionPending = false;
       if (active && owner === capturedOwner && collectionIntent === intent && binding?.source_binding_id === intent.bindingId) {
-        const currentButton = nodes.connection.querySelector('[data-kakao="collect"]');
+        const currentButton = nodes.collectionAction.querySelector('[data-kakao="collect"]');
         if (currentButton) {
           currentButton.disabled = !allowed("collect") || !binding.allowed_actions?.includes("COLLECT");
           currentButton.textContent = intent.receipt ? "수집 상태 확인" : "같은 수집 요청 확인";
@@ -464,7 +566,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
       const value = await api(`${BASE}/collection-runs/${identifier(runId)}`);
       if (!live(token) || request !== runGeneration) return;
       if (value.run_id !== runId || value.source_binding_id !== binding?.source_binding_id) throw new Error("수집 연결 정보가 다릅니다.");
-      run = value; nodes.run.replaceChildren(node("h3", "수집 진행"), status(value.state));
+      run = value; nodes.run.replaceChildren(node("h2", "수집 진행"), status(value.state, "kakao_collection"));
       const counts = value.counters || {};
       nodes.run.append(node("p", `대화방 ${counts.rooms_exported ?? "?"} / ${counts.rooms_discovered ?? "?"}개 · 사진 ${counts.attachment_files_downloaded ?? "?"} / ${counts.attachment_files_discovered ?? "?"}개`));
       if (value.coverage?.inventory_complete !== true) nodes.run.append(node("p", "전체 방 목록이 확인되지 않았습니다. 보관된 자료만 열람할 수 있습니다.", "form-message"));
@@ -482,6 +584,12 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     } catch (error) { if (live(token) && request === runGeneration) message(`수집 상태를 확인하지 못했습니다. ${explainError(error)}`, true); }
   }
 
+  function questionKey(questionId, revisionId) { return `${questionId}:${revisionId}`; }
+  function markQuestion(key) {
+    questionButtons.get(openedQuestion)?.removeAttribute("aria-current");
+    openedQuestion = key;
+    questionButtons.get(key)?.setAttribute("aria-current", "true");
+  }
 
   async function loadQuestions(token, cursor = null) {
     const roomId = currentRoom, request = ++questionListGeneration;
@@ -496,22 +604,30 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
       if (row.source_binding_id !== binding.source_binding_id || (roomId && row.room_id !== roomId)) throw new Error("질문 목록의 소속이 다릅니다.");
       questionRows.set(row.question_id, row);
     }
-    nodes.questions.replaceChildren();
+    nodes.questions.replaceChildren(); questionButtons.clear();
     for (const row of questionRows.values()) {
       const entry = node("div", undefined, "kakao-list-row");
-      entry.append(button(`${row.student?.display_name || "학생 미연결"}의 질문`, () => {
-        if (live(token) && currentRoom === roomId && request === questionListGeneration) void openQuestion(row.question_id, row.question_revision_id);
-      }),
-        node("small", date(row.first_student_at_utc)), status(row.review_state));
-      if (allowed("export")) entry.append(button("자료에 넣기", () => {
-        if (live(token) && currentRoom === roomId && request === questionListGeneration) publications.addQuestion(row);
+      const open = button(`${row.student?.display_name || "학생 미연결"}의 질문`, () => {
+        if (live(token) && currentRoom === roomId && request === questionListGeneration) void openQuestion(row.question_id, row.question_revision_id, true);
+      }, "button quiet kakao-question-open");
+      questionButtons.set(questionKey(row.question_id, row.question_revision_id), open);
+      const meta = node("div", undefined, "kakao-list-meta"); meta.append(node("small", date(row.first_student_at_utc)), status(row.review_state));
+      entry.append(open, meta);
+      const actions = node("div", undefined, "kakao-actions kakao-row-actions");
+      if (allowed("export")) actions.append(button("자료에 넣기", () => {
+        if (!live(token) || currentRoom !== roomId || request !== questionListGeneration) return;
+        const {text, error} = publications.addQuestion(row);
+        nodes.questionFeedback.textContent = text;
+        nodes.questionFeedback.classList.toggle("error", error);
       }));
-      if (allowed("edit")) entry.append(button("합칠 목록에 추가", () => {
+      if (allowed("edit")) actions.append(button("합칠 목록에 추가", () => {
         if (live(token) && currentRoom === roomId && request === questionListGeneration) composer.add(row);
       }));
+      if (actions.childElementCount) entry.append(actions);
       nodes.questions.append(entry);
     }
-    if (!questionRows.size) empty(nodes.questions, "확인할 질문이 없습니다. 대화 수집과 학생 연결 상태를 확인해 주세요.");
+    markQuestion(openedQuestion);
+    if (!questionRows.size) empty(nodes.questions, "저장된 질문이 없습니다. 받은 대화에서 질문을 먼저 가져와 주세요.");
     more(nodes.questions, page.next_cursor, next => loadQuestions(token, next), token);
   }
 
@@ -525,10 +641,11 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     }); target.append(next);
   }
 
-  async function openQuestion(questionId, revisionId) {
+  async function openQuestion(questionId, revisionId, focusDetail = false) {
     if (!active || !owner || !readReady()) return false;
     const token = generation, request = ++detailGeneration;
-    empty(nodes.detail, "질문을 불러오고 있습니다.");
+    markQuestion(null); empty(nodes.detail, "질문을 불러오고 있습니다.");
+    if (focusDetail && selectedArea === "questions") nodes.detailHeading.focus();
     try {
       const query = new URLSearchParams({source_binding_id: binding.source_binding_id});
       const roomId = questionRows.get(questionId)?.room_id;
@@ -537,8 +654,9 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
       if (!live(token) || request !== detailGeneration) return;
       const question = value.question;
       if (value.schema_version !== "kakao-question-view/1.0" || question?.question_id !== questionId || question.question_revision_id !== revisionId || question.source_binding_id !== binding.source_binding_id || (roomId && question.room_id !== roomId) || !Array.isArray(value.ordered_blocks)) throw new Error("질문 연결 정보가 다릅니다.");
-      nodes.detail.replaceChildren(node("h4", question.student?.display_name || "학생 연결 필요"),
-        node("p", date(question.first_student_at_utc), "muted-label"), status(question.review_state));
+      const meta = node("div", undefined, "kakao-list-meta");
+      meta.append(node("small", date(question.first_student_at_utc)), status(question.review_state));
+      nodes.detail.replaceChildren(node("h3", question.student?.display_name || "학생 연결 필요"), meta);
       for (const block of value.ordered_blocks) {
         if (block.kind === "TEXT" && typeof block.text === "string") nodes.detail.append(node("p", block.text, "kakao-message-text"));
         else if (block.kind === "IMAGE") {
@@ -562,6 +680,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
         }));
       }
       nodes.detail.append(technicalDetails([["질문", questionId], ["보관된 버전", revisionId]]));
+      markQuestion(questionKey(questionId, revisionId));
       return true;
     } catch (error) {
       if (live(token) && request === detailGeneration) { empty(nodes.detail, "질문을 열지 못했습니다."); message(explainError(error), true); }
@@ -576,7 +695,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     const boundaryLabel = node("label", undefined, "kakao-review-check"), boundary = node("input"); boundary.type = "checkbox";
     boundaryLabel.append(boundary, node("span", "이 내용이 하나의 질문인 것을 확인했습니다."));
     const note = node("p", "확인 상태만 저장합니다. 원문과 사진은 바뀌지 않습니다.", "muted-label"); note.setAttribute("role", "status");
-    const confirm = button("질문 확인 완료", () => void save("CONFIRM"), "button secondary");
+    const confirm = button("질문 확인 완료", () => void save("CONFIRM"), "button primary");
     const exclude = button("출력에서 제외", () => void save("EXCLUDE"));
     form.append(label, boundaryLabel, confirm, exclude, note); nodes.detail.append(form);
     let intent = null, pending = false;
@@ -626,7 +745,10 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     candidates.setOwner(next);
     owner = next || null; permissions = new Set(); roles = new Set();
     generation++; listGeneration++; collectionIntent = null; collectionPending = false; bindingIntent = null; bindingPending = false;
-    if (installed) { clearPrivateView(); nodes.refresh.disabled = false; }
+    if (installed) {
+      clearPrivateView(); nodes.refresh.disabled = false; nodes.bindingSettings.open = false; nodes.studentSettings.open = false;
+      showArea("collection");
+    }
   }
   function setPermissions(values) {
     students.setPermissions(values);
@@ -672,7 +794,10 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     if (route.source_binding_id) await selectBinding(route.source_binding_id);
     if (!active || owner !== capturedOwner || generation !== token + (route.source_binding_id ? 1 : 0) ||
         (route.source_binding_id && binding?.source_binding_id !== route.source_binding_id)) return;
-    if (route.question_id && route.question_revision_id) await openQuestion(route.question_id, route.question_revision_id);
+    if (route.question_id && route.question_revision_id && readReady()) {
+      showArea("questions");
+      await openQuestion(route.question_id, route.question_revision_id);
+    }
   }
   return {install, setOwner, setPermissions, setRoles, open, close, restoreLocation, refresh};
 }

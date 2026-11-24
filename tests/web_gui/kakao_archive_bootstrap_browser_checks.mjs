@@ -66,12 +66,12 @@ try {
   await page.evaluate(()=>fixture.controller.setRoles(['ADMIN']));
   const name=page.getByLabel('채널 이름',{exact:true});await name.fill('합성 채널 <script>');
   await page.getByRole('button',{name:'연결 준비 저장',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('[role="status"]').textContent.includes('처리 여부를 확인하지 못했습니다'));
+  await page.waitForFunction(()=>document.getElementById('kakao-channel-status').textContent.includes('처리 여부를 확인하지 못했습니다'));
   assert.equal(await name.isDisabled(),true,'unknown create intent remained editable');
   await page.evaluate(async()=>{fixture.controller.close();await fixture.controller.open();});
   assert.equal(await name.inputValue(),'합성 채널 <script>','navigation lost exact retry intent');
   await page.getByRole('button',{name:'같은 준비 요청 확인',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('[role="status"]').textContent.includes('연결 준비만 저장'));
+  await page.waitForFunction(()=>document.getElementById('kakao-channel-status').textContent.includes('연결 준비만 저장'));
   let mutations=await page.evaluate(()=>fixture.calls.filter(call=>call.method==='POST'));
   assert.equal(mutations.length,2);assert.equal(mutations[0].headers['Idempotency-Key'],mutations[1].headers['Idempotency-Key']);
   assert.deepEqual(mutations[0].body,mutations[1].body);assert.equal(mutations[0].mutation,true);
@@ -88,7 +88,7 @@ try {
   await page.locator('[data-kakao="retire-confirm"]').check();
   await page.evaluate(()=>{fixture.staleRetire=true;});
   await page.getByRole('button',{name:'연결 준비 해제',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('[role="status"]').textContent.includes('연결 상태나 권한이 변경'));
+  await page.waitForFunction(()=>document.getElementById('kakao-channel-status').textContent.includes('연결 상태나 권한이 변경'));
   mutations=await page.evaluate(()=>fixture.calls.filter(call=>call.method==='POST'));
   assert.equal(mutations.at(-1).headers['If-Match'],'"v1"');
   assert.equal(mutations.at(-1).body.expected_resource_version,1);
@@ -100,13 +100,13 @@ try {
   await page.locator('[data-kakao="retire-confirm"]').check();
   await page.evaluate(()=>{fixture.failRetire=true;});
   await page.getByRole('button',{name:'연결 준비 해제',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('[role="status"]').textContent.includes('처리 여부를 확인하지 못했습니다'));
+  await page.waitForFunction(()=>document.getElementById('kakao-channel-status').textContent.includes('처리 여부를 확인하지 못했습니다'));
   // A completed mutation with a lost response remains replayable after a new view
   // reads the server's RETIRED state and hides the original action button.
   await page.evaluate(async()=>{fixture.controller.close();const opening=fixture.controller.open();await fixture.controller.restoreLocation({source_binding_id:fixture.id});await opening;});
   assert.equal(await page.getByRole('button',{name:'연결 준비 해제',exact:true}).count(),0);
   await page.getByRole('button',{name:'같은 해제 요청 확인',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('[role="status"]').textContent==='연결 준비를 해제했습니다.');
+  await page.waitForFunction(()=>document.getElementById('kakao-channel-status').textContent==='연결 준비를 해제했습니다.');
   mutations=await page.evaluate(()=>fixture.calls.filter(call=>call.method==='POST'));
   assert.equal(mutations.length,5);assert.equal(mutations[3].headers['If-Match'],'"v2"');
   assert.equal(mutations[3].headers['Idempotency-Key'],mutations[4].headers['Idempotency-Key']);
@@ -116,7 +116,7 @@ try {
   assert.deepEqual(await bindingSelect.locator('option').allTextContents(),['채널 선택','합성 채널 <script>']);
   await page.getByText('해제한 연결 이력',{exact:true}).click();
   await page.getByRole('button',{name:'합성 채널 <script> · 해제됨',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('[role="status"]').textContent==='연결 준비를 해제했습니다.');
+  await page.waitForFunction(()=>document.getElementById('kakao-channel-status').textContent==='연결 준비를 해제했습니다.');
   assert.equal(await bindingSelect.inputValue(),'','viewing a retired binding must not reselect it for operation');
   await bindingSelect.selectOption({label:'합성 채널 <script>'});
   await page.getByRole('button',{name:'연결 준비 해제',exact:true}).waitFor();
@@ -130,11 +130,11 @@ try {
   assert.equal(await name.inputValue(),unicodeName);
   await page.getByRole('button',{name:'연결 준비 저장',exact:true}).click();
   await page.waitForFunction(expected=>fixture.binding.display_name===expected,unicodeName);
-  await page.waitForFunction(()=>document.querySelector('[role="status"]').textContent.includes('연결 준비만 저장'));
+  await page.waitForFunction(()=>document.getElementById('kakao-channel-status').textContent.includes('연결 준비만 저장'));
   const beforeInvalid=await page.evaluate(()=>fixture.calls.filter(call=>call.method==='POST').length);
   await name.fill('👩‍🔬'.repeat(43));
   await page.getByRole('button',{name:'연결 준비 저장',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('[role="status"]').textContent==='채널 이름을 확인해 주세요.');
+  await page.waitForFunction(()=>document.getElementById('kakao-channel-status').textContent==='채널 이름을 확인해 주세요.');
   assert.equal(await page.evaluate(()=>fixture.calls.filter(call=>call.method==='POST').length),beforeInvalid);
 
   await page.setViewportSize({width:375,height:900});

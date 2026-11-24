@@ -255,6 +255,12 @@ GET/결과 열기만 재시도한다. lookup 실패로 source pin을 버리지 �
 해제한 연결은 별도 이력에 남기며 실제 요청은 exact ID를
 유지한다. 이름으로 합치거나 특정 채널명을 코드에 고정하지 않는다. MANUAL START의 확정된
 PROFILE_UNAVAILABLE 거절은 선택 수정이 가능하지만 timeout/응답 유실은 같은 intent를 유지한다.
+채널을 연 후 GUI는 **대화 수집 → 질문 검토 → 학생별 PDF**로 나뉜다. 탭 전환은 기존 controller를
+종료·재실행하지 않는 화면 선택일 뿐이다. 질문 탭은 현재 방 범위와 exact revision의 강조를,
+PDF 탭은 기존 선택 목록에서 계산한 질문 수를 표시한다. 새 자료 양식은 필요할 때 펼치고, 연결·학생
+관리와 기술 ID는 접을 수 있다. 원격 로그인·수집 권한과 실패/재조회 계약은 그대로다. 수집과 PDF의
+같은 상태 코드는 별도 표현 사전으로 읽으며 현재 PDF 결과가 정확히 일치하는 기록에 나타나면 중복
+표시하지 않는다.
 서버의 profile owner/fence를 UI 편의상 풀지 않는다. source는 실제 STOPPED 확인 뒤 같은
 owner의 다른 binding 전환을 지원하도록 history의 profile/binding FK를 분리한다. 자세한
 collection claim·종료 경계는 [수집 실행 문맥](kakao-collection.md)을 참고하며 운영 활성화와 구분한다.

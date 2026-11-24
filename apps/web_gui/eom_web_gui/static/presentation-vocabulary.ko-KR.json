@@ -52,6 +52,7 @@
     },
     "kakao_archive": {
       "states": {
+        "ACTIVE": {"label": "확인된 채널", "audience": "USER", "tone": "neutral", "icon": "■"},
         "DRAFT": {"label": "연결 준비", "audience": "USER", "tone": "neutral", "icon": "■"},
         "RETIRED": {"label": "연결 준비 해제됨", "audience": "USER", "tone": "neutral", "icon": "■"},
         "NOT_VERIFIED": {"label": "채널 확인 전", "audience": "USER", "tone": "warning", "icon": "◆"},
@@ -63,6 +64,21 @@
         "COMPLETED": {"label": "PDF 준비 완료", "audience": "USER", "tone": "success", "icon": "✓"},
         "FAILED": {"label": "PDF 제작 실패", "audience": "USER", "tone": "danger", "icon": "!"},
         "NEEDS_LAYOUT_REVIEW": {"label": "질문 구성 확인 필요", "audience": "USER", "tone": "warning", "icon": "◆"}
+      }
+    },
+    "kakao_collection": {
+      "states": {
+        "QUEUED": {"label": "수집 대기", "audience": "USER", "tone": "neutral", "icon": "■"},
+        "INVENTORY": {"label": "대화방 확인 중", "audience": "USER", "tone": "primary", "icon": "●"},
+        "COLLECTING": {"label": "대화 수집 중", "audience": "USER", "tone": "primary", "icon": "●"},
+        "RECONCILING": {"label": "받은 자료 확인 중", "audience": "USER", "tone": "primary", "icon": "●"},
+        "COMPLETED": {"label": "수집 완료", "audience": "USER", "tone": "success", "icon": "✓"},
+        "PARTIAL": {"label": "일부 수집", "audience": "USER", "tone": "warning", "icon": "◆"},
+        "FAILED": {"label": "수집 실패", "audience": "USER", "tone": "danger", "icon": "!"},
+        "CANCELLED": {"label": "수집 취소됨", "audience": "USER", "tone": "neutral", "icon": "■"},
+        "PAUSING": {"label": "수집을 멈추는 중", "audience": "USER", "tone": "warning", "icon": "◆"},
+        "PAUSED": {"label": "수집 일시 정지", "audience": "USER", "tone": "warning", "icon": "◆"},
+        "AUTH_REQUIRED": {"label": "카카오 로그인 필요", "audience": "USER", "tone": "warning", "icon": "◆"}
       }
     },
     "workflow": {

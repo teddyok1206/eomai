@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
-import {readFile} from "node:fs/promises";
+import {mkdir, readFile} from "node:fs/promises";
 import {createServer} from "node:http";
 import {createRequire} from "node:module";
 
 const require = createRequire(import.meta.url);
 const {chromium} = require(process.env.EOM_WEB_PLAYWRIGHT_MODULE);
 const root = new URL("../../apps/web_gui/eom_web_gui/static/", import.meta.url);
-const assets = new Map(await Promise.all(["styles.css", "kakao-archive.css", "kakao-archive.js", "kakao-publications.js", "kakao-study-editor.js", "kakao-concept-picker.js", "kakao-question-composer.js", "kakao-question-candidates.js", "kakao-students.js", "kakao-rooms.js", "kakao-room-collection.js", "kakao-manual.js", "kakao-captures.js"].map(async name => [name, await readFile(new URL(name, root), "utf8")])));
+const assets = new Map(await Promise.all(["styles.css", "guide-mode.js", "guide-content.js", "kakao-archive.css", "kakao-archive.js", "kakao-publications.js", "kakao-study-editor.js", "kakao-concept-picker.js", "kakao-question-composer.js", "kakao-question-candidates.js", "kakao-students.js", "kakao-rooms.js", "kakao-room-collection.js", "kakao-manual.js", "kakao-captures.js"].map(async name => [name, await readFile(new URL(name, root), "utf8")])));
 const app = `
 import {createKakaoArchive} from './kakao-archive.js';
+import {installGuideMode} from './guide-mode.js';
+installGuideMode();
 const id = (prefix, digit = '1') => prefix + '_' + digit.repeat(32);
 const bindingId = id('kakaobinding'), roomId = id('kakaoroom'), questionA = id('kakaoquestion'), questionB = id('kakaoquestion', '2');
 const revisionA = id('kakaoquestionrev'), revisionB = id('kakaoquestionrev', '2'), packetId = id('kakaopacket'), packetRevision = id('kakaopacketrev');
@@ -95,46 +97,111 @@ async function api(path, options = {}) {
     return {resource_type:'kakao_collection_run',resource_id:id('kakaorun'),status:'ACCEPTED'};
   }
   if (url.pathname.startsWith('/kakao-archive/collection-runs/')) return {run_id:id('kakaorun'),source_binding_id:bindingId,state:'COMPLETED',coverage:{inventory_complete:false},counters:{rooms_exported:1,rooms_discovered:2,attachment_files_downloaded:2,attachment_files_discovered:3}};
+  if (url.pathname === '/kakao-archive/remote/configuration') return {schema_version:'kakao-remote-presentation/1.0',remote_view_enabled:true};
+  if (url.pathname === '/kakao-archive/manual-sessions' && options.method==='POST') {
+    const now=Date.now();
+    return {session:{schema_version:'kakao-manual-session/1.0',lease_id:id('kakaoremotelease'),source_binding_id:bindingId,
+      phase:'ACTIVE',resource_version:2,grant_revision:1,created_at:new Date(now).toISOString(),
+      expires_at:new Date(now+30000).toISOString(),absolute_expires_at:new Date(now+1200000).toISOString(),
+      ready:true,last_error:null,ended_reason:null,closed_at:null},replayed:false};
+  }
   throw new Error('Unexpected fixture route: '+path);
 }
-const controller = createKakaoArchive({document,api,setStateStatus(element,_domain,value){element.textContent=value;element.dataset.rawState=value;},explainError:()=> '합성 오류'});
+const controller = createKakaoArchive({document,api,setStateStatus(element,domain,value){element.textContent=value;element.dataset.rawState=value;element.dataset.stateDomain=domain;},explainError:()=> '합성 오류'});
 fixture.controller=controller;fixture.ids={bindingId,roomId,questionA,questionB,revisionA,revisionB};
 controller.install();controller.install();controller.setOwner('owner-a');controller.setPermissions(['kakao_archive:read','kakao_archive:collect','kakao_archive:export']);
 await controller.open();
 `;
 const server = createServer((request, response) => {
+  if (request.url === '/studio/admin/remote/vnc.html') {
+    response.setHeader('Content-Type','text/html');response.end('<!doctype html><html><title>합성 원격 화면</title></html>');return;
+  }
   if (request.url.includes('/images/kakaoattachment_')) {
     response.setHeader('Content-Type','image/png');
     response.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jxioAAAAASUVORK5CYII=','base64')); return;
   }
   const name = (request.url || '').split('/').pop().split('?')[0];
-  const html = '<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="kakao-archive.css"><main style="padding:20px"><section id="kakao-archive-root"></section></main><script type="module" src="fixture.js"></script></html>';
+  const html = '<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="kakao-archive.css"><button type="button" id="guide-mode-toggle" role="switch">안내 모드</button><div class="guide-tooltip" id="guide-tooltip" role="tooltip" hidden><strong id="guide-tooltip-title"></strong><p id="guide-tooltip-description"></p></div><main style="padding:20px"><section id="kakao-archive-root"></section></main><script type="module" src="fixture.js"></script></html>';
   const content = name === 'fixture.js' ? app : name === '' ? html : assets.get(name);
   if (content === undefined) {response.writeHead(404);response.end();return;}
   response.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html');response.end(content);
 });
 await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
-const browser = await chromium.launch({headless:true,channel:process.env.EOM_WEB_PLAYWRIGHT_CHANNEL||undefined});
+const browser = await chromium.launch({headless:true,channel:process.env.EOM_WEB_PLAYWRIGHT_CHANNEL||undefined,executablePath:process.env.EOM_WEB_PLAYWRIGHT_EXECUTABLE||undefined});
 try {
-  const page = await browser.newPage({viewport:{width:1440,height:1000}}), errors = [], outbound = [];
+  const page = await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:'reduce'}), errors = [], outbound = [];
+  const collectionTab = page.getByRole('tab',{name:'대화 수집',exact:true});
+  const questionsTab = page.getByRole('tab',{name:'질문 검토',exact:true});
+  const pdfTab = page.getByRole('tab',{name:'학생별 PDF',exact:true});
+  const capture = async name => {
+    if (!process.env.EOM_GUI_SCREENSHOT_DIR) return;
+    await mkdir(process.env.EOM_GUI_SCREENSHOT_DIR,{recursive:true});
+    await page.screenshot({path:`${process.env.EOM_GUI_SCREENSHOT_DIR}/${name}.png`,fullPage:true});
+  };
   page.on('pageerror',error=>errors.push(error.message));
   page.on('request',request=>{if(!request.url().startsWith('http://127.0.0.1:'))outbound.push(request.url());});
   await page.goto('http://127.0.0.1:'+server.address().port+'/');
+  assert.equal(await page.getByRole('tablist',{name:'KakaoTalk 작업'}).isVisible(),false,'work controls appeared without a channel');
   await page.getByRole('combobox',{name:'카카오 채널'}).selectOption({label:'합성 채널'});
+  await page.waitForFunction(()=>document.querySelector('[data-kakao="questions"]').textContent.includes('첫 번째 학생'));
+  assert.equal(await collectionTab.getAttribute('aria-selected'),'true');
+  assert.equal(await page.getByRole('tabpanel',{name:'질문 검토'}).isVisible(),false);
+  assert.equal(await page.locator('#kakao-binding-settings').evaluate(el=>el.parentElement.open),false);
+  assert.match(await page.locator('[data-kakao="rooms"]').textContent(),/학생 연결 필요/);
+  await capture('kakao-collection-desktop');
+  const beforeTabs=await page.evaluate(()=>fixture.calls.length);
+  await collectionTab.focus(); await page.keyboard.press('ArrowRight');
+  assert.equal(await questionsTab.getAttribute('aria-selected'),'true');
+  assert.equal(await questionsTab.evaluate(el=>document.activeElement===el),true);
+  assert.equal(await questionsTab.evaluate(el=>getComputedStyle(el).outlineStyle!=='none'),true);
+  const guide=page.getByRole('switch',{name:'안내 모드'});
+  assert.equal(await guide.getAttribute('aria-checked'),'false');
+  assert.equal(await page.getByRole('tooltip').isVisible(),false);
+  await guide.click();
+  await questionsTab.focus();
+  await page.getByRole('tooltip').waitFor();
+  assert.match(await page.getByRole('tooltip').textContent(),/저장된 질문의 원문과 사진/);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getByRole('tooltip').isVisible(),false);
+  await guide.click(); await questionsTab.focus();
+  await page.keyboard.press('End');
+  assert.equal(await pdfTab.getAttribute('aria-selected'),'true');
+  assert.equal(await page.getByRole('heading',{name:'저장한 자료'}).isVisible(),true);
+  assert.equal(await page.getByRole('form',{name:'질문 자료 만들기'}).isVisible(),false,'blank form hides saved history');
+  const draftToggle=page.getByText('새 질문 자료 만들기',{exact:true});
+  await draftToggle.click();
+  assert.equal(await page.getByRole('checkbox',{name:'조교 답변도 함께 넣기'}).isChecked(),true);
+  await draftToggle.click();
+  await pdfTab.focus(); await page.keyboard.press('Home');
+  assert.equal(await collectionTab.getAttribute('aria-selected'),'true');
+  for (const width of [1440,1024,820,390,320]) {
+    await page.setViewportSize({width,height:900});
+    for (const tab of [collectionTab,questionsTab,pdfTab]) {
+      await tab.click();
+      assert.ok(await tab.evaluate(el=>el.getBoundingClientRect().height>=44),'tab should be a comfortable target');
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),`Kakao workspace overflows at ${width}px`);
+    }
+  }
+  await page.setViewportSize({width:1440,height:1000});
+  await questionsTab.click();
+  assert.equal(await page.evaluate(()=>fixture.calls.length),beforeTabs,'switching presentation areas invoked an API operation');
   await page.getByRole('button',{name:'첫 번째 학생의 질문',exact:true}).waitFor();
   assert.equal(await page.getByRole('heading',{name:'KakaoTalk',exact:true}).count(),1,'install duplicated listeners/markup');
-  assert.equal(await page.getByRole('checkbox',{name:'조교 답변도 함께 넣기'}).isChecked(),true);
-  assert.match(await page.locator('[data-kakao="rooms"]').textContent(),/학생 연결 필요/);
   await page.getByRole('button',{name:'첫 번째 학생의 질문',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('[data-kakao="detail"]').textContent.includes('첫째 줄'));
+  assert.equal(await page.getByRole('button',{name:'첫 번째 학생의 질문',exact:true}).getAttribute('aria-current'),'true');
+  assert.equal(await page.getByRole('heading',{name:'질문 원문'}).evaluate(el=>document.activeElement===el),true);
   assert.match(await page.locator('[data-kakao="detail"]').textContent(),/2026.*11.*1/,'date was not KST');
   assert.equal(await page.locator('[data-kakao="detail"] script').count(),0);
   assert.equal(await page.evaluate(()=>window.privateLeak),undefined);
   assert.match(await page.locator('[data-kakao="detail"]').textContent(),/미확보 사진/);
   assert.match(await page.locator('[data-kakao="detail"] img').getAttribute('src'),/\/studio\/api\/v1\/kakao-archive\/questions\/kakaoquestion_.*\/revisions\/kakaoquestionrev_.*\/images\/kakaoattachment_.*source_binding_id=kakaobinding_.*room_id=kakaoroom_/);
+  await capture('kakao-questions-desktop');
+  await pdfTab.click();
   await page.getByRole('button',{name:'학생별 PDF 보기',exact:true}).click();
   const download = page.getByRole('link',{name:'PDF 내려받기'}); await download.waitFor();
   assert.match(await download.getAttribute('href'),/\/studio\/api\/v1\/kakao-archive\/exports\/kakaoexport_.*\/file\?source_binding_id=kakaobinding_.*revision_id=kakaoexportrev_/);
+  await capture('kakao-pdf-desktop');
   assert.equal(outbound.length,0,'untrusted upstream URLs escaped same-origin delivery');
   await page.evaluate(()=>{fixture.denyExports=true;});
   await page.getByRole('button',{name:'학생별 PDF 보기',exact:true}).click();
@@ -142,6 +209,7 @@ try {
   assert.equal(await page.getByRole('link',{name:'PDF 내려받기'}).count(),0,'permission denial retained private download');
   await page.evaluate(()=>{fixture.denyExports=false;});
 
+  await collectionTab.click();
   await page.getByRole('button',{name:'전체 다시 수집',exact:true}).click();
   await page.getByRole('button',{name:'같은 수집 요청 확인',exact:true}).waitFor();
   await page.getByRole('button',{name:'같은 수집 요청 확인',exact:true}).click();
@@ -151,6 +219,7 @@ try {
   assert.deepEqual(commands[0].body,commands[1].body);
   assert.equal(commands[0].body.mode,'REPEAT');
   assert.match(await page.getByRole('region',{name:'수집 진행'}).textContent(),/전체 방 목록이 확인되지 않았습니다/);
+  assert.equal(await page.getByRole('region',{name:'수집 진행'}).locator('[data-raw-state="COMPLETED"]').getAttribute('data-state-domain'),'kakao_collection');
   await page.getByRole('button',{name:'수집 상태 확인',exact:true}).click();
   assert.equal(await page.evaluate(()=>fixture.calls.filter(call=>call.method==='POST').length),2,'status read re-collected');
 
@@ -160,7 +229,7 @@ try {
   await page.waitForFunction(()=>fixture.release!==null);
   await page.evaluate(async()=>{fixture.controller.close();await fixture.controller.open();});
   await page.getByRole('combobox',{name:'카카오 채널'}).selectOption({label:'합성 채널'});
-  await page.getByRole('button',{name:'첫 번째 학생의 질문',exact:true}).waitFor();
+  await page.waitForFunction(()=>document.querySelector('[data-kakao="questions"]').textContent.includes('첫 번째 학생'));
   assert.equal(await page.locator('[data-kakao="collect"]').isDisabled(),true);
   await page.evaluate(()=>fixture.release());
   await page.waitForFunction(()=>!document.querySelector('[data-kakao="collect"]').disabled);
@@ -168,6 +237,7 @@ try {
   await page.getByRole('button',{name:'수집 상태 확인',exact:true}).click();
   assert.equal(await page.evaluate(()=>fixture.calls.filter(call=>call.method==='POST').length),3,'reopened view retried accepted command');
 
+  await questionsTab.click();
   await page.evaluate(()=>{fixture.held='/kakao-archive/questions/'+fixture.ids.questionA+'/revisions/'+fixture.ids.revisionA;fixture.release=null;});
   await page.getByRole('button',{name:'첫 번째 학생의 질문',exact:true}).click();
   await page.waitForFunction(()=>fixture.release!==null);
@@ -179,6 +249,7 @@ try {
 
   await page.evaluate(()=>{fixture.secondRoom=true;});
   await page.getByRole('button',{name:'새로고침',exact:true}).click();
+  await page.getByRole('button',{name:'대화방 선택'}).click();
   await page.getByRole('button',{name:'두 번째 대화방',exact:true}).waitFor();
   await page.evaluate(()=>{const query=new URLSearchParams({source_binding_id:fixture.ids.bindingId,limit:'50',room_id:fixture.ids.roomId});fixture.held='/kakao-archive/questions?'+query;fixture.release=null;});
   await page.getByRole('button',{name:'합성 대화방',exact:true}).click();
@@ -186,8 +257,12 @@ try {
   await page.getByRole('button',{name:'두 번째 대화방',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('[data-kakao="questions"]').textContent.includes('두 번째 학생의 질문')&&!document.querySelector('[data-kakao="questions"]').textContent.includes('첫 번째 학생의 질문'));
   await page.evaluate(()=>fixture.release());await page.waitForTimeout(40);
+  await questionsTab.click();
   assert.equal(await page.getByRole('button',{name:'첫 번째 학생의 질문',exact:true}).count(),0,'late room A response overwrote room B');
+  assert.match(await page.locator('.kakao-question-context').textContent(),/두 번째 대화방/);
+  await collectionTab.click();
   await page.getByRole('button',{name:'합성 대화방',exact:true}).click();
+  await questionsTab.click();
   await page.getByRole('button',{name:'첫 번째 학생의 질문',exact:true}).waitFor();
 
   // A detached old button cannot override the newly selected room or suppress its list.
@@ -196,15 +271,19 @@ try {
     const query=new URLSearchParams({source_binding_id:fixture.ids.bindingId,limit:'50',room_id:'kakaoroom_'+'2'.repeat(32)});
     fixture.held='/kakao-archive/questions?'+query;fixture.release=null;
   });
+  await collectionTab.click();
   await page.getByRole('button',{name:'두 번째 대화방',exact:true}).click();
   await page.waitForFunction(()=>fixture.release!==null);
+  await questionsTab.click();
   assert.equal(await page.getByRole('button',{name:'첫 번째 학생의 질문',exact:true}).count(),0,'old question remained during room load');
   const detailCalls=await page.evaluate(()=>fixture.calls.filter(call=>call.path.includes('/revisions/')).length);
   await page.evaluate(()=>{fixture.oldQuestion.click();fixture.release();});
   await page.getByRole('button',{name:'두 번째 학생의 질문',exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>fixture.calls.filter(call=>call.path.includes('/revisions/')).length),detailCalls,'detached old button dispatched request');
   assert.equal(await page.getByRole('button',{name:'첫 번째 학생의 질문',exact:true}).count(),0);
+  await collectionTab.click();
   await page.getByRole('button',{name:'합성 대화방',exact:true}).click();
+  await questionsTab.click();
   await page.getByRole('button',{name:'첫 번째 학생의 질문',exact:true}).waitFor();
 
   await page.setViewportSize({width:375,height:900});
@@ -224,14 +303,17 @@ try {
   assert.equal(await page.evaluate(()=>fixture.calls.length),ownerCalls,'new owner reused old permissions');
   await page.evaluate(()=>fixture.controller.setPermissions(['kakao_archive:read','kakao_archive:collect','kakao_archive:export']));
   await page.getByRole('combobox',{name:'카카오 채널'}).selectOption({label:'합성 채널'});
+  await questionsTab.click();
   await page.getByRole('button',{name:'첫 번째 학생의 질문',exact:true}).waitFor();
   await page.evaluate(()=>{fixture.failBindings=true;});
   await page.getByRole('button',{name:'새로고침',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('[role="status"]').textContent.includes('연결을 확인하지 못했습니다'));
+  await page.waitForFunction(()=>document.getElementById('kakao-channel-status').textContent.includes('연결을 확인하지 못했습니다'));
   assert.equal(await page.getByRole('button',{name:'첫 번째 학생의 질문',exact:true}).count(),0,'failed authority read kept private data');
   assert.doesNotMatch(await page.locator('#kakao-archive-root').textContent(),/아직 연결된 채널이 없습니다/,'failure became empty success');
   await page.evaluate(()=>{fixture.failBindings=false;fixture.controller.setPermissions(['kakao_archive:read','kakao_archive:collect','kakao_archive:export','kakao_archive:edit']);});
   await page.getByRole('combobox',{name:'카카오 채널'}).selectOption({label:'합성 채널'});
+  await page.evaluate(()=>fixture.controller.restoreLocation({source_binding_id:fixture.ids.bindingId,question_id:fixture.ids.questionA,question_revision_id:fixture.ids.revisionA}));
+  assert.equal(await questionsTab.getAttribute('aria-selected'),'true','opening a pinned question did not show its tab');
   await page.getByRole('button',{name:'첫 번째 학생의 질문',exact:true}).click();
   const review=page.getByRole('form',{name:'질문 확인 저장'});
   await review.waitFor();
@@ -251,21 +333,32 @@ try {
   await page.getByRole('button',{name:'새로고침',exact:true}).click();
   await page.getByRole('button',{name:'첫 번째 학생의 질문',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('[data-kakao="detail"]').textContent.includes('CONFIRMED'));
-  await page.getByRole('button',{name:'자료에 넣기',exact:true}).first().click();
-  const packetForm=page.getByRole('form',{name:'질문 자료 만들기'});
+  const add=page.getByRole('button',{name:'자료에 넣기',exact:true}).first();
+  await add.click(); await add.click();
+  assert.equal(await questionsTab.getAttribute('aria-selected'),'true','adding a question interrupted the review');
+  assert.match(await page.locator('.kakao-question-feedback').textContent(),/질문 1개를 담았습니다/);
+  assert.equal(await page.locator('#kakao-pdf-selection-count').textContent(),'질문 1개','the same question was counted twice');
+  await pdfTab.click();
+  const packetForm=page.locator('.kakao-packet-form');
   await packetForm.getByLabel('자료 이름').fill('새 질문 자료');
   await packetForm.getByLabel('시작 날짜').fill('2026-01-01');
   await packetForm.getByLabel('마지막 날짜').fill('2026-12-31');
   await packetForm.getByLabel('자료 상태').selectOption('FINAL');
   await packetForm.getByRole('button',{name:'선택한 질문으로 자료 저장',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('.kakao-packet-form [role="status"]').textContent.includes('확인 상태와 날짜'));
+  await page.waitForFunction(()=>document.querySelector('.kakao-pdf-note').textContent.includes('확인 상태와 날짜'));
   assert.equal(await packetForm.getByLabel('자료 이름').isDisabled(),false,'domain refusal trapped immutable intent');
   await packetForm.getByLabel('자료 상태').selectOption('DRAFT');
   await packetForm.getByRole('button',{name:'선택한 질문으로 자료 저장',exact:true}).click();
   await packetForm.getByRole('button',{name:'같은 자료 저장 요청 확인',exact:true}).waitFor();
   assert.equal(await packetForm.getByLabel('자료 이름').isDisabled(),true);
+  const beforeRetry=await page.evaluate(()=>fixture.calls.length);
+  await questionsTab.click(); await pdfTab.click();
+  assert.equal(await packetForm.getByLabel('자료 이름').inputValue(),'새 질문 자료','switching tabs discarded the draft');
+  assert.equal(await page.evaluate(()=>fixture.calls.length),beforeRetry,'switching tabs replayed the pending save');
   await packetForm.getByRole('button',{name:'같은 자료 저장 요청 확인',exact:true}).click();
   await page.getByRole('heading',{name:'새 질문 자료',exact:true}).waitFor();
+  assert.equal(await packetForm.isVisible(),false,'saved materials should take precedence over the completed form');
+  assert.equal(await page.getByRole('region',{name:'선택한 자료'}).evaluate(el=>document.activeElement===el),true);
   const packetCalls=await page.evaluate(()=>fixture.calls.filter(call=>call.path==='/kakao-archive/question-packets'&&call.method==='POST'));
   assert.equal(packetCalls[1].body.include_replies,true,'new packet omitted replies by default');
   assert.equal(packetCalls.length,3);assert.notEqual(packetCalls[0].key,packetCalls[1].key);assert.equal(packetCalls[1].key,packetCalls[2].key);assert.deepEqual(packetCalls[1].body,packetCalls[2].body);
@@ -279,14 +372,16 @@ try {
   const exportCalls=await page.evaluate(()=>fixture.calls.filter(call=>call.path==='/kakao-archive/exports'&&call.method==='POST'));
   assert.equal(exportCalls.length,2);assert.equal(exportCalls[0].key,exportCalls[1].key);assert.deepEqual(exportCalls[0].body,exportCalls[1].body);
   const links=page.getByRole('link',{name:'PDF 내려받기',exact:true});
-  assert.equal(await links.count(),2);
-  assert.equal(await links.nth(0).getAttribute('href'),await links.nth(1).getAttribute('href'));
+  assert.equal(await links.count(),1,'the same output appears in both current status and history');
+  assert.match(await links.first().getAttribute('href'),/revision_id=kakaoexportrev_4444/);
   await page.getByRole('button',{name:'상태 확인',exact:true}).first().click();
   assert.equal(await page.evaluate(()=>fixture.calls.filter(call=>call.path==='/kakao-archive/exports'&&call.method==='POST').length),2,'status read dispatched new PDF');
   await page.getByRole('button',{name:'새로고침',exact:true}).click();
   await page.getByRole('button',{name:'학생별 PDF 보기',exact:true}).last().click();
   await page.getByRole('heading',{name:'새 질문 자료',exact:true}).waitFor();
   assert.equal(await page.getByRole('link',{name:'PDF 내려받기',exact:true}).count(),1,'saved output history was lost');
+  await capture('kakao-pdf-mobile');
+  await questionsTab.click();
   await page.getByRole('button',{name:'첫 번째 학생의 질문',exact:true}).click();
   await page.getByRole('button',{name:'질문 나누기 준비',exact:true}).click();
   const composer=page.getByRole('region',{name:'질문 구성 편집'});
@@ -320,6 +415,21 @@ try {
   await page.waitForTimeout(20);
   assert.equal(await page.evaluate(()=>fixture.calls.length),before,'close/permission loss dispatched a mutation');
   assert.equal(await packetForm.getByLabel('자료 이름').inputValue(),'학생 질문 자료','permission loss retained private form title');
+  // Moving between the internal tabs must not unmount or reopen a live remote screen.
+  await page.evaluate(async()=>{fixture.controller.setRoles(['ADMIN']);fixture.controller.setPermissions(['kakao_archive:read','kakao_archive:remote']);
+    await fixture.controller.open();});
+  await channel.selectOption({label:'합성 채널 · 연결 1'});
+  await collectionTab.click();
+  await page.getByRole('button',{name:'카카오 로그인 준비'}).click();
+  const frame=page.getByTitle('카카오 로그인 원격 화면');await frame.waitFor();
+  const mounted=await frame.elementHandle();
+  const remoteRequests=await page.evaluate(()=>fixture.calls.filter(call=>call.method==='POST'&&call.path.includes('/manual-sessions')).length);
+  await questionsTab.click();
+  assert.equal(await frame.isVisible(),false);
+  assert.ok(await mounted.evaluate(el=>el.isConnected),'switching view destroyed the live remote session frame');
+  await collectionTab.click(); await frame.waitFor();
+  assert.ok(await frame.evaluate((el,original)=>el===original,mounted),'returning recreated the remote session frame');
+  assert.equal(await page.evaluate(()=>fixture.calls.filter(call=>call.method==='POST'&&call.path.includes('/manual-sessions')).length),remoteRequests);
   assert.deepEqual(errors,[]);
   console.log('KAKAO_ARCHIVE_BROWSER=PASS');
 } finally {await browser.close(); await new Promise(resolve=>server.close(resolve));}

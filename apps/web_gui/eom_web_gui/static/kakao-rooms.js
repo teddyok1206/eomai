@@ -63,7 +63,9 @@ export function createKakaoRooms({document, api, explainError, onSelect = () => 
     nodes.list.replaceChildren();
     for (const row of rows.values()) {
       const entry = node("div", undefined, "kakao-list-row");
-      entry.append(button(row.display_name, () => void select(row.room_id)), node("small", row.mapping.student_display_name || "학생 연결 필요")); nodes.list.append(entry);
+      const open = button(row.display_name, () => void select(row.room_id)); open.classList.add("kakao-room-open");
+      if (row.room_id === selected?.room_id) open.setAttribute("aria-current", "true");
+      entry.append(open, node("small", row.mapping.student_display_name || "학생 연결 필요")); nodes.list.append(entry);
     }
     if (!rows.size) nodes.list.append(node("p", "확인된 대화방이 없습니다. 카카오 로그인과 채널 확인 후 가져올 수 있습니다.", "empty-state"));
     sync();
@@ -100,7 +102,7 @@ export function createKakaoRooms({document, api, explainError, onSelect = () => 
     } catch (error) { if (live(token) && request === detailRequest) { if (REJECTED.has(error?.code)) clear(); else clearDetail(); message(`대화방을 열지 못했습니다. ${explainError(error)}`, true); } }
   }
   function renderDetail(value) {
-    nodes.detail.replaceChildren(node("h4", value.display_name), node("p", value.mapping.state === "MAPPED" ? `연결된 학생: ${value.mapping.student_display_name} (연결 당시 이름)` : "연결된 학생이 없습니다."));
+    nodes.detail.replaceChildren(node("h3", value.display_name), node("p", value.mapping.state === "MAPPED" ? `연결된 학생: ${value.mapping.student_display_name} (연결 당시 이름)` : "연결된 학생이 없습니다."));
     if (!canEdit()) { sync(); return; }
     const form = node("form", undefined, "kakao-room-edit"); form.setAttribute("aria-label", "대화방 학생 연결");
     const label = node("label", "연결할 학생"); nodes.studentSelect = node("select"); nodes.studentSelect.setAttribute("aria-label", "연결할 학생"); label.append(nodes.studentSelect);

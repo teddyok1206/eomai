@@ -59,6 +59,8 @@ export function createKakaoManual({document, api, explainError = () => "잠시 �
     if (current?.phase === "ERROR") nodes.start.disabled = true;
     nodes.refresh.disabled = !available() || busy || !current;
     nodes.end.disabled = !available() || busy || Boolean(intent) || !current || ["STOPPING", "ENDED"].includes(current.phase);
+    nodes.refresh.hidden = !current;
+    nodes.end.hidden = !current || current.phase === "ENDED";
     nodes.retry.hidden = !pending; nodes.retry.disabled = busy || !available();
     nodes.status.textContent = message || (current ? ({PREPARING:"로그인 화면을 준비하고 있습니다.", ACTIVE:expired ? "연결 시간이 끝났습니다. 상태를 확인해 주세요." : "로그인 연결이 준비됐습니다.", STOPPING:"로그인 연결을 안전하게 닫고 있습니다.", ENDED:"로그인 연결을 닫았습니다.", ERROR:"로그인 연결을 완료하지 못했습니다. 기존 기록은 보존됩니다."}[current.phase]) : "원격 크롬에서 카카오비즈니스 파트너센터를 엽니다. 로그인은 관리자가 직접 진행하며, 대화 수집은 시작하지 않습니다.");
     nodes.status.className = `form-message${failed ? " error" : ""}`;
@@ -79,14 +81,16 @@ export function createKakaoManual({document, api, explainError = () => "잠시 �
   function install(container) {
     if (root) return; root = container; root.classList.add("kakao-manual"); root.setAttribute("aria-label", "카카오 로그인");
     nodes.status = node("p", undefined, "form-message"); nodes.status.setAttribute("role", "status"); nodes.status.setAttribute("aria-live", "polite");
-    const actions = node("div", undefined, "kakao-toolbar");
+    const actions = node("div", undefined, "kakao-actions"), header = node("div", undefined, "kakao-panel-header");
     for (const [name, title, callback] of [["start", "카카오 로그인 준비", start], ["refresh", "로그인 상태 확인", refresh], ["end", "로그인 연결 종료", end], ["retry", "같은 로그인 요청 확인", retry]]) {
-      nodes[name] = node("button", title, "button quiet"); nodes[name].type = "button";
+      nodes[name] = node("button", title, name === "start" ? "button secondary" : "button quiet"); nodes[name].type = "button";
       nodes[name].dataset.kakaoManual = name; nodes[name].addEventListener("click", () => void callback()); actions.append(nodes[name]);
     }
+    nodes.start.dataset.guideKey = "kakao:collection";
+    header.append(node("h2", "카카오 로그인"), actions);
     nodes.detail = node("p", undefined, "muted-label"); nodes.viewport = node("div", undefined, "kakao-manual-viewport");
     nodes.unavailable = node("p", "서버의 원격 화면 연결이 아직 활성화되지 않았습니다. 카카오 로그인 완료로 처리하지 않습니다.", "form-message");
-    root.replaceChildren(node("h3", "카카오 로그인"), nodes.status, actions, nodes.detail, nodes.unavailable, nodes.viewport); render();
+    root.replaceChildren(header, nodes.status, nodes.detail, nodes.unavailable, nodes.viewport); render();
   }
   function accept(value, expectedLease = null) {
     const next = checked(value, binding.source_binding_id, expectedLease);

@@ -69,6 +69,9 @@ try {
   page.on('request',request=>{if(!request.url().startsWith('http://127.0.0.1:'))outbound.push(request.url());});
   await page.goto('http://127.0.0.1:'+server.address().port+'/');
   const region=page.getByRole('region',{name:'학생 관리'}),status=region.getByRole('status'),select=page.getByRole('combobox',{name:'학생',exact:true});
+  const studentSettings=page.locator('#kakao-student-settings');
+  assert.equal(await region.isVisible(),false,'student management starts collapsed');
+  await studentSettings.click();
   await region.waitFor();await page.waitForFunction(()=>document.querySelector('[aria-label="학생"]')?.options.length===3);
   assert.equal(await page.getByRole('form',{name:'학생 추가',exact:true}).isVisible(),false);
   assert.equal(await page.getByRole('form',{name:'채널 연결 준비'}).isVisible(),false);
@@ -137,6 +140,7 @@ try {
   assert.equal(await region.isVisible(),false);
   assert.doesNotMatch(await page.locator('#kakao-archive-root').textContent(),/이전 계정 비공개/);
   await page.evaluate(()=>fixture.controller.setPermissions(['kakao_archive:read','kakao_archive:edit']));
+  await studentSettings.click();
   await name.fill('새 계정 비공개');await page.evaluate(()=>{fixture.hold={method:'POST',path:'/kakao-archive/students',tag:'owner-b'};});
   await page.getByRole('button',{name:'학생 추가',exact:true}).click();await page.waitForFunction(()=>fixture.releases['owner-b']);
   await page.evaluate(()=>fixture.releases['owner-a']());await page.waitForTimeout(30);

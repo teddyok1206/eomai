@@ -70,11 +70,11 @@ const element={classList:{contains:()=>false,toggle(){}},setAttribute(){}};
 const state={operator:null,navigationVersion:0,currentView:'dashboard'};
 const context={state,api:async()=>({operator,csrf_token:'session-csrf'}),
   kakaoArchive:{setOwner:value=>calls.push(['owner',value]),setRoles:value=>calls.push(['roles',value]),setPermissions:value=>calls.push(['permissions',value]),open:()=>calls.push(['open']),close:()=>calls.push(['close'])},
-  generalChat:component,itemDb:component,knowledgeMap:component,materialLearning:component,contentPlanning:component,presetEditor:component,chatModelEditor:component,modelCatalogObservation:component,
+  generalChat:component,itemDb:component,variationLists:component,knowledgeMap:component,materialLearning:component,contentPlanning:component,presetEditor:component,chatModelEditor:component,modelCatalogObservation:component,
   $:()=>element,$$:()=>[],document:{},window:{clearTimeout(){},matchMedia:()=>({matches:true}),scrollTo(){},location:{replace:path=>calls.push(['redirect',path])}},
   UI_MODE_BY_VIEW:{dashboard:'human','kakao-archive':'human',chat:'human'},
   ADMIN_VIEW_NAMES:new Set(),
-  hasPermission:(value,key)=>value?.effective_permissions?.includes(key),hasAdminRole:()=>true,
+  hasPermission:(value,key)=>value?.effective_permissions?.includes(key),hasAdminRole:()=>true,canUseVariationLists:()=>false,
   restorePdfDocumentReviewUpload(){},roleLabel:value=>value,applyPermissionVisibility(){},syncDraftControls(){},renderOwnAccount(){},
   syncUiMode(){},closeMobileNavigation(){},stopHwpxBuildObservation(){},stopWorkflowUpdates(){},stopCustomerSupportPolling(){},stopPdfDocumentReviewPolling(){},loadStudioWorkbench(){}};
 vm.createContext(context);vm.runInContext(initialize+'\n'+show+'\n'+logout+'\nthis.initialize=initializeSession;this.show=showView;this.logout=logout;',context);

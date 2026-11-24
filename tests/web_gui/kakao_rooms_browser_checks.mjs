@@ -89,8 +89,9 @@ try {
   assert.equal(rooms.get(roomA).mapping.state,'UNMAPPED');assert.notEqual(rooms.get(roomA).mapping.mapping_revision_id,pinned);
   const path='/kakao-archive/rooms/'+roomA+'?source_binding_id='+bindingId;
   await page.evaluate(path=>{fixture.hold=path;fixture.release=null;},path);await first().click();await page.waitForFunction(()=>fixture.release!==null);
-  await second().click();await page.waitForFunction(()=>document.querySelector('[data-kakao="room-detail"] h4')?.textContent==='두 번째 방');
-  await page.evaluate(()=>fixture.release());await page.waitForTimeout(50);assert.equal(await page.locator('[data-kakao="room-detail"] h4').textContent(),'두 번째 방');
+  const roomDetail=page.locator('[data-kakao="room-detail"]');
+  await second().click();await roomDetail.getByRole('heading',{name:'두 번째 방',exact:true}).waitFor();
+  await page.evaluate(()=>fixture.release());await page.waitForTimeout(50);assert.equal(await roomDetail.getByRole('heading').textContent(),'두 번째 방');
   await page.evaluate(path=>{fixture.hold=path;fixture.release=null;},path);await first().click();await page.waitForFunction(()=>fixture.release!==null);
   await page.evaluate(async binding=>{fixture.owner='owner-b';fixture.controller.setOwner(fixture.owner);fixture.controller.setPermissions(['kakao_archive:read','kakao_archive:edit']);await fixture.controller.setBinding(binding);fixture.release();},binding);
   await page.waitForTimeout(50);assert.doesNotMatch(await page.locator('#rooms').textContent(),/첫 번째 방|동명이인/);

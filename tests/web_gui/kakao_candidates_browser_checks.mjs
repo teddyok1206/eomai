@@ -39,7 +39,7 @@ const server=createServer(async(req,res)=>{
  const content=name==='fixture.js'?app:name===''?'<html lang="ko"><head><meta charset="utf-8"><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="kakao-archive.css"></head><body><main style="max-width:1000px;padding:16px"><section id="candidates"></section></main><script type="module" src="fixture.js"></script></body></html>':assets.get(name);
  if(content===undefined){res.writeHead(404);res.end();return;}res.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html');res.end(content);
 });
-await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const browser=await chromium.launch({headless:true,channel:"chromium"});
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const browser=await chromium.launch({headless:true,channel:"chromium",executablePath:process.env.EOM_WEB_PLAYWRIGHT_EXECUTABLE||undefined});
 try{
  const page=await browser.newPage({viewport:{width:1100,height:950}}),errors=[],outbound=[];
  page.on('pageerror',error=>errors.push(error.message));page.on('request',request=>{if(!request.url().startsWith('http://127.0.0.1:'))outbound.push(request.url());});
