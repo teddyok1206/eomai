@@ -301,3 +301,24 @@ Manager가 실행할 때는 개별 빌드의 소유자·Item Revision·Artifact 
   묶음과 새 활성 Pack은 아직 발행·전환하지 않았으며 현행 `1.20.19`를 사용한다.
   후속 전환은 퇴역 프리셋을 재활성화하지 않고 검증된 지침만 발행해 현재 Graph
   출제 프리셋의 모델·추론·슬롯·교과서 접근과 기존 실행 pin을 보존해야 한다.
+
+### v07 지침과 Pack 활성화 (2026-11-24 04:15 UTC)
+
+- GitHub main의 발행 도구 `fe969a6d187756138584fa700751a8e077d76b98`를 공식
+  오프라인 wheel로 빌드하고, 설치본의 격리 DB 재전송을 검증했다. 운영에는
+  `eomctl control-plane activate-v07-authoring`만 실행했다. DB migration, 새 모델
+  호출 및 API·Catalog·Runner·HWPX·Web·QUERY/INDEX·인증 브로커 재기동은 없었다.
+- Studio가 사용하던 Pack 환경 키 `development`의 활성 Pack을 `1.20.19`에서
+  `1.20.20`(`packrel_a5c01965457c4b1083c4b66215340b55`)으로 바꿨다.
+  신규 출제·Shallow·Deep의 지침 후속 revision을 같은 transaction에서 활성화했다.
+  종전 Pack과 각 출제 프리셋 revision은 여전히 발행 상태에서 exact pin으로 조회된다.
+- 현재 실행 중인 API/Catalog 설치본의 실제 Pack binding과 요청 해석을 읽기 전용으로
+  확인했다. 세 모드 모두 1.20.20과 Standard V18 지침을 선택하며, 출제·그림·검토에
+  연결된 v07 참고본 하나의 실제 저장 bytes는 수락한 원본과 일치했다. 모델·추론·
+  worker pool·교과서 접근을 포함해 지침/참고 포인터 이외의 정책 해시가 전후 동일했고,
+  `standard-item`의 기존 revision과 `RETIRED` 상태도 그대로였다.
+- 같은 운영 전환을 재조회하는 실행은 `changed=false`와 같은 Pack·프리셋 ID를
+  반환했다. 실제 HTTPS `READY/ACTIVE` 및 서비스 invocation이 전후 동일했다.
+  격리 회귀 230건에는 중간 실패의 전체 전환 롤백, 이전 핀 보존, 종료 결과 재전송,
+  기존 권한·출제·변형·Pack 경계가 포함된다. 이 검사는 신규 문항 생성이나 교육 품질
+  평가가 아니다.
