@@ -24,7 +24,7 @@ HTML = """<!doctype html><html><head><meta charset=utf-8></head><body>
 <div class=chat_popup>
  <div class=popup_head><div class=area_util>
    <button class="btn_tooltip btn_util btn_menu"
-      onclick="document.querySelector('#menu').hidden=false">메뉴</button>
+      onclick="const menu=document.querySelector('#menu');menu.hidden=!menu.hidden">메뉴</button>
  </div></div>
  <div class=txt_chat>first line<br>second line<span contenteditable=true>NEVER_CAPTURE</span></div>
  <div class=txt_time>time <span>01:29</span></div>
@@ -107,6 +107,10 @@ TEXT_ONLY = AUTO_HTML.replace(
         "auto-wrong-popup",
         "supervised-room",
         "supervised-ambiguous",
+        "supervised-open-menu",
+        "supervised-menu-stays-open",
+        "supervised-photo-unassociated",
+        "supervised-csv-button-unavailable",
         "supervised-wrong-room",
         "supervised-stop",
         "supervised-expired",
@@ -300,7 +304,25 @@ def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_pat
                             ).encode(),
                             1,
                         )
-            elif host == "business.kakao.com" and self.path == IMAGE:
+                if route == POPUP and receiver == "supervised-menu-stays-open":
+                    body = body.replace(b"menu.hidden=!menu.hidden", b"menu.hidden=false")
+                if route == POPUP and receiver == "supervised-csv-button-unavailable":
+                    body = body.replace("대화 내보내기".encode(), "다른 메뉴".encode())
+                if route == POPUP and receiver == "supervised-photo-unassociated":
+                    body = body.replace(
+                        b"window.danger=0;",
+                        b"window.danger=0;document.getElementById('download').addEventListener("
+                        b"'click',event=>{event.preventDefault();"
+                        b"location.assign('/synthetic-unrelated-download');});",
+                    )
+            elif host == "business.kakao.com" and (
+                self.path == IMAGE
+                or (
+                    receiver == "supervised-open-menu"
+                    and route.startswith("/api/profiles/p/chats/r/synthetic-")
+                    and route.endswith("/photo/image")
+                )
+            ):
                 self.send_response(302)
                 self.send_header("Location", CDN)
                 body = b""
@@ -312,6 +334,11 @@ def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_pat
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Disposition", "attachment; filename=synthetic.png")
                 body = b"synthetic download bytes"
+            elif host == "business.kakao.com" and route == "/synthetic-unrelated-download":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", "attachment; filename=other.bin")
+                body = b"unassociated synthetic bytes"
             else:
                 self.send_response(403)
                 body = b""
@@ -431,6 +458,23 @@ async def visible_manual(sdk, root, manager, fence):
   location='https://business.kakao.com/space/synthetic/channel/p/chats/'
   await page.goto(location+('room' if scenario=='supervised-wrong-room' else 'r'))
   await page.evaluate('window.sameOriginalWindow=17')
+  if scenario=='supervised-open-menu':
+   await page.evaluate('''() => {
+     const seed=document.querySelector('.item_chat');
+     for (let i=1;i<15;i++) {
+       const copy=seed.cloneNode(true), link=copy.querySelector('a.btn_save');
+       link.removeAttribute('id');
+       link.href=link.href.replace('/message/', '/synthetic-'+i+'/');
+       seed.parentElement.append(copy);
+     }
+   }''')
+   await page.locator('.btn_menu').click()
+   async with page.expect_download(timeout=10000) as pending_csv:
+    await page.locator('#menu .btn_save').click()
+   await pending_csv.value
+   await asyncio.gather(*tuple(manager._tasks)); await asyncio.sleep(0)
+   assert len(list(manager.run.glob('kakaodownload_*/result.json')))==1
+   assert await page.locator('#menu').is_visible()
   control=root/'control'; control.mkdir(mode=0o750)
   moment=datetime.now(UTC)
   created=moment-timedelta(seconds=26) if scenario=='supervised-expired' else moment
@@ -454,6 +498,7 @@ async def visible_manual(sdk, root, manager, fence):
       control_dir=control,control_uid=os.geteuid())
   write_capture_receipt(control/(intent.file_key+'.start.json'),intent.encoded())
   path=manager.run/(intent.file_key+'.result.json')
+  detail=manager.run/(intent.file_key+'.diagnostic.txt')
   async with asyncio.timeout(18):
    while not path.is_file():
     driver.advance(); await asyncio.sleep(.01)
@@ -470,7 +515,32 @@ async def visible_manual(sdk, root, manager, fence):
    assert receipt.state=='STOPPED' and receipt.reason=='DEADLINE' and not records
   elif scenario=='supervised-stop':
    assert receipt.state=='STOPPED' and receipt.reason=='STOP_REQUESTED'
-   assert receipt.csv_capture_id is None and len(records)==len(receipt.photo_capture_ids)==1
+   assert receipt.csv_capture_id is not None and len(records)==1 and not receipt.photo_capture_ids
+  elif scenario=='supervised-open-menu':
+   failed=sum(ManualDownloadResult.model_validate_json(row.read_bytes()).phase=='FAILED'
+          for row in records)
+   observed=(receipt.state,bool(receipt.csv_capture_id),len(receipt.photo_capture_ids),
+        receipt.unresolved_photo_count,len(records),failed)
+   assert observed==('FILES_RECEIVED',True,6,9,8,0),observed
+   latest=(manager.run/receipt.csv_capture_id/'payload.bin').read_bytes()
+   assert latest==b'DATE,USER,MESSAGE'+bytes([10])
+  elif scenario in {'supervised-menu-stays-open','supervised-photo-unassociated',
+                    'supervised-csv-button-unavailable'}:
+   assert receipt.state=='FAILED' and receipt.reason=='TRANSFER_FAILED'
+   assert not receipt.photo_capture_ids and receipt.unresolved_photo_count==1
+   phase, cause, count, has_csv={
+     'supervised-menu-stays-open':('PHOTO_MENU','KAKAO_EXPORT_MENU_NOT_CLOSED',1,True),
+     'supervised-photo-unassociated':('PHOTO_DOWNLOAD','KAKAO_ROOM_TRANSFER_UNASSOCIATED',2,True),
+     'supervised-csv-button-unavailable':('CSV_DOWNLOAD','KAKAO_ROOM_READ_ACTION_UNAVAILABLE',1,False),
+   }[scenario]
+   assert detail.read_text()==(
+       f'phase={phase} code={cause} refused_photos=0 unassigned_photo=0'+chr(10))
+   assert len(records)==count and bool(receipt.csv_capture_id)==has_csv
+   if has_csv:
+    csv_record=manager.run/receipt.csv_capture_id
+    assert (csv_record/'payload.bin').read_bytes()==b'DATE,USER,MESSAGE'+bytes([10])
+    saved=ManualDownloadResult.model_validate_json((csv_record/'result.json').read_bytes())
+    assert saved.phase=='RECEIVED'
   else:
    assert receipt.state=='FILES_RECEIVED' and len(records)==2,receipt
    csv_path=manager.run/receipt.csv_capture_id

@@ -6,10 +6,11 @@ import asyncio
 import os
 import pwd
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Literal, Protocol, cast
 
 from eom_kakao_archive_contracts.kakao_remote import ProfileFence
 from eom_kakao_archive_contracts.supervised_room import (
@@ -35,6 +36,31 @@ from .room_read_transfer import RefusedPhotoAction, RoomTransferPage, observe_ro
 from .supervisor import REQUEST
 
 _UNCERTAIN = frozenset({"KAKAO_ROOM_READ_ACTION_UNCERTAIN", "KAKAO_ROOM_TRANSFER_UNCERTAIN"})
+_DIAGNOSTIC_CODES = _UNCERTAIN | {
+    "ROOM_NOT_OPEN",
+    "CAPTURE_LIMIT",
+    "MANUAL_TRANSFER_BUSY",
+    "KAKAO_SUPERVISED_INPUT_UNAVAILABLE",
+    "KAKAO_EXPORT_MENU_NOT_CLOSED",
+    "KAKAO_ROOM_READ_ACTION_INVALID",
+    "KAKAO_ROOM_READ_ACTION_UNAVAILABLE",
+    "KAKAO_ROOM_TRANSFER_UNASSOCIATED",
+    "KAKAO_ROOM_TRANSFER_FAILED",
+    "KAKAO_ROOM_TRANSFER_ALREADY_STARTED",
+    "DOWNLOAD_FILE_INVALID",
+    "DOWNLOAD_EMPTY",
+    "DOWNLOAD_LIMIT",
+    "KAKAO_CSV_RECEIPT_MISSING",
+}
+type _Phase = Literal[
+    "INPUT_CONTROL",
+    "ROOM_CHECK",
+    "CSV_MENU",
+    "CSV_DOWNLOAD",
+    "PHOTO_MENU",
+    "PHOTO_DOWNLOAD",
+    "INPUT_RESTORE",
+]
 
 
 class _Page(RoomTransferPage, Protocol):
@@ -53,8 +79,11 @@ class _Stopped(Exception):
 
 @dataclass(slots=True)
 class _Receipts:
+    phase: _Phase = "INPUT_CONTROL"
     targets: int = 0
     unresolved: int = 0
+    refused_photos: int = 0
+    unassigned_photo: bool = False
     photos: list[str] = field(default_factory=list)
     csv: str | None = None
 
@@ -97,14 +126,47 @@ async def _read(
     check: Callable[[], None],
     receipts: _Receipts,
 ) -> None:
+    receipts.phase = "ROOM_CHECK"
     page, path, targets, receipts.unresolved = await _open_room(browser, start)
     receipts.targets = len(targets)
     check()
     downloads.reserve_page(page)
     await asyncio.wait_for(page.bring_to_front(), timeout=2)
+
+    async def menu(action: RoomReadAction) -> bool:
+        check()
+        return await trigger_room_read_action(
+            page, action, channel_key=start.channel_key, room_key=start.room_key, expected_path=path
+        )
+
+    # Never export from a pre-existing menu. Normalize it once under the exact same
+    # room/action guard, then export from the menu opened by this operation.
+    receipts.phase = "CSV_MENU"
+    if not await menu(RoomReadAction.OPEN_EXPORT_MENU):
+        await menu(RoomReadAction.CLOSE_EXPORT_MENU)
+        if not await menu(RoomReadAction.OPEN_EXPORT_MENU):
+            raise BrowserRuntimeError("KAKAO_EXPORT_MENU_NOT_CLOSED")
+    check()
+    receipts.phase = "CSV_DOWNLOAD"
+    receipts.csv = await downloads.capture_from_reserved_page(
+        RoomReadAction.EXPORT_CSV,
+        channel_key=start.channel_key,
+        room_key=start.room_key,
+        expected_path=path,
+    )
+    if receipts.csv is None:
+        raise BrowserRuntimeError("KAKAO_CSV_RECEIPT_MISSING")
+    check()
+    if not targets or not downloads.has_capacity():
+        return
+
+    # Photos cannot invalidate a completed CSV. Do not probe a photo through a sidebar.
+    receipts.phase = "PHOTO_MENU"
+    await menu(RoomReadAction.CLOSE_EXPORT_MENU)
+    receipts.phase = "PHOTO_DOWNLOAD"
     for target in targets:
         check()
-        if not downloads.has_capacity(files=2):  # Leave a receipt for independent CSV.
+        if not downloads.has_capacity():
             break
         try:
             receipt = await downloads.capture_from_reserved_page(
@@ -115,31 +177,22 @@ async def _read(
                 image_path=target,
             )
         except RefusedPhotoAction:
+            receipts.refused_photos += 1
             continue
         if receipt is None:
-            break  # Unassigned photo retained as manual evidence; the CSV is independent.
+            receipts.unassigned_photo = True
+            break  # Unassigned photo retained as manual evidence, never counted as linked.
         receipts.photos.append(receipt)
     check()
-    if not downloads.has_capacity():
-        raise BrowserRuntimeError("CAPTURE_LIMIT")
-    opened_menu = await trigger_room_read_action(
-        page,
-        RoomReadAction.OPEN_EXPORT_MENU,
-        channel_key=start.channel_key,
-        room_key=start.room_key,
-        expected_path=path,
-    )
-    if not opened_menu:
-        # A menu left open before handoff does not have this operation's room witness.
-        raise BrowserRuntimeError("KAKAO_OPEN_ROOM_MENU_ALREADY_OPEN")
-    check()
-    receipts.csv = await downloads.capture_from_reserved_page(
-        RoomReadAction.EXPORT_CSV,
-        channel_key=start.channel_key,
-        room_key=start.room_key,
-        expected_path=path,
-    )
-    check()
+
+
+def _diagnostic_code(error: Exception) -> str:
+    # Do not serialize exceptions, URLs, paths or SDK arguments to the receipt directory.
+    if isinstance(error, BrowserRuntimeError):
+        return error.code if error.code in _DIAGNOSTIC_CODES else "BROWSER_OPERATION_FAILED"
+    if isinstance(error, TimeoutError):
+        return "LOCAL_TIMEOUT"
+    return "LOCAL_IO_FAILED" if isinstance(error, OSError) else "INVALID_LOCAL_RESULT"
 
 
 class SupervisedRoomDriver:
@@ -206,6 +259,7 @@ class SupervisedRoomDriver:
         snapshot: InputSnapshot | None = None
         state: SupervisedState = "FAILED"
         reason: SupervisedReason | None = "TRANSFER_FAILED"
+        diagnostic: str | None = None
         handback = True
         try:
             # No replay after an interrupted write/click, even if the controller lost its reply.
@@ -217,11 +271,14 @@ class SupervisedRoomDriver:
             state, reason = "FILES_RECEIVED", None
         except _Stopped as stop:
             state, reason = "STOPPED", stop.reason
+            diagnostic = stop.reason
         except asyncio.CancelledError:
             # The owner is about to close the same context. Don't resume control while
             # a previously sent browser command could still be in flight.
             state, reason, handback = "STOPPED", "SESSION_ENDING", False
+            diagnostic = "SESSION_ENDING"
         except (OSError, ValueError, TimeoutError) as error:
+            diagnostic = _diagnostic_code(error)
             if isinstance(error, BrowserRuntimeError):
                 if error.code == "KAKAO_SUPERVISED_INPUT_UNAVAILABLE":
                     reason = "INPUT_UNAVAILABLE"
@@ -236,13 +293,17 @@ class SupervisedRoomDriver:
                 state, reason, handback = "STOPPED", "SESSION_ENDING", False
         except Exception:
             # An unclassified transport/control failure has no safe handback witness.
-            handback = False
+            handback, diagnostic = False, "UNEXPECTED_FAILURE"
         finally:
             if snapshot is not None and handback:
                 try:
                     await self.input_control.restore(snapshot)
                 except (BrowserRuntimeError, asyncio.CancelledError):
                     state, reason, handback = "FAILED", "INPUT_UNAVAILABLE", False
+                    receipts.phase, diagnostic = (
+                        "INPUT_RESTORE",
+                        "KAKAO_SUPERVISED_INPUT_UNAVAILABLE",
+                    )
             if handback:
                 self.downloads.release_page()
         result = SupervisedRoomResult(
@@ -257,6 +318,15 @@ class SupervisedRoomDriver:
             unresolved_photo_count=receipts.unresolved + receipts.targets - len(receipts.photos),
         )
         self._write(result_name, result.encoded())
+        if diagnostic or receipts.refused_photos or receipts.unassigned_photo:
+            # Operational detail only; never needed for authorization or receipt recovery.
+            with suppress(OSError):
+                write_capture_receipt(
+                    self.downloads.run / (start.file_key + ".diagnostic.txt"),
+                    f"phase={receipts.phase} code={diagnostic or 'NONE'} "
+                    f"refused_photos={receipts.refused_photos} "
+                    f"unassigned_photo={int(receipts.unassigned_photo)}\n".encode("ascii"),
+                )
         if not handback and not self.stopping.is_set():
             raise BrowserRuntimeError("KAKAO_SUPERVISED_HAND_BACK_UNCONFIRMED")
 

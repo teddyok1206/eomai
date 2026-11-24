@@ -10,8 +10,7 @@ const REASON = Object.freeze({ROOM_NOT_OPEN:"원격 화면에서 아래에 표�
   DEADLINE:"수집에 허용된 시간이 끝났습니다.", SESSION_ENDING:"원격 연결이 종료 중입니다.",
   MANUAL_TRANSFER_BUSY:"앞서 누른 다운로드가 끝난 뒤 다시 시도해 주세요.",
   CAPTURE_LIMIT:"이 연결에서 받을 수 있는 파일 한도에 도달했습니다.",
-  INPUT_UNAVAILABLE:"원격 화면의 조작을 안전하게 전환하지 못했습니다.",
-  TRANSFER_FAILED:"대화 또는 사진 다운로드를 확인하지 못했습니다. 원격 화면에 내보내기 메뉴가 열려 있으면 닫고 다시 시도해 주세요."});
+  INPUT_UNAVAILABLE:"원격 화면의 조작을 안전하게 전환하지 못했습니다."});
 
 export function createKakaoSupervisedRoom({document, api, explainError, schedule, unschedule, onReceived}) {
   let root = null, lease = null, selected = null, scope = null, timer = null;
@@ -35,11 +34,15 @@ export function createKakaoSupervisedRoom({document, api, explainError, schedule
     nodes.refresh.hidden = !scope || Boolean(busy) || (Boolean(value) && !scope.message && !running);
     const result = value?.csv_received || value?.photos_received ?
       ` 대화 CSV ${value.csv_received ? 1 : 0}개, 사진 ${value.photos_received}개 수신. 사진 위치와 수집 범위는 별도 확인이 필요합니다.` : "";
-    const unresolved = value?.unresolved_photo_count ? ` 연결 근거가 부족한 화면 사진 ${value.unresolved_photo_count}개.` : "";
+    const unresolved = value?.unresolved_photo_count ? ` 이번에 연결하지 못한 화면 사진 ${value.unresolved_photo_count}개.` : "";
+    const reason = value?.reason === "TRANSFER_FAILED" ? (value.csv_received ?
+      "대화 CSV는 보관했습니다. 사진 수집은 완료하지 못했습니다." :
+      "대화 CSV를 받지 못했습니다. 원격 화면에 내보내기 메뉴가 열려 있다면 닫아 주세요.") :
+      REASON[value?.reason] || "";
     const control = value?.control_restored === true ? " 원격 창을 다시 조작할 수 있습니다." :
       value?.control_restored === false ? " 원격 조작 복귀를 확인하지 못했습니다. 로그인 연결 상태를 확인해 주세요." : "";
     nodes.status.textContent = scope?.message || (value ?
-      `${LABEL[value.state]} ${REASON[value.reason] || ""}${result}${unresolved}${control}`.trim() : "");
+      `${LABEL[value.state]} ${reason}${result}${unresolved}${control}`.trim() : "");
   }
   function watch() {
     if (timer !== null) unschedule(timer);

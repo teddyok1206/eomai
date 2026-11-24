@@ -97,7 +97,7 @@ async def receive_room_transfer(
     Reserve the output before triggering a click. An uncertain transfer is not
     permission to repeat it. The caller retains responsibility for the browser.
     """
-    if not isinstance(action, RoomReadAction) or action is RoomReadAction.OPEN_EXPORT_MENU:
+    if action is not RoomReadAction.EXPORT_CSV and action is not RoomReadAction.DOWNLOAD_IMAGE:
         raise BrowserRuntimeError("KAKAO_ROOM_READ_ACTION_INVALID")
     path = download_page_path(page)
     if path is None or (expected_path is not None and path != expected_path):

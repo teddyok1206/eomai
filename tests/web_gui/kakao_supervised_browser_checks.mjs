@@ -32,11 +32,11 @@ const api=async(path, options={})=>{
   if(method==='POST'&&body.action==='STOP')f.phase='STOPPING';
   const requestedRoom=new URL(path,'http://test.invalid').searchParams.get('room_id')||body?.room_id;
   const phase=requestedRoom===room.room_id?f.phase:'IDLE';
-  const outcome=phase==='STOPPED';
+  const outcome=phase==='STOPPED', partial=phase==='FAILED';
   return {schema_version:'kakao-supervised-room-view/1.0',lease_id:lease.lease_id,
     room_id:requestedRoom,operation_id:phase==='IDLE'?null:id('kakaosupervised'),state:phase,
-    reason:outcome?'STOP_REQUESTED':null,control_restored:outcome?true:null,
-    csv_received:false,photos_received:outcome?1:0,unresolved_photo_count:outcome?1:0};
+    reason:outcome?'STOP_REQUESTED':partial?'TRANSFER_FAILED':null,control_restored:outcome||partial?true:null,
+    csv_received:partial,photos_received:outcome?1:0,unresolved_photo_count:outcome||partial?1:0};
 };
 const controls=createKakaoSupervisedRoom({document,api,schedule,unschedule,explainError:error=>error.message,onReceived:()=>f.received++});
 const manual=createKakaoManual({document,api,schedule,unschedule,remoteViewEnabled:true,onViewerChange:value=>controls.setLease(value)});
@@ -46,6 +46,7 @@ const mount=document.createElement('div');controls.install(mount);manual.install
 manual.setOwner(id('operator'));manual.setRoles(['ADMIN']);manual.setPermissions(['kakao_archive:remote']);
 await manual.setBinding(binding);manual.open();controls.setRoom(binding,room,true);
 f.chooseOther=()=>controls.setRoom(binding,{...room,room_id:id('kakaoroom','2'),display_name:'다른 방'},true);
+f.chooseOriginal=()=>controls.setRoom(binding,room,true);
 `;
 const server=createServer((req,res)=>{
   const data=assets.get(req.url);
@@ -75,6 +76,10 @@ try {
   await page.getByText("새 동작을 시작하지 않고",{exact:false}).waitFor();
   await page.evaluate(()=>{fixture.phase="STOPPED"; fixture.poll();});
   await page.waitForFunction(()=>fixture.received===1);
+  await page.getByText("선택한 방: 다른 방").waitFor();
+  await page.evaluate(()=>{fixture.phase="FAILED"; fixture.chooseOriginal();});
+  await page.getByText("대화 CSV는 보관했습니다. 사진 수집은 완료하지 못했습니다.",{exact:false}).waitFor();
+  await page.waitForFunction(()=>fixture.received===2);
   assert.ok(await page.evaluate(()=>window.originalViewer===document.querySelector("iframe")));
   assert.equal(await page.evaluate(()=>fixture.calls.filter(call=>call.method==="POST").length),4);
   assert.deepEqual(errors,[]);

@@ -56,6 +56,27 @@ async def fetch(page, workspace, *, image=False):
     )
 
 
+@pytest.mark.parametrize(
+    "action", [RoomReadAction.OPEN_EXPORT_MENU, RoomReadAction.CLOSE_EXPORT_MENU]
+)
+def test_menu_actions_cannot_enter_transfer_receiver(workspace, action):
+    incoming, destination = workspace
+    page = Page()
+    with pytest.raises(BrowserRuntimeError, match="READ_ACTION_INVALID"):
+        asyncio.run(
+            transfer.receive_room_transfer(
+                page,
+                action,
+                channel_key="channel",
+                room_key="room",
+                incoming=incoming,
+                destination=destination,
+            )
+        )
+    assert not destination.with_suffix(".started").exists()
+    assert not page.listeners and not page.evaluate.called
+
+
 def test_uncertain_transfer_keeps_start_fence_and_never_clicks_again(workspace, monkeypatch):
     _, destination = workspace
     page = Page()

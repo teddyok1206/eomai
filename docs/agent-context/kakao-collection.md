@@ -73,6 +73,9 @@ owner·방 근거를 검사하고, `kakao_supervised_control.py`는 같은 brows
 Studio의 `kakao-supervised-room.js`는 위 원격 viewer를 교체하지 않는다. 수신 영수증은
 기존 `kakao_download_inputs.py`를 사용한다. 출처 미확정 사진은 수동 수신물로 보관하고
 확정 사진에 넣지 않는다. `FILES_RECEIVED`는 원본 수락·전체 방 수집·PDF 성공이 아니다.
+`supervised_room.py`는 확인된 내보내기 메뉴를 고정 방 버튼으로 닫고 다시 연 뒤 CSV를
+먼저 보관한다. 뒤따르는 사진 실패·중단은 저장된 CSV를 잃지 않는다. 보호된 작업별
+`.diagnostic.txt`는 단계와 허용된 오류 코드만 가지며 정본이나 권한 근거가 아니다.
 같은 요청 재조회와 실제 종료는 새 브라우저/수집을 시작하지 않는다. 기본 비활성이고
 운영 증거는 별도 체크포인트를 본다.
 

@@ -19,6 +19,7 @@ _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 class RoomReadAction(StrEnum):
     OPEN_EXPORT_MENU = "OPEN_EXPORT_MENU"
+    CLOSE_EXPORT_MENU = "CLOSE_EXPORT_MENU"
     EXPORT_CSV = "EXPORT_CSV"
     DOWNLOAD_IMAGE = "DOWNLOAD_IMAGE"
 
@@ -83,20 +84,30 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
         bubble.querySelector('a.link_pic img.thumb_g')) links.push({link, path:url.pathname});
   }
   if (!verifiedLinks && shownRoom === null) return 'UNAVAILABLE';
-  const allMenus = Array.from(document.querySelectorAll('.menu_side_type2')).filter(visible);
+  const menus = () => Array.from(document.querySelectorAll('.menu_side_type2')).filter(visible);
+  const exportButton = menu => {
+    const section = unique(menu, '.inner_menu .info_chat .wrap_write.wrap_down');
+    if (!section) return null;
+    const title = unique(section, ':scope > strong.tit_set');
+    const button = unique(section, ':scope > button.btn_g_m.btn_save');
+    return title?.textContent.trim() === '대화 내보내기' &&
+      button?.textContent.trim() === '내 PC 저장' ? button : null;
+  };
+  const headerMenu = () => unique(popup,
+    '.popup_head .area_util button.btn_tooltip.btn_util.btn_menu');
+  const allMenus = menus();
   let target = null;
   if (action === 'OPEN_EXPORT_MENU') {
-    if (allMenus.length === 1) return 'ALREADY_OPEN';
+    if (allMenus.length === 1 && exportButton(allMenus[0])) return 'ALREADY_OPEN';
     if (allMenus.length !== 0) return 'UNAVAILABLE';
-    target = unique(popup, '.popup_head .area_util button.btn_tooltip.btn_util.btn_menu');
+    target = headerMenu();
+  } else if (action === 'CLOSE_EXPORT_MENU') {
+    if (!allMenus.length) return 'ALREADY_CLOSED';
+    if (allMenus.length !== 1 || !exportButton(allMenus[0])) return 'UNAVAILABLE';
+    target = headerMenu();
   } else if (action === 'EXPORT_CSV') {
     if (allMenus.length !== 1) return 'UNAVAILABLE';
-    const section = unique(allMenus[0], '.inner_menu .info_chat .wrap_write.wrap_down');
-    if (!section) return 'UNAVAILABLE';
-    const title = unique(section, ':scope > strong.tit_set');
-    target = unique(section, ':scope > button.btn_g_m.btn_save');
-    if (!title || title.textContent.trim() !== '대화 내보내기' ||
-        !target || target.textContent.trim() !== '내 PC 저장') return 'UNAVAILABLE';
+    target = exportButton(allMenus[0]);
   } else if (action === 'DOWNLOAD_IMAGE') {
     if (allMenus.length !== 0) return 'UNAVAILABLE';
     const found = links.filter(entry => entry.path === image);
@@ -145,8 +156,17 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
     return [...urls].filter(url => !usedElsewhere.has(url));
   };
   const observed = photoUrls();
+  const path = location.pathname;
   // Select and activate the same DOM node atomically; no mouse coordinate fallback.
   target.click();
+  if (action === 'CLOSE_EXPORT_MENU') {
+    for (let attempt=0; attempt<12; attempt++) {
+      if (location.pathname !== path || !popup.isConnected) return 'MENU_CONTEXT_CHANGED';
+      if (!menus().length) return 'TRIGGERED';
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    return 'MENU_STILL_OPEN';
+  }
   if (observed.length) {
     try {
       const encoder = new TextEncoder();
@@ -208,6 +228,13 @@ async def activate_room_read_action(
         raise RoomReadActionRefused("KAKAO_ROOM_READ_ACTION_UNAVAILABLE")
     if response == "ALREADY_OPEN" and action is RoomReadAction.OPEN_EXPORT_MENU:
         return RoomReadActivation(False)
+    if action is RoomReadAction.CLOSE_EXPORT_MENU:
+        if response == "ALREADY_CLOSED":
+            return RoomReadActivation(False)
+        if response == "MENU_STILL_OPEN":
+            raise BrowserRuntimeError("KAKAO_EXPORT_MENU_NOT_CLOSED")
+        if response == "MENU_CONTEXT_CHANGED":
+            raise BrowserRuntimeError("KAKAO_ROOM_READ_ACTION_UNCERTAIN")
     if (
         action is RoomReadAction.DOWNLOAD_IMAGE
         and isinstance(response, list)
@@ -227,7 +254,7 @@ async def trigger_room_read_action(
     image_path: str | None = None,
     expected_path: str | None = None,
 ) -> bool:
-    """True is one requested click; False is an already open menu, not a download."""
+    """True is one requested click; False is an already satisfied menu action."""
     activation = await activate_room_read_action(
         page,
         action,

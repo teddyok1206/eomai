@@ -125,11 +125,13 @@ async def main():
 
     await page.goto(URL)
     await refuse(A.OPEN_EXPORT_MENU,room='unwanted')
+    await refuse(A.CLOSE_EXPORT_MENU,room='unwanted')
     await refuse(A.EXPORT_CSV)
     assert await act(A.OPEN_EXPORT_MENU)
     assert await act(A.OPEN_EXPORT_MENU) is False
     await page.locator('#export').evaluate("(button)=>button.textContent='상담 종료'")
     await refuse(A.EXPORT_CSV)
+    await refuse(A.CLOSE_EXPORT_MENU)
     await page.locator('#export').evaluate("(button)=>button.textContent='내 PC 저장'")
     await page.locator('#export').evaluate("(b)=>b.parentNode.append(b.cloneNode(true))")
     await refuse(A.EXPORT_CSV)
@@ -137,6 +139,7 @@ async def main():
     await page.evaluate("()=>{ const cover=document.createElement('div'); cover.id='cover';"
         "cover.style='position:fixed;inset:0;z-index:10'; document.body.append(cover); }")
     await refuse(A.EXPORT_CSV)
+    await refuse(A.CLOSE_EXPORT_MENU)
     await page.locator('#cover').evaluate("(element)=>element.remove()")
     csv=outputs/'source.csv'
     result=await receive_room_transfer(
@@ -145,6 +148,7 @@ async def main():
     assert result.document is not None
     await refuse(A.DOWNLOAD_IMAGE,path=IMAGE)
     await page.locator('#menu').evaluate("(node)=>node.hidden=true")
+    assert await act(A.CLOSE_EXPORT_MENU) is False
     await page.locator('#photo').evaluate("(a)=>a.href+='?signed=not-allowed'")
     await refuse(A.DOWNLOAD_IMAGE,path=IMAGE)
     await page.locator('#photo').evaluate("(a)=>a.href=a.href.split('?')[0]")
