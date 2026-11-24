@@ -23,6 +23,10 @@ refList를 매 문항 복사하지 않고 작은 옵션만 비교한다. 원본 
 합본만 기존 총 출력 예산 내에서 허용한다. 운영 활성화 여부는 Excel 구현 체크포인트를 본다.
 명시적인 빈 자리는 출력에서만 [고정 빈 HWPX 양식](../architecture/EXCEL_BLANK_HWPX_DELIVERY.md)으로
 매핑한다. 편성 데이터·문항 사용 이력은 계속 빈 자리이고, 인쇄 기록은 기존대로 미완성 범위를 거부한다.
+운영 점검은 API(입력 admission)·Catalog(출력 범위 준비)·Manager(파일 입력·검증)·고정 Builder가
+실제로 읽는 경로를 각각 확인한다. 전역 wheel 파일이나 readiness만으로 배포됐다고 보지 않는다.
+과거 PNG의 표시 치수는 합본의 로컬 준비에서 실제 PNG 헤더와 맞추고, 구형 HWP 변환기
+후속 버전은 새 제작에서만 pin한다. 기존 입력·출력 의미와 원본 바이트를 보존한다.
 
 완성 합본의 committed artifact 해석은 Catalog Artifact adapter
 `curated_output_publication.read_curated_committed_output`을 Manager 복구와
