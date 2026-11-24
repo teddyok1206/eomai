@@ -32,6 +32,7 @@ _GUARD_REFUSALS = frozenset(
 class RoomReadAction(StrEnum):
     OPEN_EXPORT_MENU = "OPEN_EXPORT_MENU"
     CLOSE_EXPORT_MENU = "CLOSE_EXPORT_MENU"
+    CLOSE_EXPORT_BACKDROP = "CLOSE_EXPORT_BACKDROP"
     EXPORT_CSV = "EXPORT_CSV"
     DOWNLOAD_IMAGE = "DOWNLOAD_IMAGE"
 
@@ -116,15 +117,23 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
   const headerMenu = () => unique(popup,
     '.popup_head .area_util button.btn_tooltip.btn_util.btn_menu');
   const allMenus = menus();
+  const backdropClose = action === 'CLOSE_EXPORT_BACKDROP';
+  const closing = action === 'CLOSE_EXPORT_MENU' || backdropClose;
   let target = null;
   if (action === 'OPEN_EXPORT_MENU') {
     if (allMenus.length === 1 && exportButton(allMenus[0])) return 'ALREADY_OPEN';
     if (allMenus.length !== 0) return 'MENU_STATE';
     target = headerMenu();
-  } else if (action === 'CLOSE_EXPORT_MENU') {
+  } else if (closing) {
     if (!allMenus.length) return 'ALREADY_CLOSED';
     if (allMenus.length !== 1 || !exportButton(allMenus[0])) return 'MENU_STATE';
     target = headerMenu();
+    if (backdropClose) {
+      const dim = unique(document, 'div.dimmed_layer');
+      if (!dim || dim.nextElementSibling !== allMenus[0] ||
+          dim.childElementCount !== 0 || dim.textContent.trim()) return 'CONTROL_NOT_FOUND';
+      target = dim;
+    }
   } else if (action === 'EXPORT_CSV') {
     if (allMenus.length !== 1) return 'MENU_STATE';
     target = exportButton(allMenus[0]);
@@ -140,12 +149,23 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
       (target instanceof HTMLButtonElement &&
        (target.disabled || target.form || target.type === 'reset')))
     return 'CONTROL_DISABLED';
-  target.scrollIntoView({block:'center', inline:'nearest', behavior:'instant'});
+  if (!backdropClose) target.scrollIntoView({block:'center', inline:'nearest', behavior:'instant'});
   const box = target.getBoundingClientRect();
-  const x = box.left + box.width / 2, y = box.top + box.height / 2;
-  const hit = document.elementFromPoint(x, y);
-  if (!box.width || !box.height || !visible(target) || !hit || !target.contains(hit))
-    return 'CONTROL_OBSCURED';
+  if (!box.width || !box.height || !visible(target)) return 'CONTROL_OBSCURED';
+  if (backdropClose) {
+    const panel = allMenus[0].getBoundingClientRect();
+    const l = Math.max(0, box.left), t = Math.max(0, box.top);
+    const r = Math.min(window.innerWidth, box.right), b = Math.min(window.innerHeight, box.bottom);
+    // Check exposed strips around the drawer. These points only prove the element
+    // is unobstructed; nothing sends a coordinate click.
+    const strips = [[l, t, Math.min(r, panel.left), b], [Math.max(l, panel.right), t, r, b],
+      [l, t, r, Math.min(b, panel.top)], [l, Math.max(t, panel.bottom), r, b]];
+    if (!strips.some(([x1,y1,x2,y2]) => x2 > x1 && y2 > y1 &&
+        document.elementFromPoint((x1+x2)/2, (y1+y2)/2) === target)) return 'CONTROL_OBSCURED';
+  } else {
+    const hit = document.elementFromPoint(box.left + box.width/2, box.top + box.height/2);
+    if (!hit || !target.contains(hit)) return 'CONTROL_OBSCURED';
+  }
   const photoUrls = () => {
     if (action !== 'DOWNLOAD_IMAGE' || !globalThis.crypto?.subtle) return [];
     const selected = target.closest('.set_chat')?.querySelector('a.link_pic');
@@ -180,7 +200,7 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
   const path = location.pathname;
   // Select and activate the same DOM node atomically; no mouse coordinate fallback.
   target.click();
-  if (action === 'CLOSE_EXPORT_MENU') {
+  if (closing) {
     for (let attempt=0; attempt<12; attempt++) {
       if (location.pathname !== path || !popup.isConnected) return 'MENU_CONTEXT_CHANGED';
       if (!menus().length) return 'TRIGGERED';
@@ -249,7 +269,7 @@ async def activate_room_read_action(
         raise RoomReadActionRefused("KAKAO_ROOM_READ_ACTION_UNAVAILABLE", guard=response)
     if response == "ALREADY_OPEN" and action is RoomReadAction.OPEN_EXPORT_MENU:
         return RoomReadActivation(False)
-    if action is RoomReadAction.CLOSE_EXPORT_MENU:
+    if action in {RoomReadAction.CLOSE_EXPORT_MENU, RoomReadAction.CLOSE_EXPORT_BACKDROP}:
         if response == "ALREADY_CLOSED":
             return RoomReadActivation(False)
         if response == "MENU_STILL_OPEN":

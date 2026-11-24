@@ -35,6 +35,8 @@ from .room_read_actions import RoomReadAction, RoomReadActionRefused, trigger_ro
 from .room_read_transfer import RefusedPhotoAction, RoomTransferPage, observe_room_document
 from .supervisor import REQUEST
 
+_MENU_OBSCURED_WAIT_SECONDS = 7.0
+_MENU_RECHECK_SECONDS = 0.25
 _UNCERTAIN = frozenset({"KAKAO_ROOM_READ_ACTION_UNCERTAIN", "KAKAO_ROOM_TRANSFER_UNCERTAIN"})
 _DIAGNOSTIC_CODES = _UNCERTAIN | {
     "ROOM_NOT_OPEN",
@@ -139,11 +141,29 @@ async def _read(
             page, action, channel_key=start.channel_key, room_key=start.room_key, expected_path=path
         )
 
+    async def close_menu() -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _MENU_OBSCURED_WAIT_SECONDS
+        while True:
+            try:
+                await menu(RoomReadAction.CLOSE_EXPORT_MENU)
+                return
+            except RoomReadActionRefused as error:
+                if error.guard_code != "KAKAO_GUARD_CONTROL_OBSCURED":
+                    raise
+            # An explicitly obscured control was not clicked. Wait for transient UI
+            # after download without retrying any action with an uncertain outcome.
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                await menu(RoomReadAction.CLOSE_EXPORT_BACKDROP)
+                return
+            await asyncio.sleep(min(_MENU_RECHECK_SECONDS, remaining))
+
     # Never export from a pre-existing menu. Normalize it once under the exact same
     # room/action guard, then export from the menu opened by this operation.
     receipts.phase = "CSV_MENU"
     if not await menu(RoomReadAction.OPEN_EXPORT_MENU):
-        await menu(RoomReadAction.CLOSE_EXPORT_MENU)
+        await close_menu()
         if not await menu(RoomReadAction.OPEN_EXPORT_MENU):
             raise BrowserRuntimeError("KAKAO_EXPORT_MENU_NOT_CLOSED")
     check()
@@ -162,7 +182,7 @@ async def _read(
 
     # Photos cannot invalidate a completed CSV. Do not probe a photo through a sidebar.
     receipts.phase = "PHOTO_MENU"
-    await menu(RoomReadAction.CLOSE_EXPORT_MENU)
+    await close_menu()
     receipts.phase = "PHOTO_DOWNLOAD"
     for target in targets:
         check()

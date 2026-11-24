@@ -57,7 +57,12 @@ async def fetch(page, workspace, *, image=False):
 
 
 @pytest.mark.parametrize(
-    "action", [RoomReadAction.OPEN_EXPORT_MENU, RoomReadAction.CLOSE_EXPORT_MENU]
+    "action",
+    [
+        RoomReadAction.OPEN_EXPORT_MENU,
+        RoomReadAction.CLOSE_EXPORT_MENU,
+        RoomReadAction.CLOSE_EXPORT_BACKDROP,
+    ],
 )
 def test_menu_actions_cannot_enter_transfer_receiver(workspace, action):
     incoming, destination = workspace

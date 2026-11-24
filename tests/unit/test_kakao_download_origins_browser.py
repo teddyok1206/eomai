@@ -109,6 +109,10 @@ TEXT_ONLY = AUTO_HTML.replace(
         "supervised-ambiguous",
         "supervised-open-menu",
         "supervised-hidden-photo-controls",
+        "supervised-download-overlay-clears",
+        "supervised-drawer-backdrop",
+        "supervised-foreign-overlay",
+        "supervised-stop-menu-wait",
         "supervised-menu-stays-open",
         "supervised-photo-unassociated",
         "supervised-csv-button-unavailable",
@@ -463,6 +467,29 @@ async def visible_manual(sdk, root, manager, fence):
   location='https://business.kakao.com/space/synthetic/channel/p/chats/'
   await page.goto(location+('room' if scenario=='supervised-wrong-room' else 'r'))
   await page.evaluate('window.sameOriginalWindow=17')
+  if scenario in {'supervised-download-overlay-clears','supervised-drawer-backdrop',
+                  'supervised-foreign-overlay','supervised-stop-menu-wait'}:
+   await page.evaluate('''scenario => {
+     const panel=document.querySelector('#menu'), header=document.querySelector('.btn_menu');
+     const layer=document.createElement('div');
+     window.backdropClicks=0;
+     if (scenario==='supervised-drawer-backdrop') {
+       layer.className='dimmed_layer'; layer.hidden=true;
+       layer.style='position:fixed;inset:0;z-index:10;background:#0004';
+       panel.style='position:fixed;top:0;right:0;bottom:0;width:42%;z-index:20;background:white';
+       panel.before(layer);
+       header.onclick=()=>{panel.hidden=layer.hidden=false;};
+       layer.onclick=()=>{window.backdropClicks++; panel.hidden=layer.hidden=true;};
+     } else {
+       layer.style='position:fixed;left:0;top:0;width:100%;height:50px;z-index:100';
+       layer.onclick=()=>{window.danger++;};
+       panel.querySelector('.btn_save').addEventListener('click',()=>{
+         document.body.append(layer);
+         if (scenario==='supervised-download-overlay-clears') setTimeout(()=>layer.remove(),5100);
+       });
+       window.fixtureOverlay=layer;
+     }
+   }''',scenario)
   if scenario=='supervised-open-menu':
    await page.evaluate('''() => {
      const seed=document.querySelector('.item_chat');
@@ -495,10 +522,15 @@ async def visible_manual(sdk, root, manager, fence):
     await native.block(); writes.append(await native.snapshot())
    async def restore(self,prior):
     await native.restore(prior); writes.append(await native.snapshot())
-  if scenario=='supervised-stop':
+  if scenario in {'supervised-stop','supervised-stop-menu-wait'}:
    stop=SupervisedRoomStop(operation_id=intent.operation_id,command_sha256=intent.digest)
    stop_path=control/(intent.file_key+'.stop.json')
-   page.once('download',lambda _:write_capture_receipt(stop_path,stop.encoded()))
+   def stop_after_download(_):
+    if scenario=='supervised-stop-menu-wait':
+     asyncio.get_running_loop().call_later(.6,write_capture_receipt,stop_path,stop.encoded())
+    else:
+     write_capture_receipt(stop_path,stop.encoded())
+   page.once('download',stop_after_download)
   driver=SupervisedRoomDriver(fence,context,manager,ObservedControl(),asyncio.Event(),
       control_dir=control,control_uid=os.geteuid())
   write_capture_receipt(control/(intent.file_key+'.start.json'),intent.encoded())
@@ -518,9 +550,12 @@ async def visible_manual(sdk, root, manager, fence):
    assert receipt.state=='FAILED' and receipt.reason=='ROOM_NOT_OPEN' and not records
   elif scenario=='supervised-expired':
    assert receipt.state=='STOPPED' and receipt.reason=='DEADLINE' and not records
-  elif scenario=='supervised-stop':
+  elif scenario in {'supervised-stop','supervised-stop-menu-wait'}:
    assert receipt.state=='STOPPED' and receipt.reason=='STOP_REQUESTED'
    assert receipt.csv_capture_id is not None and len(records)==1 and not receipt.photo_capture_ids
+   if scenario=='supervised-stop-menu-wait':
+    assert 'phase=PHOTO_MENU code=STOP_REQUESTED' in detail.read_text()
+    await page.evaluate('window.fixtureOverlay.remove()')
   elif scenario=='supervised-open-menu':
    failed=sum(ManualDownloadResult.model_validate_json(row.read_bytes()).phase=='FAILED'
           for row in records)
@@ -537,6 +572,11 @@ async def visible_manual(sdk, root, manager, fence):
    assert await page.locator('#menu').is_hidden()
    assert (manager.run/receipt.csv_capture_id/'payload.bin').is_file()
    await page.locator('#download').evaluate("(node)=>node.style.opacity='1'")
+  elif scenario=='supervised-foreign-overlay':
+   assert receipt.state=='FAILED' and receipt.reason=='TRANSFER_FAILED'
+   assert receipt.csv_capture_id and not receipt.photo_capture_ids and len(records)==1
+   assert 'phase=PHOTO_MENU code=KAKAO_GUARD_CONTROL_NOT_FOUND' in detail.read_text()
+   await page.evaluate('window.fixtureOverlay.remove()')
   elif scenario in {'supervised-menu-stays-open','supervised-photo-unassociated',
                     'supervised-csv-button-unavailable'}:
    assert receipt.state=='FAILED' and receipt.reason=='TRANSFER_FAILED'
@@ -572,6 +612,9 @@ async def visible_manual(sdk, root, manager, fence):
     assert (photo/'payload.bin').read_bytes()==b'synthetic download bytes'
     manual=ManualPageObservation.model_validate_json((photo/'page-observation.json').read_bytes())
     assert manual.target.path=='/api/profiles/p/chats/r/message/photo/image'
+    if scenario=='supervised-drawer-backdrop':
+     assert await page.evaluate('window.backdropClicks')==1
+     assert await page.locator('#menu').is_hidden()
   # The normal listener accepts the next user-initiated fixture download on the same window.
   await page.evaluate("document.querySelector('#menu').hidden=true")
   async with page.expect_download(timeout=10000) as pending:
