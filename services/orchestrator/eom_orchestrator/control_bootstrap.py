@@ -170,6 +170,17 @@ EXPECTED_STANDARD_V14_REFERENCE_KEYS = EXPECTED_STANDARD_V13_REFERENCE_KEYS
 EXPECTED_STANDARD_V15_REFERENCE_KEYS = EXPECTED_STANDARD_V14_REFERENCE_KEYS
 EXPECTED_STANDARD_V16_REFERENCE_KEYS = EXPECTED_STANDARD_V15_REFERENCE_KEYS
 EXPECTED_STANDARD_V17_REFERENCE_KEYS = EXPECTED_STANDARD_V16_REFERENCE_KEYS
+EXPECTED_STANDARD_V18_REFERENCE_KEYS = MappingProxyType(
+    {
+        role: tuple(
+            "content-team-integrated-science-authoring-v07"
+            if key == "content-team-integrated-science-authoring-v05"
+            else key
+            for key in keys
+        )
+        for role, keys in EXPECTED_STANDARD_V17_REFERENCE_KEYS.items()
+    }
+)
 STANDARD_BOOTSTRAP_INSTRUCTION_REVISIONS = MappingProxyType(
     {
         "standard-control-bootstrap/1.0": 1,
@@ -189,6 +200,7 @@ STANDARD_BOOTSTRAP_INSTRUCTION_REVISIONS = MappingProxyType(
         "standard-control-bootstrap/15.0": 15,
         "standard-control-bootstrap/16.0": 16,
         "standard-control-bootstrap/17.0": 17,
+        "standard-control-bootstrap/18.0": 18,
     }
 )
 STANDARD_BOOTSTRAP_REFERENCE_REVISIONS = MappingProxyType(
@@ -210,6 +222,7 @@ STANDARD_BOOTSTRAP_REFERENCE_REVISIONS = MappingProxyType(
         "standard-control-bootstrap/15.0": 5,
         "standard-control-bootstrap/16.0": 5,
         "standard-control-bootstrap/17.0": 5,
+        "standard-control-bootstrap/18.0": 6,
     }
 )
 STANDARD_COMPATIBLE_CURRENT_CAPACITY_REVISIONS = MappingProxyType(
@@ -334,6 +347,7 @@ class StandardBootstrapManifest(BaseModel):
         "standard-control-bootstrap/15.0",
         "standard-control-bootstrap/16.0",
         "standard-control-bootstrap/17.0",
+        "standard-control-bootstrap/18.0",
     ]
     preset_key: Literal["standard-item"]
     display_name: str = Field(min_length=1, max_length=128)
@@ -373,7 +387,9 @@ class StandardBootstrapManifest(BaseModel):
                 raise ValueError("standard bootstrap V1 reference contract differs")
             return self
         expected_reference_keys = (
-            EXPECTED_STANDARD_V17_REFERENCE_KEYS
+            EXPECTED_STANDARD_V18_REFERENCE_KEYS
+            if self.schema_version == "standard-control-bootstrap/18.0"
+            else EXPECTED_STANDARD_V17_REFERENCE_KEYS
             if self.schema_version == "standard-control-bootstrap/17.0"
             else EXPECTED_STANDARD_V16_REFERENCE_KEYS
             if self.schema_version == "standard-control-bootstrap/16.0"
@@ -467,9 +483,12 @@ class StandardBootstrapManifest(BaseModel):
             self.compatible_workflow_protocols != ("workflow-role/1.23.0",)
         ):
             raise ValueError("standard bootstrap V16 protocol differs")
-        if self.schema_version == "standard-control-bootstrap/17.0":
+        if self.schema_version in {
+            "standard-control-bootstrap/17.0",
+            "standard-control-bootstrap/18.0",
+        }:
             if self.compatible_workflow_protocols != ("workflow-role/1.24.0",):
-                raise ValueError("standard bootstrap V17 protocol differs")
+                raise ValueError("verification-planned standard bootstrap protocol differs")
             if (
                 self.review_escalation_model is None
                 or self.review_escalation_reasoning_effort is None
@@ -479,7 +498,9 @@ class StandardBootstrapManifest(BaseModel):
                 )
                 == (self.model, self.reasoning_effort)
             ):
-                raise ValueError("standard bootstrap V17 escalation candidate differs")
+                raise ValueError(
+                    "verification-planned standard bootstrap escalation candidate differs"
+                )
         elif (
             self.review_escalation_model is not None
             or self.review_escalation_reasoning_effort is not None
@@ -696,6 +717,7 @@ def bootstrap_standard_control_plane(
             "standard-control-bootstrap/15.0",
             "standard-control-bootstrap/16.0",
             "standard-control-bootstrap/17.0",
+            "standard-control-bootstrap/18.0",
         }
         else config_root
     )
@@ -915,6 +937,10 @@ def bootstrap_standard_control_plane(
                 # The stable guidance Revision identity is shared by later compatible presets.
                 created_at=STANDARD_GUIDANCE_BUNDLE_CREATED_AT,
                 revision_number=STANDARD_BOOTSTRAP_REFERENCE_REVISIONS[manifest.schema_version],
+                # Legacy editorial compatibility still resolves the V05 authoring bundle.
+                authoring_source_successor=(
+                    manifest.schema_version == "standard-control-bootstrap/18.0"
+                ),
             )
     capacity_revision_id = _publish_capacity_policy(
         sessions,
@@ -1316,6 +1342,7 @@ def load_standard_bootstrap_manifest(config_directory: Path) -> StandardBootstra
                 "standard-control-bootstrap/15.0": "standard-control-bootstrap-v15",
                 "standard-control-bootstrap/16.0": "standard-control-bootstrap-v16",
                 "standard-control-bootstrap/17.0": "standard-control-bootstrap-v17",
+                "standard-control-bootstrap/18.0": "standard-control-bootstrap-v18",
             }.get(schema_version if isinstance(schema_version, str) else "")
             if contract_name is not None:
                 validate_control_contract(contract_name, value)
@@ -1550,6 +1577,7 @@ def _publish_role_reference_bundle(
     actor_id: str,
     created_at: datetime,
     revision_number: int,
+    authoring_source_successor: bool = False,
 ) -> BundleRevisionPointer:
     """Publish one immutable role-specific guidance view without duplicating source artifacts."""
 
@@ -1558,6 +1586,11 @@ def _publish_role_reference_bundle(
             "CONTROL_BOOTSTRAP_INVALID", "role-specific reference bundle input is invalid"
         )
     identity_key = f"standard-item:{role}:guidance"
+    bundle_key = f"standard-item-{role}-guidance"
+    if role == "authoring" and authoring_source_successor:
+        identity_key = "standard-item:authoring:content-guidance"
+        bundle_key = "standard-item-authoring-content-guidance"
+        revision_number = 1
     bundle_id = _stable_id("refbundle_", identity_key)
     revision_id = _stable_id("refrev_", f"{identity_key}:v{revision_number}")
     document: dict[str, object] = {
@@ -1587,7 +1620,7 @@ def _publish_role_reference_bundle(
     with transaction(sessions) as session:
         revision = record_bundle_revision(
             session,
-            bundle_key=f"standard-item-{role}-guidance",
+            bundle_key=bundle_key,
             manifest_artifact=manifest,
             document=document,
             created_by=actor_id,

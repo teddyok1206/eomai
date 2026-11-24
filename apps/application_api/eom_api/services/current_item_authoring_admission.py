@@ -6,6 +6,7 @@ from collections.abc import Mapping
 
 from eom_image_contracts import SVG_LABEL_LAYOUT_PACK_BUNDLES
 from eom_workflow import WorkflowRequest
+from eom_workflow.public_similarity_control import MANDATORY_TEXTBOOK_PACK_VERSIONS
 
 from eom_api.errors import ApiError
 
@@ -48,11 +49,13 @@ def require_current_item_authoring_pack(
     if request.request_name != "GENERATED_KNOWLEDGE_ITEM_REQUEST":
         return
     pack = runtime_context.get("content_pack") if runtime_context is not None else None
+    version = pack.get("version") if isinstance(pack, Mapping) else None
     if (
         not isinstance(pack, Mapping)
         or pack.get("pack_key") != "generated-knowledge-item"
-        or pack.get("version") != "1.20.19"
-        or pack.get("release_sha256") != SVG_LABEL_LAYOUT_PACK_BUNDLES["1.20.19"]
+        or not isinstance(version, str)
+        or version not in MANDATORY_TEXTBOOK_PACK_VERSIONS
+        or pack.get("release_sha256") != SVG_LABEL_LAYOUT_PACK_BUNDLES[version]
     ):
         raise ApiError(
             409,

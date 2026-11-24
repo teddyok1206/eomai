@@ -12,7 +12,7 @@ from typing import Literal
 
 import yaml
 from eom_identifiers import canonical_json_bytes
-from eom_workflow import ExecutionPresetRevision
+from eom_workflow import ExecutionPresetRevision, ExecutionPresetRevisionV2
 from eom_workflow.control_schemas import validate_control_contract
 from jsonschema import ValidationError as JsonSchemaValidationError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -204,6 +204,24 @@ EXPECTED_V14_BASE_INSTRUCTION_MEMBER_SHA256S = MappingProxyType(
         ),
     }
 )
+EXPECTED_V15_BASE_INSTRUCTION_BUNDLE_REVISION_IDS = MappingProxyType(
+    {
+        "authoring": "instrrev_a40ff14a7c1ffa4267a472f44132a5c4",
+        "image": "instrrev_bcb93654a5a7c27b7607b4191ab8ce81",
+        "review": "instrrev_1d7a645780b664dc51a0de6de7bd780a",
+        "item_management": "instrrev_43ab0b6410412523d178fa14ac6a6b0d",
+    }
+)
+EXPECTED_V15_BASE_INSTRUCTION_BUNDLE_IDS = EXPECTED_V14_BASE_INSTRUCTION_BUNDLE_IDS
+EXPECTED_V15_BASE_INSTRUCTION_MEMBER_SHA256S = MappingProxyType(
+    {
+        "platform": "sha256:5a3cfab6dc1c195ebc93cb13c7549cd31ea30f6229a4b134bed818d9dd69271b",
+        "authoring": "sha256:68713e96bb75004d75b3f259472057ff51f5bf92e0615183a67d24dd7dfa3e19",
+        "image": "sha256:09a0e889d7441cdcf288c87c243c7916c60c2b7275f89b3af90916a046244019",
+        "review": "sha256:2a38fc95128fdfff905165d2ca6b183fc3a5d9a440b82cbdce4ddbbe3e59b8b2",
+        "item_management": EXPECTED_V14_BASE_INSTRUCTION_MEMBER_SHA256S["item_management"],
+    }
+)
 PINNED_STANDARD_INSTRUCTION_REVISION_BY_KNOWLEDGE_SCHEMA = MappingProxyType(
     {
         "knowledge-item-control-bootstrap/7.0": 10,
@@ -214,6 +232,7 @@ PINNED_STANDARD_INSTRUCTION_REVISION_BY_KNOWLEDGE_SCHEMA = MappingProxyType(
         "knowledge-item-control-bootstrap/12.0": 15,
         "knowledge-item-control-bootstrap/13.0": 16,
         "knowledge-item-control-bootstrap/14.0": 17,
+        "knowledge-item-control-bootstrap/15.0": 18,
     }
 )
 
@@ -274,6 +293,7 @@ class KnowledgeItemBootstrapManifest(BaseModel):
         "knowledge-item-control-bootstrap/12.0",
         "knowledge-item-control-bootstrap/13.0",
         "knowledge-item-control-bootstrap/14.0",
+        "knowledge-item-control-bootstrap/15.0",
     ]
     preset_key: Literal["knowledge-grounded-item"]
     display_name: str = Field(min_length=1, max_length=128)
@@ -398,6 +418,15 @@ class KnowledgeItemBootstrapManifest(BaseModel):
                 EXPECTED_V14_BASE_INSTRUCTION_MEMBER_SHA256S
             ):
                 raise ValueError("knowledge item V14 base instruction hashes differ")
+        elif self.schema_version == "knowledge-item-control-bootstrap/15.0":
+            if (
+                self.base_instruction_bundle_ids != dict(EXPECTED_V15_BASE_INSTRUCTION_BUNDLE_IDS)
+                or self.base_instruction_bundle_revision_ids
+                != dict(EXPECTED_V15_BASE_INSTRUCTION_BUNDLE_REVISION_IDS)
+                or self.base_instruction_member_sha256s
+                != dict(EXPECTED_V15_BASE_INSTRUCTION_MEMBER_SHA256S)
+            ):
+                raise ValueError("knowledge item V15 base instruction pins differ")
         elif (
             self.base_instruction_bundle_ids is not None
             or self.base_instruction_bundle_revision_ids is not None
@@ -419,6 +448,7 @@ class KnowledgeItemBootstrapManifest(BaseModel):
             "knowledge-item-control-bootstrap/12.0": "workflow-role/1.23.0",
             "knowledge-item-control-bootstrap/13.0": "workflow-role/1.23.0",
             "knowledge-item-control-bootstrap/14.0": "workflow-role/1.24.0",
+            "knowledge-item-control-bootstrap/15.0": "workflow-role/1.24.0",
         }[self.schema_version]
         if self.compatible_workflow_protocols != (expected_protocol,):
             raise ValueError("knowledge item workflow protocol differs")
@@ -475,6 +505,7 @@ def load_knowledge_item_bootstrap_manifest(
             "knowledge-item-control-bootstrap/12.0": "knowledge-item-control-bootstrap-v12",
             "knowledge-item-control-bootstrap/13.0": "knowledge-item-control-bootstrap-v13",
             "knowledge-item-control-bootstrap/14.0": "knowledge-item-control-bootstrap-v14",
+            "knowledge-item-control-bootstrap/15.0": "knowledge-item-control-bootstrap-v15",
         }.get(schema_version)
         if schema_name is None:
             raise ValueError("knowledge item bootstrap schema version is unsupported")
@@ -516,7 +547,6 @@ def bootstrap_knowledge_item_control_plane(
     if draft.state == "RELEASED":
         evaluation = _released_evaluation(sessions, draft=draft, policy_sha256=policy_sha256)
         return _result(
-            manifest,
             draft=draft,
             base=base,
             policy_sha256=policy_sha256,
@@ -572,7 +602,6 @@ def bootstrap_knowledge_item_control_plane(
             released_at=manifest.created_at + timedelta(minutes=2),
         )
     return _result(
-        manifest,
         draft=released,
         base=base,
         policy_sha256=policy_sha256,
@@ -644,11 +673,45 @@ def _find_or_create_draft(
         },
     )
     _require_base_instruction_member_hashes(session, manifest=manifest, base=base_model)
+    logical = session.scalar(
+        select(ExecutionPresetRecord)
+        .where(ExecutionPresetRecord.preset_key == manifest.preset_key)
+        .with_for_update()
+    )
+    if logical is not None and logical.state != "ACTIVE":
+        raise ControlPlaneError("CONTROL_PRESET_RETIRED", "knowledge item preset is retired")
+    current = None
+    if logical is not None and logical.current_revision_id is not None:
+        current = session.get(ExecutionPresetRevisionRecord, logical.current_revision_id)
+        if current is None or current.state != "RELEASED":
+            raise ControlPlaneError(
+                "CONTROL_BOOTSTRAP_CONFLICT", "released knowledge item pointer differs"
+            )
     role_policies = []
     for policy in base_model.role_policies:
         projected = policy.model_dump(mode="json")
         projected["evidence_access"] = manifest.evidence_access_by_role[str(policy.role)]
         role_policies.append(projected)
+    capacity_policy_revision_id = base_model.capacity_policy_revision_id
+    general_knowledge_policy: Literal["DENY", "ALLOW_WITH_PROVENANCE"] = (
+        base_model.general_knowledge_policy
+    )
+    retrieval_policy = manifest.retrieval_policy.model_dump(mode="json")
+    if current is not None and manifest.schema_version == "knowledge-item-control-bootstrap/15.0":
+        current_model = _prompt_successor_predecessor(current, manifest)
+        pointers = {policy.role: policy for policy in base_model.role_policies}
+        role_policies = [
+            policy.model_copy(
+                update={
+                    "instruction_bundle": pointers[policy.role].instruction_bundle,
+                    "reference_bundle": pointers[policy.role].reference_bundle,
+                }
+            ).model_dump(mode="json")
+            for policy in current_model.role_policies
+        ]
+        capacity_policy_revision_id = current_model.capacity_policy_revision_id
+        general_knowledge_policy = current_model.general_knowledge_policy
+        retrieval_policy = current_model.retrieval_policy.model_dump(mode="json")
     preview: dict[str, object] = {
         "schema_version": "execution-preset-revision/2.0",
         "preset_id": "execpreset_" + "0" * 32,
@@ -658,19 +721,14 @@ def _find_or_create_draft(
         "display_name": manifest.display_name,
         "description": manifest.description,
         "role_policies": role_policies,
-        "capacity_policy_revision_id": base_model.capacity_policy_revision_id,
-        "general_knowledge_policy": manifest.general_knowledge_policy,
+        "capacity_policy_revision_id": capacity_policy_revision_id,
+        "general_knowledge_policy": general_knowledge_policy,
         "compatible_workflow_protocols": list(manifest.compatible_workflow_protocols),
-        "retrieval_policy": manifest.retrieval_policy.model_dump(mode="json"),
+        "retrieval_policy": retrieval_policy,
         "content_sha256": "sha256:" + "0" * 64,
         "created_at": manifest.created_at,
     }
     expected_policy_sha256 = execution_preset_policy_sha256(preview)
-    logical = session.scalar(
-        select(ExecutionPresetRecord)
-        .where(ExecutionPresetRecord.preset_key == manifest.preset_key)
-        .with_for_update()
-    )
     revisions = (
         tuple(
             session.scalars(
@@ -682,14 +740,7 @@ def _find_or_create_draft(
         if logical is not None
         else ()
     )
-    if logical is not None and logical.state != "ACTIVE":
-        raise ControlPlaneError("CONTROL_PRESET_RETIRED", "knowledge item preset is retired")
-    if logical is not None and logical.current_revision_id is not None:
-        current = session.get(ExecutionPresetRevisionRecord, logical.current_revision_id)
-        if current is None or current.state != "RELEASED":
-            raise ControlPlaneError(
-                "CONTROL_BOOTSTRAP_CONFLICT", "released knowledge item pointer differs"
-            )
+    if current is not None:
         if execution_preset_policy_sha256(current.canonical_document) == expected_policy_sha256:
             return base, current
         current_protocols = tuple(current.compatible_workflow_protocols)
@@ -754,14 +805,40 @@ def _find_or_create_draft(
         display_name=manifest.display_name,
         description=manifest.description,
         role_policies=role_policies,
-        capacity_policy_revision_id=base_model.capacity_policy_revision_id,
-        general_knowledge_policy=manifest.general_knowledge_policy,
+        capacity_policy_revision_id=capacity_policy_revision_id,
+        general_knowledge_policy=general_knowledge_policy,
         compatible_workflow_protocols=list(manifest.compatible_workflow_protocols),
-        retrieval_policy=manifest.retrieval_policy.model_dump(mode="json"),
+        retrieval_policy=retrieval_policy,
         created_by=actor_id,
         created_at=manifest.created_at,
     )
     return base, draft
+
+
+def _prompt_successor_predecessor(
+    current: ExecutionPresetRevisionRecord, manifest: KnowledgeItemBootstrapManifest
+) -> ExecutionPresetRevisionV2:
+    """Only replace prompt pointers on a verified, compatible live-configured preset."""
+
+    try:
+        model = ExecutionPresetRevisionV2.model_validate(current.canonical_document)
+    except ValidationError as exc:
+        raise ControlPlaneError(
+            "CONTROL_BOOTSTRAP_CONFLICT", "released knowledge item policy is invalid"
+        ) from exc
+    if (
+        current.content_sha256
+        != compute_control_document_hash(current.canonical_document, "content_sha256")
+        or model.compatible_workflow_protocols != manifest.compatible_workflow_protocols
+        or {str(policy.role): policy.evidence_access for policy in model.role_policies}
+        != manifest.evidence_access_by_role
+        or "TEXTBOOK" not in model.retrieval_policy.allowed_source_classes
+    ):
+        raise ControlPlaneError(
+            "CONTROL_BOOTSTRAP_CONFLICT",
+            "prompt-only successor requires the compatible Graph policy",
+        )
+    return model
 
 
 def _require_base_instruction_revisions(
@@ -796,6 +873,7 @@ def _require_base_instruction_bundle_identities(
         "knowledge-item-control-bootstrap/11.0",
         "knowledge-item-control-bootstrap/12.0",
         "knowledge-item-control-bootstrap/13.0",
+        "knowledge-item-control-bootstrap/15.0",
     }:
         return
     expected = manifest.base_instruction_bundle_ids
@@ -912,7 +990,6 @@ def _released_evaluation(
 
 
 def _result(
-    manifest: KnowledgeItemBootstrapManifest,
     *,
     draft: ExecutionPresetRevisionRecord,
     base: ExecutionPresetRevisionRecord,
@@ -921,14 +998,15 @@ def _result(
     evaluation_id: str,
     source_commit: str,
 ) -> KnowledgeItemBootstrapResult:
+    retrieval = ExecutionPresetRevisionV2.model_validate(draft.canonical_document).retrieval_policy
     return KnowledgeItemBootstrapResult(
         preset_id=draft.preset_id,
         preset_revision_id=draft.preset_revision_id,
         preset_policy_sha256=policy_sha256,
         base_preset_revision_id=base.preset_revision_id,
         base_preset_policy_sha256=base_policy_sha256,
-        access_policy_revision_id=manifest.retrieval_policy.access_policy_revision_id,
-        access_policy_sha256=manifest.retrieval_policy.access_policy_sha256,
+        access_policy_revision_id=retrieval.access_policy_revision_id,
+        access_policy_sha256=retrieval.access_policy_sha256,
         evaluation_id=evaluation_id,
         source_commit=source_commit,
     )

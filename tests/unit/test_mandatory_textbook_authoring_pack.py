@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from eom_api.errors import ApiError
+from eom_api.services.current_item_authoring_admission import require_current_item_authoring_pack
 from eom_catalog_service.content_pack_files import build_pack, compile_pack
 from eom_catalog_service.workflow_catalog import (
     WorkflowCatalogService,
@@ -35,7 +37,10 @@ from eom_workflow.models import (
     RoleWorkerInput,
     WorkerRequest,
 )
-from eom_workflow.public_similarity_control import SIMILARITY_REFERENCE_PACK_VERSIONS
+from eom_workflow.public_similarity_control import (
+    MANDATORY_TEXTBOOK_PACK_VERSIONS,
+    SIMILARITY_REFERENCE_PACK_VERSIONS,
+)
 from eom_workflow_runner.models import WorkflowInstanceRecord
 from sqlalchemy.orm import Session
 
@@ -89,7 +94,7 @@ def test_public_authoring_pack_admits_its_v5_brief(
     WorkflowCatalogService._require_item_brief_release("generated-knowledge-item", version, request)
 
 
-@pytest.mark.parametrize("version", ("1.20.11", "1.20.20"))
+@pytest.mark.parametrize("version", ("1.20.11", "1.20.21"))
 def test_v5_brief_does_not_admit_old_or_unreviewed_pack(version: str) -> None:
     request = WorkflowRequest.model_validate_json(
         (TARGET / "fixtures/smoke-request.json").read_text()
@@ -179,6 +184,35 @@ def test_successor_preserves_predecessor_image_and_team_guidance(tmp_path: Path)
         build_pack(TARGET, tmp_path / "new").bundle_sha256
         == SVG_LABEL_LAYOUT_PACK_BUNDLES["1.20.19"]
     )
+
+
+def test_v07_pack_resolves_exact_hash_and_preserves_textbook_gate(tmp_path: Path) -> None:
+    successor = TARGET.with_name("1.20.20")
+    release_hash = build_pack(successor, tmp_path / "new").bundle_sha256
+    assert release_hash == SVG_LABEL_LAYOUT_PACK_BUNDLES["1.20.20"]
+    old = compile_pack(TARGET)
+    new = compile_pack(successor)
+    assert old.manifest.compatibility == new.manifest.compatibility
+    assert {p.profile.type: p.output_schema_ref for p in old.profiles} == {
+        p.profile.type: p.output_schema_ref for p in new.profiles
+    }
+    for role in ("authoring", "image", "review"):
+        text = (successor / f"prompt-templates/{role}.md").read_text()
+        assert "content-team-integrated-science-authoring-v07.md" in text
+        assert "content-team-integrated-science-authoring-v05.md" not in text
+
+    request = WorkflowRequest.model_validate_json(
+        (successor / "fixtures/smoke-request.json").read_text()
+    )
+    pack = {"pack_key": "generated-knowledge-item", "version": "1.20.20"}
+    require_current_item_authoring_pack(
+        request, {"content_pack": pack | {"release_sha256": release_hash}}
+    )
+    with pytest.raises(ApiError):
+        require_current_item_authoring_pack(
+            request,
+            {"content_pack": pack | {"release_sha256": SVG_LABEL_LAYOUT_PACK_BUNDLES["1.20.19"]}},
+        )
 
 
 @pytest.mark.parametrize("role", ("authoring", "review"))
@@ -284,10 +318,11 @@ def _grounded_review(fixture: dict[str, Any]) -> dict[str, Any]:
     return document
 
 
+@pytest.mark.parametrize("version", sorted(MANDATORY_TEXTBOOK_PACK_VERSIONS))
 def test_successor_authoring_requires_used_textbook_not_only_selected_material(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str
 ) -> None:
-    fixture = _case(tmp_path, monkeypatch)
+    fixture = _case(tmp_path, monkeypatch, version=version)
     old = _authoring_result(fixture)
     with pytest.raises(EvidenceUsageValidationError) as caught:
         _validate_authoring_result(fixture["plan"], _materials(fixture), old)
@@ -322,10 +357,11 @@ def test_exact_predecessor_pin_does_not_gain_new_textbook_policy(
             )
 
 
+@pytest.mark.parametrize("version", sorted(MANDATORY_TEXTBOOK_PACK_VERSIONS))
 def test_textbook_review_binds_real_science_curriculum_and_targets(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str
 ) -> None:
-    fixture = _case(tmp_path, monkeypatch)
+    fixture = _case(tmp_path, monkeypatch, version=version)
     result = ContentTeamReviewRoleResultV12.model_validate(_grounded_review(fixture))
     _validate_independent_review_report(
         _materials(fixture), result, _content_v3().model_dump(mode="json")
@@ -333,11 +369,12 @@ def test_textbook_review_binds_real_science_curriculum_and_targets(
     _validate_review_textbook_use(fixture["plan"], _materials(fixture), result)
 
 
+@pytest.mark.parametrize("version", sorted(MANDATORY_TEXTBOOK_PACK_VERSIONS))
 @pytest.mark.parametrize("fault", ("science", "curriculum", "science_target", "curriculum_target"))
 def test_textbook_reference_cannot_replace_actual_judgment_and_target_use(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, version: str
 ) -> None:
-    fixture = _case(tmp_path, monkeypatch)
+    fixture = _case(tmp_path, monkeypatch, version=version)
     document = _grounded_review(fixture)
     report = document["output"]["independent_review_report"]
     if fault == "science":

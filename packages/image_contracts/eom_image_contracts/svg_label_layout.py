@@ -36,6 +36,7 @@ SVG_LABEL_LAYOUT_PACK_BUNDLES: Final[Mapping[str, str]] = MappingProxyType(
         "1.20.17": "sha256:2d93ac0f13c6ea24b1a3c8fe2740c32ed089cb076cdfb6f1d8e3586519751794",
         "1.20.18": "sha256:ec6da3c32b8f878756e34676c74282211cc6a4d7155158e6b230fcb37a432296",
         "1.20.19": "sha256:05cec904252d36faf3fb82590b3344f2680953af1952fc3c1ea6ae223ccc7295",
+        "1.20.20": "sha256:a57a0d37eb7ef0944c918c59c3a9dd3455ac8618bb02c41ca3773c5d78a387ef",
     }
 )
 SVG_LABEL_LAYOUT_PACK_BUNDLE_SHA256S: Final = frozenset(SVG_LABEL_LAYOUT_PACK_BUNDLES.values())

@@ -38,6 +38,8 @@ from eom_workflow.control_schemas import validate_control_contract
 from jsonschema import ValidationError as JsonSchemaValidationError
 from pydantic import ValidationError
 
+from tests.unit.test_execution_control_contracts import _preset
+
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "config/control-plane/knowledge-grounded-item-v1"
 CONFIG_V2 = ROOT / "config/control-plane/knowledge-grounded-item-v2"
@@ -472,6 +474,137 @@ def test_knowledge_item_v13_pins_bounded_rework_control_successor() -> None:
     assert manifest.base_instruction_member_sha256s == dict(
         EXPECTED_V13_BASE_INSTRUCTION_MEMBER_SHA256S
     )
+
+
+def test_content_team_v07_is_pinned_for_all_authoring_roles() -> None:
+    standard_config = ROOT / "config/control-plane/standard-item-v18"
+    standard = load_standard_bootstrap_manifest(standard_config)
+    guide_key = "content-team-integrated-science-authoring-v07"
+    guide = next(
+        reference for reference in standard.references if reference.reference_key == guide_key
+    )
+    payload = (standard_config.parent / guide.source_path).read_bytes()
+    assert guide.sha256 == "sha256:" + hashlib.sha256(payload).hexdigest()
+    text = payload.decode("utf-8")
+    assert "해당 아미노산을 지정하는 모든 코돈 또는 모든 종결 코돈" in text
+    assert "48. 유전자와 단백질 단원" in text
+    assert "필요한 코돈을 빠짐없이 제시하거나 문항 구조상 필요한 범위" not in text
+    for role in standard.roles:
+        if role.role == "item_management":
+            assert guide_key not in role.reference_keys
+            continue
+        assert guide_key in role.reference_keys
+        assert "content-team-integrated-science-authoring-v05" not in role.reference_keys
+        assert guide.materialized_path in (standard_config / role.instruction_path).read_text()
+
+    manifest = load_knowledge_item_bootstrap_manifest(
+        ROOT / "config/control-plane/knowledge-grounded-item-v15"
+    )
+    assert manifest.compatible_workflow_protocols == standard.compatible_workflow_protocols
+    assert manifest.base_instruction_bundle_revision_ids == {
+        role.role: control_bootstrap._stable_id("instrrev_", f"standard-item:{role.role}:v18")
+        for role in standard.roles
+    }
+    assert manifest.base_instruction_member_sha256s == {
+        role: "sha256:" + hashlib.sha256((standard_config / path).read_bytes()).hexdigest()
+        for role, path in (
+            ("platform", "instructions/platform.md"),
+            *((entry.role, entry.instruction_path) for entry in standard.roles),
+        )
+    }
+    assert "TEXTBOOK" in manifest.retrieval_policy.allowed_source_classes
+
+    old = load_standard_bootstrap_manifest(standard_config.with_name("standard-item-v17"))
+    assert all(guide_key not in role.reference_keys for role in old.roles)
+    assert [
+        reference for reference in old.references if reference.reference_key.endswith("handoff-v1")
+    ] == [
+        reference
+        for reference in standard.references
+        if reference.reference_key.endswith("handoff-v1")
+    ]
+
+
+def test_content_team_v07_projection_keeps_operator_runtime_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manifest = load_knowledge_item_bootstrap_manifest(
+        ROOT / "config/control-plane/knowledge-grounded-item-v15"
+    )
+    base_document = _preset()
+    template_role = base_document["role_policies"][0]  # type: ignore[index]
+    role_keys = manifest.evidence_access_by_role
+    base_document["compatible_workflow_protocols"] = list(manifest.compatible_workflow_protocols)
+    base_document["role_policies"] = [{**template_role, "role": role} for role in role_keys]
+    old_document = {
+        **base_document,
+        "schema_version": "execution-preset-revision/2.0",
+        "preset_id": "execpreset_" + "a" * 32,
+        "preset_revision_id": "execpresetrev_" + "b" * 32,
+        "capacity_policy_revision_id": "capacityrev_" + "c" * 32,
+        "retrieval_policy": manifest.retrieval_policy.model_dump(mode="json"),
+        "role_policies": [
+            {
+                **template_role,
+                "role": role,
+                "evidence_access": evidence,
+                "worker_pool_key": "shared-main",
+                "model_candidates": [{"model": "operator-model", "reasoning_effort": "low"}],
+                "instruction_bundle": {
+                    **template_role["instruction_bundle"],
+                    "bundle_revision_id": "instrrev_" + "9" * 32,
+                },
+            }
+            for role, evidence in role_keys.items()
+        ],
+    }
+
+    def row(document: dict[str, object]) -> SimpleNamespace:
+        document["content_sha256"] = knowledge_item_bootstrap.compute_control_document_hash(
+            document, "content_sha256"
+        )
+        return SimpleNamespace(**document, canonical_document=document)
+
+    base = row(base_document)
+    current = row(old_document)
+    logical = iter(
+        SimpleNamespace(
+            preset_id=record.preset_id,
+            current_revision_id=record.preset_revision_id,
+            state="ACTIVE",
+        )
+        for record in (base, current)
+    )
+    session = SimpleNamespace(
+        scalar=lambda _query: next(logical),
+        scalars=lambda _query: [current],
+        get=lambda _model, key: {r.preset_revision_id: r for r in (base, current)}[key],
+    )
+    # The separate pin test checks the byte-exact successor; this exercises only projection.
+    for name in (
+        "_require_base_instruction_revisions",
+        "_require_base_instruction_bundle_identities",
+        "_require_base_instruction_member_hashes",
+    ):
+        monkeypatch.setattr(knowledge_item_bootstrap, name, lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        knowledge_item_bootstrap, "create_execution_preset_draft_v2", lambda _session, **data: data
+    )
+
+    _, successor = knowledge_item_bootstrap._find_or_create_draft(
+        session,
+        manifest=manifest,
+        actor_id="unit-test",  # type: ignore[arg-type]
+    )
+    assert isinstance(successor, dict)
+    assert successor["retrieval_policy"] == old_document["retrieval_policy"]
+    assert successor["capacity_policy_revision_id"] == current.capacity_policy_revision_id
+    for policy in successor["role_policies"]:
+        assert policy["worker_pool_key"] == "shared-main"
+        assert policy["model_candidates"] == [
+            {"model": "operator-model", "reasoning_effort": "low"}
+        ]
+        assert policy["instruction_bundle"] == template_role["instruction_bundle"]
 
 
 def test_knowledge_item_v8_rejects_v10_current_and_wrong_bundle_identity() -> None:

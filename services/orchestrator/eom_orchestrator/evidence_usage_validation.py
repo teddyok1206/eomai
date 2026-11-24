@@ -53,6 +53,7 @@ from eom_workflow.models import (
     RoleResult,
     RoleWorkerInput,
 )
+from eom_workflow.public_similarity_control import MANDATORY_TEXTBOOK_PACK_VERSIONS
 from eom_workflow.schemas import WorkflowSchemaError, validate_role_result
 from eom_workflow.similarity_control import (
     POST_REGISTRATION_GROUNDED_PLAN_SCHEMAS,
@@ -73,6 +74,9 @@ from eom_orchestrator.execution_materializer import (
 from eom_orchestrator.models import ArtifactRecord, ArtifactRevisionRecord, JobRecord
 
 _ZERO_SHA256 = "sha256:" + "0" * 64
+MANDATORY_TEXTBOOK_PACK_HASHES = frozenset(
+    SVG_LABEL_LAYOUT_PACK_BUNDLES[version] for version in MANDATORY_TEXTBOOK_PACK_VERSIONS
+)
 _APPLICATION_BY_USE = {
     "GROUNDING": "CONCEPT_GROUNDING",
     "REFERENCE_PATTERN": "STRUCTURE_PATTERN",
@@ -535,7 +539,7 @@ def _validate_authoring_textbook_use(
 ) -> None:
     """The exact successor Pack requires actual use, without reinterpreting old pins."""
 
-    if plan.content_pack_sha256 != SVG_LABEL_LAYOUT_PACK_BUNDLES["1.20.19"]:
+    if plan.content_pack_sha256 not in MANDATORY_TEXTBOOK_PACK_HASHES:
         return
     textbook_ids = _textbook_grounding_ids(manifest)
     if not any(
@@ -555,7 +559,7 @@ def _validate_review_textbook_use(
 ) -> None:
     """Use validated IDs in scientific judgments, curriculum assessment, and their targets."""
 
-    if plan.content_pack_sha256 != SVG_LABEL_LAYOUT_PACK_BUNDLES["1.20.19"]:
+    if plan.content_pack_sha256 not in MANDATORY_TEXTBOOK_PACK_HASHES:
         return
     textbook_ids = _textbook_grounding_ids(materials.manifest)
     report = result.output.independent_review_report

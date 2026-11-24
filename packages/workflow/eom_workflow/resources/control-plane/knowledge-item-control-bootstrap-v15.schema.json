@@ -1,0 +1,252 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/workflow/knowledge-item-control-bootstrap/15.0",
+  "title": "Knowledge item control bootstrap V15 manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "preset_key",
+    "display_name",
+    "description",
+    "created_at",
+    "base_preset_key",
+    "base_preset_schema_version",
+    "base_instruction_bundle_ids",
+    "base_instruction_bundle_revision_ids",
+    "base_instruction_member_sha256s",
+    "general_knowledge_policy",
+    "compatible_workflow_protocols",
+    "evidence_access_by_role",
+    "retrieval_policy"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "knowledge-item-control-bootstrap/15.0"
+    },
+    "preset_key": {
+      "const": "knowledge-grounded-item"
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "base_preset_key": {
+      "const": "standard-item"
+    },
+    "base_preset_schema_version": {
+      "const": "execution-preset-revision/1.0"
+    },
+    "base_instruction_bundle_ids": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authoring",
+        "image",
+        "review",
+        "item_management"
+      ],
+      "properties": {
+        "authoring": {
+          "const": "instrbundle_7bcd83d35c6ac27021fb5fcd8d9065a4"
+        },
+        "image": {
+          "const": "instrbundle_f536a34f517207e39abd32d469a4e834"
+        },
+        "review": {
+          "const": "instrbundle_713c412dfd049dfdaa8b2bbe961eeda8"
+        },
+        "item_management": {
+          "const": "instrbundle_bea9c5397ee3b8069d3ee9ef74418a37"
+        }
+      }
+    },
+    "base_instruction_bundle_revision_ids": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authoring",
+        "image",
+        "review",
+        "item_management"
+      ],
+      "properties": {
+        "authoring": {
+          "const": "instrrev_a40ff14a7c1ffa4267a472f44132a5c4"
+        },
+        "image": {
+          "const": "instrrev_bcb93654a5a7c27b7607b4191ab8ce81"
+        },
+        "review": {
+          "const": "instrrev_1d7a645780b664dc51a0de6de7bd780a"
+        },
+        "item_management": {
+          "const": "instrrev_43ab0b6410412523d178fa14ac6a6b0d"
+        }
+      }
+    },
+    "base_instruction_member_sha256s": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "platform",
+        "authoring",
+        "image",
+        "review",
+        "item_management"
+      ],
+      "properties": {
+        "platform": {
+          "const": "sha256:5a3cfab6dc1c195ebc93cb13c7549cd31ea30f6229a4b134bed818d9dd69271b"
+        },
+        "authoring": {
+          "const": "sha256:68713e96bb75004d75b3f259472057ff51f5bf92e0615183a67d24dd7dfa3e19"
+        },
+        "image": {
+          "const": "sha256:09a0e889d7441cdcf288c87c243c7916c60c2b7275f89b3af90916a046244019"
+        },
+        "review": {
+          "const": "sha256:2a38fc95128fdfff905165d2ca6b183fc3a5d9a440b82cbdce4ddbbe3e59b8b2"
+        },
+        "item_management": {
+          "const": "sha256:9482b7380920b1f0ffcdbca342e66a1c3797962beaa4d37d8d54eadcc30bdcd8"
+        }
+      }
+    },
+    "general_knowledge_policy": {
+      "const": "ALLOW_WITH_PROVENANCE"
+    },
+    "compatible_workflow_protocols": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "const": "workflow-role/1.24.0"
+        }
+      ],
+      "minItems": 1,
+      "maxItems": 1,
+      "uniqueItems": true
+    },
+    "evidence_access_by_role": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authoring",
+        "image",
+        "review",
+        "item_management"
+      ],
+      "properties": {
+        "authoring": {
+          "const": "EVIDENCE_CONTEXT"
+        },
+        "image": {
+          "const": "EVIDENCE_CONTEXT"
+        },
+        "review": {
+          "const": "EVIDENCE_CONTEXT"
+        },
+        "item_management": {
+          "const": "NONE"
+        }
+      }
+    },
+    "retrieval_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "access_policy_revision_id",
+        "access_policy_sha256",
+        "allowed_corpus_keys",
+        "allowed_query_kinds",
+        "allowed_source_classes",
+        "maximum_budget"
+      ],
+      "properties": {
+        "access_policy_revision_id": {
+          "const": "accessrev_4f62f8b4c4544443a9d0a809dd1c0bb9"
+        },
+        "access_policy_sha256": {
+          "const": "sha256:bf35bc53cd756efdff81fe4154a639968083b5d91932bdc09deaa439b32fcbc0"
+        },
+        "allowed_corpus_keys": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": "integrated-science-textbooks"
+            }
+          ],
+          "minItems": 1,
+          "maxItems": 1,
+          "uniqueItems": true
+        },
+        "allowed_query_kinds": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": "ITEM_PREPARATION"
+            }
+          ],
+          "minItems": 1,
+          "maxItems": 1,
+          "uniqueItems": true
+        },
+        "allowed_source_classes": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": "APPROVED_ITEM"
+            },
+            {
+              "const": "PAST_EXAM"
+            },
+            {
+              "const": "TEXTBOOK"
+            }
+          ],
+          "minItems": 3,
+          "maxItems": 3,
+          "uniqueItems": true
+        },
+        "maximum_budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_documents",
+            "max_item_revisions",
+            "max_graph_nodes",
+            "max_claims",
+            "max_context_tokens"
+          ],
+          "properties": {
+            "max_documents": {
+              "const": 16
+            },
+            "max_item_revisions": {
+              "const": 32
+            },
+            "max_graph_nodes": {
+              "const": 128
+            },
+            "max_claims": {
+              "const": 64
+            },
+            "max_context_tokens": {
+              "const": 16000
+            }
+          }
+        }
+      }
+    }
+  }
+}

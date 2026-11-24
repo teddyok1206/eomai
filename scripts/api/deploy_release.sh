@@ -2411,6 +2411,8 @@ if not {
     "knowledge-item-control-bootstrap-v13",
     "standard-control-bootstrap-v17",
     "knowledge-item-control-bootstrap-v14",
+    "standard-control-bootstrap-v18",
+    "knowledge-item-control-bootstrap-v15",
     "customer-support-control-bootstrap",
     "pdf-document-review-control-bootstrap",
     "pdf-document-review-control-bootstrap-v2",

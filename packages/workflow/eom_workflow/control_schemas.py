@@ -401,6 +401,12 @@ CONTROL_SCHEMA_RESOURCES: Mapping[str, ControlSchemaResource] = MappingProxyType
             "13.0",
             "sha256:777218e1ae07505ab8852e80ca810d13cab8f03fe7435c5a7a51c12c39e3e301",
         ),
+        "knowledge-item-control-bootstrap-v15": ControlSchemaResource(
+            "schemas/workflow/control-plane/knowledge-item-control-bootstrap-v15.schema.json",
+            "resources/control-plane/knowledge-item-control-bootstrap-v15.schema.json",
+            "15.0",
+            "sha256:fe025f167e440668bfc28ea10d205c7c1a5876d2373ee272fc791803db2b102c",
+        ),
         "knowledge-item-control-bootstrap-v14": ControlSchemaResource(
             "schemas/workflow/control-plane/knowledge-item-control-bootstrap-v14.schema.json",
             "resources/control-plane/knowledge-item-control-bootstrap-v14.schema.json",
@@ -532,6 +538,12 @@ CONTROL_SCHEMA_RESOURCES: Mapping[str, ControlSchemaResource] = MappingProxyType
             "resources/control-plane/standard-control-bootstrap-v17.schema.json",
             "17.0",
             "sha256:d1fddcdb01a9bf2ab6c88b5a6b3ed74c144f96deaf8cb0e0f3a8017ed3edd1f8",
+        ),
+        "standard-control-bootstrap-v18": ControlSchemaResource(
+            "schemas/workflow/control-plane/standard-control-bootstrap-v18.schema.json",
+            "resources/control-plane/standard-control-bootstrap-v18.schema.json",
+            "18.0",
+            "sha256:1b67167c69e9ef704f785b40913fe0783994121a0fb4c829320bde2b8159b183",
         ),
         "instruction-bundle-manifest": ControlSchemaResource(
             "schemas/workflow/control-plane/instruction-bundle-manifest-v1.schema.json",
