@@ -108,6 +108,7 @@ TEXT_ONLY = AUTO_HTML.replace(
         "supervised-room",
         "supervised-ambiguous",
         "supervised-open-menu",
+        "supervised-hidden-photo-controls",
         "supervised-menu-stays-open",
         "supervised-photo-unassociated",
         "supervised-csv-button-unavailable",
@@ -306,6 +307,10 @@ def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_pat
                         )
                 if route == POPUP and receiver == "supervised-menu-stays-open":
                     body = body.replace(b"menu.hidden=!menu.hidden", b"menu.hidden=false")
+                if route == POPUP and receiver == "supervised-hidden-photo-controls":
+                    body = body.replace(
+                        b"id=download class=btn_save", b"id=download class=btn_save style=opacity:0"
+                    )
                 if route == POPUP and receiver == "supervised-csv-button-unavailable":
                     body = body.replace("대화 내보내기".encode(), "다른 메뉴".encode())
                 if route == POPUP and receiver == "supervised-photo-unassociated":
@@ -524,6 +529,14 @@ async def visible_manual(sdk, root, manager, fence):
    assert observed==('FILES_RECEIVED',True,6,9,8,0),observed
    latest=(manager.run/receipt.csv_capture_id/'payload.bin').read_bytes()
    assert latest==b'DATE,USER,MESSAGE'+bytes([10])
+  elif scenario=='supervised-hidden-photo-controls':
+   outcome=(receipt.state,bool(receipt.csv_capture_id),len(receipt.photo_capture_ids),
+            receipt.unresolved_photo_count,len(records))
+   assert outcome==('FILES_RECEIVED',True,0,1,2),outcome
+   assert 'refused_photos=1' in detail.read_text()
+   assert await page.locator('#menu').is_hidden()
+   assert (manager.run/receipt.csv_capture_id/'payload.bin').is_file()
+   await page.locator('#download').evaluate("(node)=>node.style.opacity='1'")
   elif scenario in {'supervised-menu-stays-open','supervised-photo-unassociated',
                     'supervised-csv-button-unavailable'}:
    assert receipt.state=='FAILED' and receipt.reason=='TRANSFER_FAILED'
@@ -531,7 +544,7 @@ async def visible_manual(sdk, root, manager, fence):
    phase, cause, count, has_csv={
      'supervised-menu-stays-open':('PHOTO_MENU','KAKAO_EXPORT_MENU_NOT_CLOSED',1,True),
      'supervised-photo-unassociated':('PHOTO_DOWNLOAD','KAKAO_ROOM_TRANSFER_UNASSOCIATED',2,True),
-     'supervised-csv-button-unavailable':('CSV_DOWNLOAD','KAKAO_ROOM_READ_ACTION_UNAVAILABLE',1,False),
+     'supervised-csv-button-unavailable':('CSV_DOWNLOAD','KAKAO_GUARD_CONTROL_NOT_FOUND',1,False),
    }[scenario]
    assert detail.read_text()==(
        f'phase={phase} code={cause} refused_photos=0 unassigned_photo=0'+chr(10))

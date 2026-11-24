@@ -15,6 +15,18 @@ _IMAGE = re.compile(
 )
 _ACTION_SECONDS = 2.0
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+_GUARD_REFUSALS = frozenset(
+    {
+        "PAGE_CONTEXT",
+        "ROOM_CONTEXT",
+        "ROOM_EVIDENCE",
+        "DOM_LIMIT",
+        "MENU_STATE",
+        "CONTROL_NOT_FOUND",
+        "CONTROL_DISABLED",
+        "CONTROL_OBSCURED",
+    }
+)
 
 
 class RoomReadAction(StrEnum):
@@ -31,6 +43,10 @@ class RoomActionPage(Protocol):
 class RoomReadActionRefused(BrowserRuntimeError):
     """The fixed evaluator explicitly returned before it clicked."""
 
+    def __init__(self, code: str, *, guard: str | None = None) -> None:
+        super().__init__(code)
+        self.guard_code = f"KAKAO_GUARD_{guard}" if guard in _GUARD_REFUSALS else None
+
 
 @dataclass(frozen=True, slots=True)
 class RoomReadActivation:
@@ -43,47 +59,51 @@ class RoomReadActivation:
 ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) => {
   if (location.origin !== 'https://business.kakao.com' || !document.body ||
       window.top !== window || document.designMode === 'on' ||
-      (expectedPath != null && location.pathname !== expectedPath)) return 'UNAVAILABLE';
+      (expectedPath != null && location.pathname !== expectedPath)) return 'PAGE_CONTEXT';
   const route = /^\/space\/[A-Za-z0-9_-]{1,128}\/channel\/([A-Za-z0-9_-]{1,128})\/chats(?:\/|$)/;
-  if (route.exec(location.pathname)?.[1] !== channel) return 'UNAVAILABLE';
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
-  for (let count = 0; walker.nextNode(); count++)
-    if (count === 8192) return 'UNAVAILABLE';
+  if (route.exec(location.pathname)?.[1] !== channel) return 'ROOM_CONTEXT';
 
-  const visible = node => node instanceof HTMLElement && node.isConnected &&
+  const rendered = node => node instanceof HTMLElement && node.isConnected &&
     !node.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable],form') &&
+    node.checkVisibility({visibilityProperty:true});
+  const visible = node => rendered(node) &&
     node.checkVisibility({visibilityProperty:true, opacityProperty:true});
   const unique = (root, selector) => {
     const matches = Array.from(root.querySelectorAll(selector)).filter(visible);
     return matches.length === 1 ? matches[0] : null;
   };
   const popup = unique(document, '.chat_popup');
-  if (!popup) return 'UNAVAILABLE';
+  if (!popup) return 'ROOM_CONTEXT';
+  const walker = document.createTreeWalker(popup, NodeFilter.SHOW_ELEMENT);
+  for (let count = 0; walker.nextNode(); count++)
+    if (count === 8192) return 'DOM_LIMIT';
   const shownRoom = popup.getAttribute('data-chat-id');
-  if (shownRoom !== null && shownRoom !== room) return 'UNAVAILABLE';
+  if (shownRoom !== null && shownRoom !== room) return 'ROOM_CONTEXT';
   const key = /^[A-Za-z0-9_-]{1,128}$/;
   const links = [];
   let verifiedLinks = 0;
   for (const link of popup.querySelectorAll('.item_chat .set_chat a.btn_save')) {
-    if (!visible(link)) continue;
+    if (!rendered(link)) continue;
     const bubble = link.closest('.set_chat');
-    if (!bubble || bubble.closest('.chat_popup') !== popup) return 'UNAVAILABLE';
+    if (!bubble || bubble.closest('.chat_popup') !== popup) return 'ROOM_CONTEXT';
     let url;
-    try { url = new URL(link.href); } catch { return 'UNAVAILABLE'; }
+    try { url = new URL(link.href); } catch { continue; }
     const segments = url.pathname.slice(1).split('/');
     const [api, profiles, sourceChannel, chats, sourceRoom, message, file, kind] = segments;
     if (segments.length !== 8 || api !== 'api' || profiles !== 'profiles' ||
         chats !== 'chats' || kind !== 'image' || !key.test(message) || !key.test(file) ||
-        url.origin !== location.origin || url.username || url.password || url.search || url.hash ||
-        sourceChannel !== channel || sourceRoom !== room)
-      return 'UNAVAILABLE';
+        url.origin !== location.origin || url.username || url.password) continue;
+    if (sourceChannel !== channel || sourceRoom !== room) return 'ROOM_CONTEXT';
+    // The room witness is a typed path in the rendered bubble, not whether its
+    // download button happens to be transparent while the mouse is away.
     verifiedLinks++;
-    if (!bubble.querySelector('.box_package, .link_pic_temp') &&
+    if (action === 'DOWNLOAD_IMAGE' && !url.search && !url.hash && visible(link) &&
+        !bubble.querySelector('.box_package, .link_pic_temp') &&
         bubble.querySelectorAll('a.link_pic').length === 1 &&
         bubble.querySelectorAll('a.btn_save').length === 1 &&
         bubble.querySelector('a.link_pic img.thumb_g')) links.push({link, path:url.pathname});
   }
-  if (!verifiedLinks && shownRoom === null) return 'UNAVAILABLE';
+  if (!verifiedLinks && shownRoom === null) return 'ROOM_EVIDENCE';
   const menus = () => Array.from(document.querySelectorAll('.menu_side_type2')).filter(visible);
   const exportButton = menu => {
     const section = unique(menu, '.inner_menu .info_chat .wrap_write.wrap_down');
@@ -99,32 +119,33 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
   let target = null;
   if (action === 'OPEN_EXPORT_MENU') {
     if (allMenus.length === 1 && exportButton(allMenus[0])) return 'ALREADY_OPEN';
-    if (allMenus.length !== 0) return 'UNAVAILABLE';
+    if (allMenus.length !== 0) return 'MENU_STATE';
     target = headerMenu();
   } else if (action === 'CLOSE_EXPORT_MENU') {
     if (!allMenus.length) return 'ALREADY_CLOSED';
-    if (allMenus.length !== 1 || !exportButton(allMenus[0])) return 'UNAVAILABLE';
+    if (allMenus.length !== 1 || !exportButton(allMenus[0])) return 'MENU_STATE';
     target = headerMenu();
   } else if (action === 'EXPORT_CSV') {
-    if (allMenus.length !== 1) return 'UNAVAILABLE';
+    if (allMenus.length !== 1) return 'MENU_STATE';
     target = exportButton(allMenus[0]);
   } else if (action === 'DOWNLOAD_IMAGE') {
-    if (allMenus.length !== 0) return 'UNAVAILABLE';
+    if (allMenus.length !== 0) return 'MENU_STATE';
     const found = links.filter(entry => entry.path === image);
-    if (found.length !== 1) return 'UNAVAILABLE';
+    if (found.length !== 1) return 'CONTROL_NOT_FOUND';
     target = found[0].link;
   } else return 'UNAVAILABLE';
 
-  if (!visible(target) || target.getAttribute('aria-disabled') === 'true' ||
+  if (!visible(target)) return 'CONTROL_NOT_FOUND';
+  if (target.getAttribute('aria-disabled') === 'true' ||
       (target instanceof HTMLButtonElement &&
        (target.disabled || target.form || target.type === 'reset')))
-    return 'UNAVAILABLE';
+    return 'CONTROL_DISABLED';
   target.scrollIntoView({block:'center', inline:'nearest', behavior:'instant'});
   const box = target.getBoundingClientRect();
   const x = box.left + box.width / 2, y = box.top + box.height / 2;
   const hit = document.elementFromPoint(x, y);
   if (!box.width || !box.height || !visible(target) || !hit || !target.contains(hit))
-    return 'UNAVAILABLE';
+    return 'CONTROL_OBSCURED';
   const photoUrls = () => {
     if (action !== 'DOWNLOAD_IMAGE' || !globalThis.crypto?.subtle) return [];
     const selected = target.closest('.set_chat')?.querySelector('a.link_pic');
@@ -224,8 +245,8 @@ async def activate_room_read_action(
         raise BrowserRuntimeError("KAKAO_ROOM_READ_ACTION_UNCERTAIN") from None
     if response == "TRIGGERED":
         return RoomReadActivation(True)
-    if response == "UNAVAILABLE":
-        raise RoomReadActionRefused("KAKAO_ROOM_READ_ACTION_UNAVAILABLE")
+    if isinstance(response, str) and (response == "UNAVAILABLE" or response in _GUARD_REFUSALS):
+        raise RoomReadActionRefused("KAKAO_ROOM_READ_ACTION_UNAVAILABLE", guard=response)
     if response == "ALREADY_OPEN" and action is RoomReadAction.OPEN_EXPORT_MENU:
         return RoomReadActivation(False)
     if action is RoomReadAction.CLOSE_EXPORT_MENU:

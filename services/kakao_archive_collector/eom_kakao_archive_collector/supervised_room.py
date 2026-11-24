@@ -31,7 +31,7 @@ from .manual_observation import download_page_path
 from .open_room_capture import visible_photo_plan
 from .profile import BrowserRuntimeError, read_protected
 from .remote_input import InputSnapshot, XvncInputControl
-from .room_read_actions import RoomReadAction, trigger_room_read_action
+from .room_read_actions import RoomReadAction, RoomReadActionRefused, trigger_room_read_action
 from .room_read_transfer import RefusedPhotoAction, RoomTransferPage, observe_room_document
 from .supervisor import REQUEST
 
@@ -188,6 +188,8 @@ async def _read(
 
 def _diagnostic_code(error: Exception) -> str:
     # Do not serialize exceptions, URLs, paths or SDK arguments to the receipt directory.
+    if isinstance(error, RoomReadActionRefused) and error.guard_code is not None:
+        return error.guard_code
     if isinstance(error, BrowserRuntimeError):
         return error.code if error.code in _DIAGNOSTIC_CODES else "BROWSER_OPERATION_FAILED"
     if isinstance(error, TimeoutError):
