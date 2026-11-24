@@ -1,4 +1,4 @@
-"""Shared-capacity selection and whole-document order are entirely deterministic."""
+"""Shared-capacity selection stays deterministic across orders and retries."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -6,12 +6,9 @@ import pytest
 from eom_api.services.item_variation_window import (
     VariationWindowEntry,
     choose_variation_admissions,
-    ordered_variation_assembly,
 )
 from eom_api_contracts.item_variation_execution import (
     ItemVariationAdmission,
-    ItemVariationIndividualOutput,
-    ItemVariationRegistration,
     variation_admission_key,
 )
 from pydantic import ValidationError
@@ -29,19 +26,6 @@ def admission(ordinal, run="a"):
         target=_target(format(ordinal, "x")),
         variation_level="DEEP",
         admission_key=variation_admission_key(run_id, ordinal),
-    )
-
-
-def output(key):
-    return ItemVariationIndividualOutput(
-        registration=ItemVariationRegistration(
-            workflow_id="workflow_" + key * 32,
-            item_id="item_" + key * 32,
-            item_revision_id="itemrev_" + key * 32,
-            item_manifest_sha256="sha256:" + key * 64,
-        ),
-        build_id="hwpxbuild_" + key * 32,
-        output_sha256="sha256:" + key * 64,
     )
 
 
@@ -96,23 +80,3 @@ def test_admission_hash_lineage_and_timezone_fail_closed():
         )
     with pytest.raises(ValueError, match="timezone"):
         choose_variation_admissions((), now=NOW.replace(tzinfo=None))
-
-
-def test_whole_document_requires_every_validated_output_and_uses_input_order():
-    work = (admission(1), admission(2), admission(3))
-    first, second, third = output("a"), output("b"), output("c")
-    assert ordered_variation_assembly(work, [(2, second), (1, first)]) is None
-    assert ordered_variation_assembly(work, [(3, third), (1, first), (2, second)]) == (
-        first.registration,
-        second.registration,
-        third.registration,
-    )
-
-
-@pytest.mark.parametrize("entries", [[(1, "1")], [(3, "a")], [(1, "a"), (2, "a")]])
-def test_whole_document_refuses_source_reuse_foreign_ordinal_or_duplicate_build(entries):
-    with pytest.raises(ValueError, match="foreign or duplicate"):
-        ordered_variation_assembly(
-            (admission(1), admission(2)),
-            [(pos, output(key)) for pos, key in entries],
-        )

@@ -1,4 +1,4 @@
-"""Application API adapter for the private HWPX manager streaming socket."""
+"""Application API adapter for HWPX downloads and merge submission."""
 
 from __future__ import annotations
 
@@ -32,7 +32,6 @@ from eom_hwpx_manager.download_server import (
 )
 from eom_hwpx_manager.errors import HwpxManagerError, HwpxManagerErrorCode
 from jsonschema import ValidationError as JsonSchemaValidationError
-from pydantic import ValidationError
 
 CONNECT_TIMEOUT_SECONDS = 5.0
 STREAM_TIMEOUT_SECONDS = 30.0
@@ -152,14 +151,7 @@ class HwpxDownloadClient:
         except HwpxManagerError:
             connection.close()
             raise
-        except (
-            OSError,
-            ValueError,
-            json.JSONDecodeError,
-            UnicodeError,
-            ValidationError,
-            JsonSchemaValidationError,
-        ) as exc:
+        except (OSError, ValueError, JsonSchemaValidationError) as exc:
             connection.close()
             raise HwpxManagerError(
                 HwpxManagerErrorCode.HWPX_BUILDER_UNAVAILABLE,

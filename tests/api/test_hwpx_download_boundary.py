@@ -29,6 +29,10 @@ class FixtureDownloadService:
 
     def secure_download(self, build_id: str) -> SecureHwpxDownload:
         self.requested.append(build_id)
+        if not self.output.is_file():
+            raise HwpxManagerError(
+                HwpxManagerErrorCode.HWPX_APPLICATION_BUILD_NOT_FOUND, "fixture output missing"
+            )
         return SecureHwpxDownload(
             fd=os.open(self.output, os.O_RDONLY | os.O_CLOEXEC),
             filename="eom-fixture.hwpx",
@@ -53,13 +57,18 @@ class FixtureDownloadService:
         return "job_" + "a" * 32
 
 
-def test_application_api_streams_through_private_manager_socket(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kind", ["single", "curated", "variation"])
+@pytest.mark.parametrize("exists", [True, False], ids=["output", "not-found"])
+def test_download_contracts_through_private_manager_socket(
+    tmp_path: Path, kind: str, exists: bool
+) -> None:
     runtime = tmp_path / "run"
     runtime.mkdir(mode=0o750)
     runtime.chmod(0o750)
     socket_path = runtime / "manager.sock"
     output = tmp_path / "fixture.hwpx"
-    output.write_bytes(b"TEST_ONLY_VALIDATED_HWPX")
+    if exists:
+        output.write_bytes(b"TEST_ONLY_VALIDATED_HWPX")
     service = FixtureDownloadService(output)
     server = HwpxDownloadServer(
         service,
@@ -70,41 +79,35 @@ def test_application_api_streams_through_private_manager_socket(tmp_path: Path) 
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        download = HwpxDownloadClient(socket_path).download(BUILD_ID)
-        assert b"".join(download.iter_chunks()) == output.read_bytes()
-        assert download.sha256 == sha256_file(output)
+        client = HwpxDownloadClient(socket_path)
+
+        def fetch():
+            if kind == "variation":
+                return client.download_variation(
+                    VariationHwpxDownloadRequest(
+                        build_id=BUILD_ID,
+                        run_id="variationrun_" + "b" * 32,
+                        operator_id="operator_" + "c" * 32,
+                    )
+                )
+            if kind == "curated":
+                return client.download_curated(BUILD_ID)
+            return client.download(BUILD_ID)
+
+        if exists:
+            download = fetch()
+            assert b"".join(download.iter_chunks()) == output.read_bytes()
+            assert download.sha256 == sha256_file(output)
+        else:
+            with pytest.raises(HwpxManagerError) as error:
+                fetch()
+            assert error.value.code is HwpxManagerErrorCode.HWPX_APPLICATION_BUILD_NOT_FOUND
         assert service.requested == [BUILD_ID]
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
     assert not socket_path.exists()
-
-
-def test_curated_v2_socket_preserves_independent_size_and_request_contract(tmp_path: Path) -> None:
-    runtime = tmp_path / "run"
-    runtime.mkdir(mode=0o750)
-    runtime.chmod(0o750)
-    output = tmp_path / "fixture.hwpx"
-    output.write_bytes(b"TEST_ONLY_VALIDATED_CURATED_HWPX")
-    service = FixtureDownloadService(output)
-    server = HwpxDownloadServer(
-        service,
-        socket_path=runtime / "manager.sock",
-        allowed_uid=os.geteuid(),
-        expected_gid=os.getegid(),
-    )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        download = HwpxDownloadClient(runtime / "manager.sock").download_curated(BUILD_ID)
-        assert b"".join(download.iter_chunks()) == output.read_bytes()
-        assert download.sha256 == sha256_file(output)
-        assert service.requested == [BUILD_ID]
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
 
 
 def test_download_boundary_has_no_nas_path_or_arbitrary_request_surface() -> None:

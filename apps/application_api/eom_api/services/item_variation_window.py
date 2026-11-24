@@ -8,8 +8,6 @@ from typing import Literal
 from eom_api_contracts.item_variation_execution import (
     ItemProductionAdmission,
     ItemVariationAdmission,
-    ItemVariationIndividualOutput,
-    ItemVariationRegistration,
 )
 
 MAX_ACTIVE_VARIATIONS = 3
@@ -61,46 +59,3 @@ def choose_variation_admissions(
     if active > MAX_ACTIVE_VARIATIONS:
         raise ValueError("variation generation capacity invariant broken")
     return (*expired, *next_queued[: MAX_ACTIVE_VARIATIONS - active])
-
-
-def ordered_variation_assembly(
-    admitted: tuple[SupportedAdmission, ...],
-    outputs: Iterable[tuple[int, ItemVariationIndividualOutput]],
-) -> tuple[ItemVariationRegistration, ...] | None:
-    """Return only a complete, distinct set of registered results in original order."""
-    if (
-        not admitted
-        or tuple(child.ordinal for child in admitted) != tuple(range(1, len(admitted) + 1))
-        or len({child.run_id for child in admitted}) != 1
-    ):
-        raise ValueError("variation assembly order does not belong to one run")
-    by_ordinal: dict[int, ItemVariationIndividualOutput] = {}
-    items: set[str] = set()
-    workflows: set[str] = set()
-    builds: set[str] = set()
-    source_ids = {
-        source.item_id
-        for child in admitted
-        if (
-            source := (child.source if isinstance(child, ItemProductionAdmission) else child.target)
-        )
-        is not None
-    }
-    for ordinal, output in outputs:
-        item = output.registration
-        if (
-            not 1 <= ordinal <= len(admitted)
-            or ordinal in by_ordinal
-            or item.item_id in source_ids
-            or item.item_id in items
-            or item.workflow_id in workflows
-            or output.build_id in builds
-        ):
-            raise ValueError("variation assembly contains a foreign or duplicate output")
-        by_ordinal[ordinal] = output
-        items.add(item.item_id)
-        workflows.add(item.workflow_id)
-        builds.add(output.build_id)
-    if len(by_ordinal) != len(admitted):
-        return None
-    return tuple(by_ordinal[child.ordinal].registration for child in admitted)

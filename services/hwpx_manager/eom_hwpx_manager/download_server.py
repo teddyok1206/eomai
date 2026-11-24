@@ -1,4 +1,4 @@
-"""Private Unix-socket streaming boundary for validated HWPX artifacts."""
+"""Private Unix-socket boundary for HWPX downloads and merge submission."""
 
 from __future__ import annotations
 
@@ -73,7 +73,8 @@ class _DownloadHandler(socketserver.StreamRequestHandler):
             value: Any = json.loads(raw)
             if not isinstance(value, dict):
                 raise ValueError
-            if value.get("schema_version") == MERGE_PROTOCOL:
+            version = value.get("schema_version")
+            if version == MERGE_PROTOCOL:
                 self._merge(value)
                 return
             if len(raw) > MAX_HEADER_BYTES:
@@ -83,17 +84,22 @@ class _DownloadHandler(socketserver.StreamRequestHandler):
                 | CuratedManagerDownloadRequest
                 | VariationHwpxDownloadRequest
             )
-            if value.get("schema_version") == "3.0":
+            if version == "3.0":
                 request = VariationHwpxDownloadRequest.model_validate(value)
-            elif value.get("schema_version") == "2.0":
+            elif version == "2.0":
                 validate_contract("manager-download-v2", value, definition="request")
                 request = CuratedManagerDownloadRequest.model_validate(value)
             else:
                 validate_contract("manager-download", value, definition="request")
                 request = HwpxManagerDownloadRequest.model_validate(value)
-        except (UnicodeError, ValueError, json.JSONDecodeError, JsonSchemaValidationError):
+        except (ValueError, JsonSchemaValidationError):
             self.server.write_error(self.wfile, "HWPX_DOWNLOAD_REQUEST_INVALID")
             return
+        response_type = (
+            CuratedManagerDownloadResponse
+            if isinstance(request, (CuratedManagerDownloadRequest, VariationHwpxDownloadRequest))
+            else HwpxManagerDownloadResponse
+        )
         try:
             if isinstance(request, VariationHwpxDownloadRequest):
                 download = self.server.service.secure_variation_download(request)
@@ -102,21 +108,8 @@ class _DownloadHandler(socketserver.StreamRequestHandler):
             else:
                 download = self.server.service.secure_download(request.build_id)
         except HwpxManagerError as exc:
-            self.server.write_error(
-                self.wfile,
-                exc.code.value,
-                response_type=CuratedManagerDownloadResponse
-                if isinstance(
-                    request, (CuratedManagerDownloadRequest, VariationHwpxDownloadRequest)
-                )
-                else HwpxManagerDownloadResponse,
-            )
+            self.server.write_error(self.wfile, exc.code.value, response_type=response_type)
             return
-        response_type = (
-            CuratedManagerDownloadResponse
-            if isinstance(request, (CuratedManagerDownloadRequest, VariationHwpxDownloadRequest))
-            else HwpxManagerDownloadResponse
-        )
         header = response_type(
             status="OK",
             filename=download.filename,

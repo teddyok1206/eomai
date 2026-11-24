@@ -194,6 +194,13 @@ def test_merge_submission_retries_same_order_after_manager_disconnect(setup):
     docs = ItemVariationDocuments(
         coordinator.runs, hwpx, Mock(), coordinator.operators, Mock(), request_merge
     )
+    second = hwpx.read_owned_builds.return_value[build_ids[1]]
+    second.state = "RUNNING"
+    docs._merge(_RUN, owner)
+    request_merge.assert_not_called()
+    coordinator.runs.record_merge.assert_not_called()
+
+    second.state = "SUCCEEDED"
     docs._merge(_RUN, owner)
     coordinator.runs.record_merge.assert_not_called()
     docs._merge(_RUN, owner)

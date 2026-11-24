@@ -187,9 +187,3 @@ class ItemVariationRegistration(ApiModel):
     item_id: str = Field(pattern=r"^item_[0-9a-f]{32}$")
     item_revision_id: VariationItemRevisionId
     item_manifest_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-
-
-class ItemVariationIndividualOutput(ApiModel):
-    registration: ItemVariationRegistration
-    build_id: VariationBuildId
-    output_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
