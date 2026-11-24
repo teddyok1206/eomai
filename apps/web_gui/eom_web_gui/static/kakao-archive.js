@@ -3,6 +3,7 @@ import {createKakaoStudents} from "./kakao-students.js";
 import {createKakaoRooms} from "./kakao-rooms.js";
 import {createKakaoRoomCollection} from "./kakao-room-collection.js";
 import {createKakaoManual} from "./kakao-manual.js";
+import {createKakaoSupervisedRoom} from "./kakao-supervised-room.js";
 import {createKakaoCaptures} from "./kakao-captures.js";
 import {createKakaoPublications} from "./kakao-publications.js";
 import {createKakaoQuestionComposer} from "./kakao-question-composer.js";
@@ -63,7 +64,11 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
   const questionRows = new Map(), questionButtons = new Map(), areas = new Map();
   const nodes = {};
   const students = createKakaoStudents({document, api, explainError});
-  const manual = createKakaoManual({document, api, explainError, schedule, unschedule});
+  const supervised = createKakaoSupervisedRoom({document, api, explainError, schedule, unschedule,
+    onReceived: () => captures.refresh()});
+  const manual = createKakaoManual({document, api, explainError, schedule, unschedule, onViewerChange: lease => {
+    supervised.setLease(lease); roomCollection.setViewing(Boolean(lease));
+  }});
   const publications = createKakaoPublications({document, api, explainError, setStateStatus, schedule, unschedule,
     onSelectionChange: count => {
       nodes.pdfCount.textContent = count ? `질문 ${count}개` : "";
@@ -89,9 +94,12 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
       return await openQuestion(question.question_id, question.question_revision_id) === true;
     }});
   const roomCollection = createKakaoRoomCollection({document, api, explainError, schedule, unschedule, pollMilliseconds});
-  const rooms = createKakaoRooms({document, api, explainError, onClear: () => roomCollection.setScope(null, null, null, false), onSelect: row => {
+  const rooms = createKakaoRooms({document, api, explainError, onClear: () => {
+    roomCollection.setScope(null, null, null, false); supervised.setRoom(null, null, false);
+  }, onSelect: row => {
     if (!active || !readReady() || row.source_binding_id !== binding?.source_binding_id) return;
     roomCollection.setScope(owner, binding, row, mayManage());
+    supervised.setRoom(binding, row, mayManage());
     const token = generation; currentRoom = row.room_id; clearDetails(); questionRows.clear(); questionButtons.clear(); candidates.setRoom(row);
     nodes.questionScope.textContent = row.display_name;
     nodes.questionFeedback.textContent = "";
@@ -273,7 +281,8 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     const collection = areas.get("collection").panel;
     nodes.collectionAction = node("div", undefined, "kakao-collection-action");
     nodes.run = node("section", undefined, "panel kakao-panel kakao-run"); nodes.run.setAttribute("aria-label", "수집 진행");
-    nodes.manual = node("section", undefined, "panel kakao-panel"); manual.install(nodes.manual);
+    nodes.manual = node("section", undefined, "panel kakao-panel");
+    const windowControls = node("div"); supervised.install(windowControls); manual.install(nodes.manual, windowControls);
     nodes.captures = node("section", undefined, "panel kakao-panel"); captures.install(nodes.captures);
     const roomPanel = workPanel("대화방", "kakao-rooms");
     nodes.rooms = node("div"); nodes.rooms.dataset.kakao = "rooms";

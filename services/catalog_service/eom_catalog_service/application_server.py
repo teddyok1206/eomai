@@ -137,6 +137,7 @@ from eom_catalog_contracts.kakao_question_refresh import REFRESH_KAKAO_QUESTION_
 from eom_catalog_contracts.kakao_question_rpc import KAKAO_QUESTION_OPERATIONS
 from eom_catalog_contracts.kakao_room_rpc import KAKAO_ROOM_OPERATIONS
 from eom_catalog_contracts.kakao_student_rpc import KAKAO_STUDENT_OPERATIONS
+from eom_catalog_contracts.kakao_supervised import OPERATION as KAKAO_SUPERVISED_ROOM_OPERATION
 from eom_identifiers import canonical_json_bytes
 from eom_item_registry import RegistryError
 from eom_operator_identity import ActorContext, ActorSource, ActorType
@@ -363,7 +364,9 @@ class _CatalogApplicationHandler(socketserver.StreamRequestHandler):
                 self.wfile.write(dispatch_kakao_binding(self.server.kakao_archive, value))
                 self.wfile.flush()
                 return
-            if isinstance(raw_operation, str) and raw_operation in KAKAO_MANUAL_OPERATIONS:
+            if raw_operation == KAKAO_SUPERVISED_ROOM_OPERATION or (
+                isinstance(raw_operation, str) and raw_operation in KAKAO_MANUAL_OPERATIONS
+            ):
                 self.wfile.write(dispatch_kakao_manual(self.server.kakao_manual, value))
                 self.wfile.flush()
                 return

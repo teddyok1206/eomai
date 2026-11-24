@@ -12,8 +12,15 @@ from eom_api_contracts.kakao_manual import (
     KakaoManualSession,
     KakaoManualStart,
 )
+from eom_kakao_archive_contracts.supervised_room import SupervisedOperationId, SupervisedRoomId
+from eom_kakao_archive_contracts.supervised_view import (
+    KakaoSupervisedView,
+    ReadSupervisedRoom,
+    StartSupervisedRoom,
+    StopSupervisedRoom,
+)
 from eom_operator_identity import PermissionKey
-from fastapi import APIRouter, Depends, Header, Path, Request, Response
+from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
 from pydantic import Field
 
 from eom_api.dependencies import Auth, IdempotencyKey, etag, require_permission
@@ -24,6 +31,7 @@ from eom_api.services.catalog_application_client import CatalogApplicationClient
 router = APIRouter(prefix="/kakao-archive/manual-sessions", tags=["kakao-archive"])
 LeaseId = Annotated[str, Path(pattern=r"^kakaoremotelease_[0-9a-f]{32}$")]
 Command = Annotated[KakaoManualRenew | KakaoManualEnd, Field(discriminator="action")]
+RoomCommand = Annotated[StartSupervisedRoom | StopSupervisedRoom, Field(discriminator="action")]
 REMOTE = require_permission(PermissionKey.KAKAO_ARCHIVE_REMOTE, admin_only=True)
 _ERROR_STATUS = {
     "KAKAO_ARCHIVE_PERMISSION_DENIED": 403,
@@ -43,6 +51,11 @@ _ERROR_STATUS = {
     "KAKAO_ARCHIVE_REMOTE_OBSERVATION_MISMATCH": 503,
     "KAKAO_ARCHIVE_REMOTE_STOP_UNCONFIRMED": 503,
     "KAKAO_ARCHIVE_STORED_MANUAL_SESSION_INVALID": 503,
+    "KAKAO_ARCHIVE_SUPERVISED_BUSY": 409,
+    "KAKAO_ARCHIVE_SUPERVISED_LIMIT": 409,
+    "KAKAO_ARCHIVE_ROOM_RETIRED": 409,
+    "KAKAO_ARCHIVE_CAPABILITY_UNVERIFIED": 409,
+    "KAKAO_ARCHIVE_CAPABILITY_EVIDENCE_INVALID": 409,
 }
 
 
@@ -101,6 +114,56 @@ def read_session(
             lease_id, actor=request.state.request_context.actor()
         )
     _headers(response, result)
+    return one(request, result)
+
+
+@router.get(
+    "/{lease_id}/room-read",
+    operation_id="kakao_supervised_room_status",
+    response_model=SingleResponse[KakaoSupervisedView],
+    dependencies=[Depends(REMOTE)],
+)
+def read_supervised_room(
+    request: Request,
+    response: Response,
+    lease_id: LeaseId,
+    authentication: Auth,
+    room_id: Annotated[SupervisedRoomId, Query()],
+    operation_id: Annotated[SupervisedOperationId | None, Query()] = None,
+) -> SingleResponse[KakaoSupervisedView]:
+    with _boundary():
+        result = request.app.state.services.catalog_application.kakao_supervised_room(
+            lease_id,
+            ReadSupervisedRoom(room_id=room_id, operation_id=operation_id),
+            actor=request.state.request_context.actor(),
+            idempotency_key=None,
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return one(request, result)
+
+
+@router.post(
+    "/{lease_id}/room-read",
+    operation_id="kakao_supervised_room_command",
+    response_model=SingleResponse[KakaoSupervisedView],
+    dependencies=[Depends(REMOTE)],
+)
+def command_supervised_room(
+    request: Request,
+    response: Response,
+    lease_id: LeaseId,
+    body: RoomCommand,
+    authentication: Auth,
+    idempotency_key: IdempotencyKey,
+) -> SingleResponse[KakaoSupervisedView]:
+    with _boundary():
+        result = request.app.state.services.catalog_application.kakao_supervised_room(
+            lease_id,
+            body,
+            actor=request.state.request_context.actor(),
+            idempotency_key=idempotency_key if isinstance(body, StartSupervisedRoom) else None,
+        )
+    response.headers["Cache-Control"] = "no-store"
     return one(request, result)
 
 

@@ -48,6 +48,7 @@ class RoomTransferPage(Protocol):
 class RoomTransfer:
     payload: DownloadedFile
     document: ManualDocument | None = field(repr=False)
+    photo_target_verified: bool = True
 
 
 class CompletedUnassociatedPhoto(BrowserRuntimeError):
@@ -87,16 +88,19 @@ async def receive_room_transfer(
     incoming: Path,
     destination: Path,
     image_path: str | None = None,
+    expected_path: str | None = None,
+    limit: int = 32 * 1024 * 1024,
+    retain_unassociated_photo: bool = False,
 ) -> RoomTransfer:
     """Use an exclusively owned page, one action, and one prevalidated attempt location.
 
     Reserve the output before triggering a click. An uncertain transfer is not
-    permission to repeat it. The surrounding collector closes the original run.
+    permission to repeat it. The caller retains responsibility for the browser.
     """
     if not isinstance(action, RoomReadAction) or action is RoomReadAction.OPEN_EXPORT_MENU:
         raise BrowserRuntimeError("KAKAO_ROOM_READ_ACTION_INVALID")
     path = download_page_path(page)
-    if path is None:
+    if path is None or (expected_path is not None and path != expected_path):
         raise BrowserRuntimeError("KAKAO_ROOM_READ_ACTION_UNAVAILABLE")
     reserve_download_payload(incoming, destination)
     origins = DownloadRequestOrigins()
@@ -143,7 +147,12 @@ async def receive_room_transfer(
             listeners.append((name, callback))
         try:
             activation = await activate_room_read_action(
-                page, action, channel_key=channel_key, room_key=room_key, image_path=image_path
+                page,
+                action,
+                channel_key=channel_key,
+                room_key=room_key,
+                image_path=image_path,
+                expected_path=expected_path,
             )
         except RoomReadActionRefused as error:
             if image and not received.done() and download_page_path(page) == path:
@@ -176,12 +185,15 @@ async def receive_room_transfer(
         if match is _TransferMatch.DIRECT_PHOTO:
             if local.parent != incoming:
                 raise BrowserRuntimeError("DOWNLOAD_FILE_INVALID")
-            raise CompletedUnassociatedPhoto("KAKAO_ROOM_TRANSFER_UNASSOCIATED")
+            if not retain_unassociated_photo:
+                raise CompletedUnassociatedPhoto("KAKAO_ROOM_TRANSFER_UNASSOCIATED")
         payload = commit_download_payload(
-            local, incoming=incoming, destination=destination, limit=32 * 1024 * 1024
+            local, incoming=incoming, destination=destination, limit=limit
         )
         committed = True
-        return RoomTransfer(payload, document)
+        return RoomTransfer(
+            payload, document, photo_target_verified=match is _TransferMatch.VERIFIED
+        )
     finally:
         closed = True
         for name, callback in reversed(listeners):

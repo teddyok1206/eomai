@@ -19,6 +19,7 @@ from eom_api.services.catalog_application_client import (
 from eom_catalog_contracts.kakao_manual import KakaoManualEnd, KakaoManualMutation, KakaoManualRenew
 from eom_catalog_service.application_server import CatalogApplicationServer
 from eom_catalog_service.kakao_manual_dispatch import KakaoManualApplication
+from eom_kakao_archive_contracts.supervised_view import KakaoSupervisedView, ReadSupervisedRoom
 from eom_operator_identity import ActorContext, ActorSource, ActorType, PermissionKey
 from fastapi import Request
 from fastapi.testclient import TestClient
@@ -26,6 +27,7 @@ from fastapi.testclient import TestClient
 from tests.api.helpers import disconnected_services
 from tests.api.test_hwpx_endpoints import OPERATOR_ID, _authentication
 from tests.unit.kakao_manual_fixtures import KEY, LEASE, NOW, session, start
+from tests.unit.test_kakao_supervised_room import OP, ROOM
 
 ROOT = "/api/v1/kakao-archive/manual-sessions"
 
@@ -38,6 +40,7 @@ def manual_client():
         read_kakao_manual=Mock(return_value=session()),
         authorize_kakao_manual=Mock(return_value=session("ACTIVE", 3, 1)),
         command_kakao_manual=Mock(),
+        kakao_supervised_room=Mock(),
     )
     services.catalog_application, services.audit = catalog, Mock()
     app = create_app(services)
@@ -106,6 +109,46 @@ def test_proxy_admission_is_empty_204_and_does_not_start_or_renew(manual_client)
     catalog.read_kakao_manual.assert_not_called()
 
 
+def test_supervised_endpoint_uses_current_actor_and_cannot_take_arbitrary_controls(manual_client):
+    client, catalog, state = manual_client
+    path = ROOT + "/" + LEASE + "/room-read"
+    body = {"action": "START", "room_id": ROOM, "expected_binding_version": 1}
+    headers = {"Idempotency-Key": KEY}
+    catalog.kakao_supervised_room.return_value = KakaoSupervisedView(
+        lease_id=LEASE,
+        room_id=ROOM,
+        operation_id=OP,
+        state="ACTIVE",
+    )
+    assert client.post(path, headers=headers, json=body | {"selector": "#write"}).status_code == 422
+    assert client.post(path, headers=headers, json=body | {"action": "SEND"}).status_code == 422
+    catalog.kakao_supervised_room.assert_not_called()
+    received = client.post(path, headers=headers, json=body)
+    assert received.status_code == 200 and received.json()["data"]["operation_id"] == OP
+    assert received.headers["cache-control"] == "no-store"
+    assert catalog.kakao_supervised_room.call_args.kwargs["actor"].operator_id == OPERATOR_ID
+    assert catalog.kakao_supervised_room.call_args.kwargs["idempotency_key"] == KEY
+    for _ in range(2):
+        assert client.get(path, params={"room_id": ROOM, "operation_id": OP}).status_code == 200
+        assert catalog.kakao_supervised_room.call_args.args[1] == ReadSupervisedRoom(
+            room_id=ROOM, operation_id=OP
+        )
+        assert catalog.kakao_supervised_room.call_args.kwargs["idempotency_key"] is None
+    assert (
+        client.post(
+            path, headers=headers, json={"action": "STOP", "room_id": ROOM, "operation_id": OP}
+        ).status_code
+        == 200
+    )
+    assert catalog.kakao_supervised_room.call_args.args[1].action == "STOP"
+    catalog.start_kakao_manual.assert_not_called()
+    catalog.command_kakao_manual.assert_not_called()
+    state.authentication = replace(
+        _authentication(admin=False), permissions=frozenset(PermissionKey)
+    )
+    assert client.get(path, params={"room_id": ROOM}).status_code == 403
+
+
 @pytest.mark.parametrize(
     "code,status",
     [
@@ -164,14 +207,14 @@ def test_browser_cannot_claim_identity_runtime_or_longer_lifetime(manual_client,
 
 
 @contextmanager
-def manual_socket(tmp_path, *, api_peer=True):
+def manual_socket(tmp_path, *, api_peer=True, supervised=None):
     directory = tmp_path / "manual-runtime"
     directory.mkdir(mode=0o750)
     owner = Mock()
     owner.get_session.return_value = session()
     owner.authorize_session.return_value = session("ACTIVE", 3, 1)
     owner.start_session.return_value = KakaoManualMutation(session=session(), replayed=True)
-    application = KakaoManualApplication(owner, Mock(), Mock())
+    application = KakaoManualApplication(owner, Mock(), Mock(), supervised=supervised)
     server = CatalogApplicationServer(
         *(SimpleNamespace() for _ in range(5)),
         kakao_manual=application,
@@ -218,7 +261,13 @@ def test_same_api_request_reaches_same_intent_and_read_does_not_start(tmp_path):
 
 @pytest.mark.parametrize(
     "operation",
-    ["START_KAKAO_MANUAL", "COMMAND_KAKAO_MANUAL", "READ_KAKAO_MANUAL", "AUTHORIZE_KAKAO_MANUAL"],
+    [
+        "START_KAKAO_MANUAL",
+        "COMMAND_KAKAO_MANUAL",
+        "READ_KAKAO_MANUAL",
+        "AUTHORIZE_KAKAO_MANUAL",
+        "KAKAO_SUPERVISED_ROOM",
+    ],
 )
 def test_chat_peer_cannot_control_remote_browser(tmp_path, operation):
     with manual_socket(tmp_path, api_peer=False) as (server, owner):
@@ -228,3 +277,30 @@ def test_chat_peer_cannot_control_remote_browser(tmp_path, operation):
             connection.sendall(json.dumps({"operation": operation}).encode() + b"\n")
             assert connection.recv(1024) == b""
         assert not owner.mock_calls
+
+
+def test_supervised_socket_reads_scope_without_forging_actor_or_starting(tmp_path):
+    actor = ActorContext(
+        actor_type=ActorType.OPERATOR,
+        operator_id=OPERATOR_ID,
+        session_id="apisession_" + "6" * 32,
+        request_id="webreq_supervised_fixture",
+        authentication_time=NOW,
+        permissions=frozenset(),
+        source=ActorSource.APPLICATION_API,
+    )
+    view = KakaoSupervisedView(lease_id=LEASE, room_id=ROOM, operation_id=OP, state="ACTIVE")
+    read = ReadSupervisedRoom(room_id=ROOM, operation_id=OP)
+    supervised = SimpleNamespace(execute=Mock(return_value=view))
+    with manual_socket(tmp_path, supervised=supervised) as (server, owner):
+        client = CatalogApplicationClient(
+            server.socket_path, expected_uid=os.getuid(), expected_gid=os.getgid()
+        )
+        assert client.kakao_supervised_room(LEASE, read, actor=actor, idempotency_key=None) == view
+        assert supervised.execute.call_args.args == (actor, LEASE, read)
+        owner.start_session.assert_not_called()
+        supervised.execute.return_value = view.model_copy(
+            update={"operation_id": "kakaosupervised_" + "d" * 32}
+        )
+        with pytest.raises(CatalogApplicationClientError, match="Supervised room request failed"):
+            client.kakao_supervised_room(LEASE, read, actor=actor, idempotency_key=None)

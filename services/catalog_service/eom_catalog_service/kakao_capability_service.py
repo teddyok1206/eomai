@@ -129,6 +129,14 @@ class PinnedManualRoomInput:
         return "VERIFIED_POPUP" if isinstance(self.proof, KakaoCsvPopupRoomEvidence) else "LIST"
 
 
+@dataclass(frozen=True, slots=True)
+class SupervisedRoomSelection:
+    space_key: str = field(repr=False)
+    channel_key: str = field(repr=False)
+    room_key: str = field(repr=False)
+    scope: _RoomScope = field(repr=False)
+
+
 def _reserved_revision(owner: str, binding: str, key: str) -> str:
     # Identity is stable for a command, not derived from file bytes or a mutable latest value.
     name = canonical_json_bytes(dict(owner=owner, binding=binding, key=key)).decode("utf-8")
@@ -276,6 +284,98 @@ class KakaoCapabilityService:
         except ValueError:
             raise KakaoArchiveError(_INVALID) from None
 
+    def _read_manual_page(
+        self, pointer: ArtifactMemberPointer, proof: ManualRoomEvidence
+    ) -> ManualPageObservation:
+        page_pointer = ArtifactMemberPointer(
+            artifact_id=pointer.artifact_id,
+            artifact_revision_id=pointer.artifact_revision_id,
+            member_path="page-observation.json",
+            schema_ref=MANUAL_PAGE_OBSERVATION_REF,
+            media_type="application/json",
+            sha256=proof.observation_sha256,
+        )
+        page = ManualPageObservation.model_validate_json(
+            self._read(page_pointer, MANUAL_PAGE_OBSERVATION_REF, maximum=MAX_OBSERVATION_BYTES)
+        )
+        if (
+            page.status != "OBSERVED"
+            or page.document is None
+            or page.capture_id != proof.confirmation.capture_id
+            or any(
+                getattr(page, name) != getattr(proof, name)
+                for name in (
+                    "profile_id",
+                    "browser_run_id",
+                    "fence_epoch",
+                    "page_instance_id",
+                    "observed_at",
+                )
+            )
+        ):
+            raise KakaoArchiveError(_INVALID)
+        keys = (
+            observed_csv_popup_room_keys(page)
+            if isinstance(proof, KakaoCsvPopupRoomEvidence)
+            else observed_manual_room_keys(page.document.path, page.target.path or "")
+            if page.target.kind == "SAME_ORIGIN_PATH"
+            else None
+        )
+        if keys != (proof.confirmation.expected_channel_key, proof.confirmation.expected_room_key):
+            raise KakaoArchiveError(_INVALID)
+        return page
+
+    def authorize_supervised_scope(
+        self,
+        actor: ActorContext,
+        binding: str,
+        room: str,
+        *,
+        mutate: bool,
+        selection: SupervisedRoomSelection | None = None,
+    ) -> _RoomScope:
+        with self._sessions.begin() as session:
+            if mutate:
+                authorize_kakao_actor(
+                    session, actor, PermissionKey.KAKAO_ARCHIVE_READ, now=datetime.now(UTC)
+                )
+            scope = self._scope(session, actor, binding, room, mutate=mutate)
+            if selection is not None and scope != selection.scope:
+                raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+            return scope
+
+    def select_supervised_room(
+        self,
+        actor: ActorContext,
+        binding: str,
+        room: str,
+        *,
+        expected_version: int,
+    ) -> SupervisedRoomSelection:
+        scope = self.authorize_supervised_scope(actor, binding, room, mutate=True)
+        if scope.binding_version != expected_version:
+            raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+        observation, proof, _ = self._room_evidence(scope)
+        channel, room_key = (
+            proof.confirmation.expected_channel_key,
+            proof.confirmation.expected_room_key,
+        )
+        if (
+            observation.source_binding_id != binding
+            or proof.confirmation.source_binding_id != binding
+            or observation.identity_level != "MANUAL_CONFIRMED"
+            or observation.source_identity_sha256 != scope.identity_sha256
+            or proof.source_identity_sha256 != scope.identity_sha256
+            or proof.owner_operator_id != scope.owner
+            or observation.observed_at != proof.observed_at
+            or manual_channel_identity_sha256(channel) != scope.channel_sha256
+        ):
+            raise KakaoArchiveError(_INVALID)
+        page = self._read_manual_page(observation.source_evidence, proof)
+        if page.document is None:
+            raise KakaoArchiveError(_INVALID)
+        return SupervisedRoomSelection(page.document.path.split("/")[2], channel, room_key, scope)
+
     def read_pinned_manual_room(
         self, pointer: ArtifactMemberPointer, *, binding: str, room: str, revision: str
     ) -> PinnedManualRoomInput:
@@ -326,48 +426,8 @@ class KakaoCapabilityService:
                 capability, supported
             ):
                 raise ValueError(_INVALID)
-            page_pointer = ArtifactMemberPointer(
-                artifact_id=manifest.manual_proof.artifact_id,
-                artifact_revision_id=manifest.manual_proof.artifact_revision_id,
-                member_path="page-observation.json",
-                schema_ref=MANUAL_PAGE_OBSERVATION_REF,
-                media_type="application/json",
-                sha256=proof.observation_sha256,
-            )
-            page = ManualPageObservation.model_validate_json(
-                self._read(
-                    page_pointer,
-                    MANUAL_PAGE_OBSERVATION_REF,
-                    maximum=MAX_OBSERVATION_BYTES,
-                )
-            )
-            if (
-                page.status != "OBSERVED"
-                or page.document is None
-                or page.capture_id != proof.confirmation.capture_id
-                or any(
-                    getattr(page, name) != getattr(proof, name)
-                    for name in (
-                        "profile_id",
-                        "browser_run_id",
-                        "fence_epoch",
-                        "page_instance_id",
-                        "observed_at",
-                    )
-                )
-            ):
-                raise ValueError(_INVALID)
-            keys = (
-                observed_csv_popup_room_keys(page)
-                if isinstance(proof, KakaoCsvPopupRoomEvidence)
-                else observed_manual_room_keys(page.document.path, page.target.path or "")
-                if page.target.kind == "SAME_ORIGIN_PATH"
-                else None
-            )
-            if keys != (
-                proof.confirmation.expected_channel_key,
-                proof.confirmation.expected_room_key,
-            ):
+            page = self._read_manual_page(manifest.manual_proof, proof)
+            if page.document is None:
                 raise ValueError(_INVALID)
             return PinnedManualRoomInput(capability, proof, page.document.path.split("/")[2])
         except ValueError:

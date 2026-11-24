@@ -39,9 +39,10 @@ class RoomReadActivation:
 
 # Provider structure actually observed on a real popup. There is no click by a
 # free-form selector, label, point, href or script supplied by a caller.
-ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image}) => {
+ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) => {
   if (location.origin !== 'https://business.kakao.com' || !document.body ||
-      window.top !== window || document.designMode === 'on') return 'UNAVAILABLE';
+      window.top !== window || document.designMode === 'on' ||
+      (expectedPath != null && location.pathname !== expectedPath)) return 'UNAVAILABLE';
   const route = /^\/space\/[A-Za-z0-9_-]{1,128}\/channel\/([A-Za-z0-9_-]{1,128})\/chats(?:\/|$)/;
   if (route.exec(location.pathname)?.[1] !== channel) return 'UNAVAILABLE';
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
@@ -166,6 +167,7 @@ async def activate_room_read_action(
     channel_key: str,
     room_key: str,
     image_path: str | None = None,
+    expected_path: str | None = None,
 ) -> RoomReadActivation:
     """Run one fixed interaction and return ephemeral selected-photo evidence."""
     if (
@@ -181,16 +183,19 @@ async def activate_room_read_action(
         )
     ):
         raise BrowserRuntimeError("KAKAO_ROOM_READ_ACTION_INVALID")
+    arguments = {
+        "action": action.value,
+        "channel": channel_key,
+        "room": room_key,
+        "image": image_path,
+    }
+    if expected_path is not None:
+        arguments["expectedPath"] = expected_path
     try:
         response = await asyncio.wait_for(
             page.evaluate(
                 ROOM_READ_EXPRESSION,
-                {
-                    "action": action.value,
-                    "channel": channel_key,
-                    "room": room_key,
-                    "image": image_path,
-                },
+                arguments,
             ),
             timeout=_ACTION_SECONDS,
         )
@@ -220,9 +225,15 @@ async def trigger_room_read_action(
     channel_key: str,
     room_key: str,
     image_path: str | None = None,
+    expected_path: str | None = None,
 ) -> bool:
     """True is one requested click; False is an already open menu, not a download."""
     activation = await activate_room_read_action(
-        page, action, channel_key=channel_key, room_key=room_key, image_path=image_path
+        page,
+        action,
+        channel_key=channel_key,
+        room_key=room_key,
+        image_path=image_path,
+        expected_path=expected_path,
     )
     return activation.triggered

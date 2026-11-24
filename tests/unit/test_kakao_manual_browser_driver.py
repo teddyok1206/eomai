@@ -655,6 +655,7 @@ ctx=Context()
 p=SimpleNamespace(chromium=SimpleNamespace(executable_path='/opt/pinned/chrome',
     launch_persistent_context=AsyncMock(return_value=ctx)),stop=AsyncMock(side_effect=lambda:record('transport')))
 d._start_playwright=AsyncMock(return_value=p);d._start_xvnc=lambda:child;d._wait_xvnc=AsyncMock()
+d.SupervisedRoomDriver=lambda *args:SimpleNamespace(advance=lambda:None,close=AsyncMock())
 d.ManualDownloads=lambda _:SimpleNamespace(
     incoming=events.parent/'downloads',subscribe=lambda *args:None,
     observe_incoming=lambda:None,failure=None,close=AsyncMock())

@@ -347,6 +347,19 @@ class FixedKakaoBrowserRuntime:
             self._installed()
             return self._running(fence, self._request(fence), _show())
 
+    @contextmanager
+    def manual_control(
+        self, fence: ProfileFence, *, assert_current: Callable[[], None]
+    ) -> Iterator[None]:
+        """Publish a short control record inside the exact running MANUAL fence."""
+        if fence.mode != "MANUAL":
+            raise KakaoBrowserRuntimeError("KAKAO_BROWSER_FENCE_MISMATCH")
+        with _control_lock():
+            self._installed()
+            self._running(fence, self._request(fence), _show())
+            assert_current()
+            yield
+
     def stage_auto_room(
         self,
         run: BrowserRunHandle,

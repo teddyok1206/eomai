@@ -359,6 +359,7 @@ from eom_catalog_contracts.kakao_students import (
     KakaoStudentMutation,
     KakaoStudentPage,
 )
+from eom_catalog_contracts.kakao_supervised import KakaoSupervisedReply, KakaoSupervisedRequest
 from eom_catalog_contracts.material_learning_intake import (
     ControlMaterialLearningRunCommand,
     GetMaterialLearningRunQuery,
@@ -390,6 +391,7 @@ from eom_catalog_contracts.registered_item_variation_source import (
     RegisteredVariationSelectionReply,
 )
 from eom_item_registry import RegistryError, RegistryErrorCode
+from eom_kakao_archive_contracts.supervised_view import KakaoSupervisedCommand, KakaoSupervisedView
 from eom_operator_identity import ActorContext
 from eom_workflow import PdfReviewDocumentPointer
 from jsonschema import ValidationError as JsonSchemaValidationError
@@ -1257,6 +1259,34 @@ class CatalogApplicationClient:
             ) from error
         if isinstance(reply, KakaoManualFailure):
             raise CatalogApplicationClientError(reply.error_code, "Private manual session failed")
+        return reply.result
+
+    def kakao_supervised_room(
+        self,
+        lease_id: str,
+        command: KakaoSupervisedCommand,
+        *,
+        actor: ActorContext,
+        idempotency_key: str | None,
+    ) -> KakaoSupervisedView:
+        try:
+            request = KakaoSupervisedRequest.model_validate(
+                self._kakao_identity(actor)
+                | {"lease_id": lease_id, "command": command, "idempotency_key": idempotency_key}
+            )
+            reply = KakaoSupervisedReply.model_validate(
+                self._raw_request(
+                    request.model_dump(mode="json"), timeout_seconds=RESPONSE_TIMEOUT_SECONDS
+                )
+            ).verify_request(request)
+        except (OSError, ValueError, JsonSchemaValidationError) as error:
+            raise CatalogApplicationClientError(
+                "KAKAO_ARCHIVE_UNAVAILABLE", "Supervised room result invalid or unavailable"
+            ) from error
+        if reply.result is None:
+            raise CatalogApplicationClientError(
+                reply.error_code or "KAKAO_ARCHIVE_UNAVAILABLE", "Supervised room request failed"
+            )
         return reply.result
 
     def content_workbook(

@@ -448,10 +448,25 @@ class KakaoManualService:
     def get_session(self, actor: ActorContext, lease_id: str) -> KakaoManualSession:
         with self._sessions() as session, session.begin():
             now = self._now()
-            owner = self._authorize(session, actor, now)
-            row = self._owned(session, actor, lease_id, owner)
-            self._authority(session, row, self._binding(session, owner, row.source_binding_id), now)
+            row = self._read_owned_session(session, actor, lease_id, now)
             return _view(row, now)
+
+    def _read_owned_session(
+        self, session: Session, actor: ActorContext, lease_id: str, now: datetime
+    ) -> Lease:
+        owner = self._authorize(session, actor, now)
+        row = self._owned(session, actor, lease_id, owner)
+        self._authority(session, row, self._binding(session, owner, row.source_binding_id), now)
+        return row
+
+    def observe_owned_fence(
+        self, actor: ActorContext, lease_id: str
+    ) -> tuple[KakaoManualSession, ProfileFence]:
+        """Read the original fence of an authorized session, even after physical closure."""
+        with self._sessions() as session, session.begin():
+            now = self._now()
+            row = self._read_owned_session(session, actor, lease_id, now)
+            return _view(row, now), manual_profile_fence(_intent(row))
 
     def authorize_session(
         self, actor: ActorContext, lease_id: str, *, observe_runtime: RuntimeObserver

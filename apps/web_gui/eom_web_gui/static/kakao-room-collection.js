@@ -41,7 +41,7 @@ function restore(raw, scope) {
 }
 
 export function createKakaoRoomCollection({document, api, explainError, schedule, unschedule, pollMilliseconds, storage = null}) {
-  let root = null, scope = null, timer = null, local = null;
+  let root = null, scope = null, timer = null, local = null, viewing = false;
   const submitting = new Set();
   const read = key => { try { return (storage ?? globalThis.sessionStorage)?.getItem(key) ?? null; } catch { return null; } };
   function remember(key, value) {
@@ -56,7 +56,7 @@ export function createKakaoRoomCollection({document, api, explainError, schedule
   }
   function draw() {
     if (!root) return;
-    root.hidden = !scope;
+    root.hidden = !scope || (viewing && !scope.intent);
     if (!scope) { root.replaceChildren(); return; }
     const view = scope, pending = submitting.has(view.key);
     const needsLogin = view.status?.failureReason === "KAKAO_LOGIN_REQUIRED";
@@ -66,15 +66,15 @@ export function createKakaoRoomCollection({document, api, explainError, schedule
     liveMessage.setAttribute("role", "status"); liveMessage.setAttribute("aria-live", "polite");
     root.replaceChildren(node("h4", "선택한 대화방 수집"), liveMessage);
     if (view.roomName) root.insertBefore(node("p", view.roomName), liveMessage);
-    if (view.canStart && !view.intent) {
+    if (!viewing && view.canStart && !view.intent) {
       root.append(node("p", "카카오에서 이 방을 열어 대화와 사진을 가져옵니다. 메시지는 보내지 않지만 방이 읽음으로 표시될 수 있습니다.", "muted-label"),
         button("이 방 수집 시작", () => void submit(view), pending));
-    } else if (view.canStart && !view.intent?.runId) {
+    } else if (!viewing && view.canStart && !view.intent?.runId) {
       root.append(button("같은 수집 요청 확인", () => void submit(view), pending));
     }
     if (view.intent?.runId) {
       root.append(button("수집 상태 확인", () => void observe(view), view.checking));
-      if (view.canStart && view.status && ["COMPLETED", "PARTIAL", "FAILED", "CANCELLED"].includes(view.status.state)) {
+      if (!viewing && view.canStart && view.status && ["COMPLETED", "PARTIAL", "FAILED", "CANCELLED"].includes(view.status.state)) {
         root.append(button("이 방 다시 수집", () => {
           if (scope !== view || view.checking || submitting.has(view.key)) return;
           view.intent = null; view.status = null; void submit(view);
@@ -83,7 +83,7 @@ export function createKakaoRoomCollection({document, api, explainError, schedule
     }
   }
   async function submit(view) {
-    if (scope !== view || !view.canStart || view.intent?.runId || submitting.has(view.key)) return;
+    if (scope !== view || viewing || !view.canStart || view.intent?.runId || submitting.has(view.key)) return;
     if (!view.intent) {
       view.intent = {key:`kakao-room-collect-${globalThis.crypto.randomUUID()}`, runId:null, body:{selection:{
         schema_version:"kakao-capability-confirmation/1.0", source_binding_id:view.bindingId,
@@ -142,5 +142,6 @@ export function createKakaoRoomCollection({document, api, explainError, schedule
     }
     draw();
   }
-  return {install(container) { root = container; draw(); }, setScope};
+  return {install(container) { root = container; draw(); }, setScope,
+    setViewing(value) {if (viewing !== value) {viewing = value; draw();}}};
 }

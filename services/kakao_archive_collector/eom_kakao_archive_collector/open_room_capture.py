@@ -59,7 +59,7 @@ class _Bubble:
     links: list[str] = field(default_factory=list, repr=False)
 
 
-def _visible_photo_plan(
+def visible_photo_plan(
     document: ManualDocument, *, channel_key: str, room_key: str
 ) -> tuple[tuple[str, ...], int]:
     channel = _CHANNEL.match(document.path)
@@ -123,7 +123,7 @@ async def capture_open_room(
     document = await observe_room_document(page)
     if document is None:
         raise BrowserRuntimeError("KAKAO_OPEN_ROOM_EVIDENCE_UNAVAILABLE")
-    targets, unresolved = _visible_photo_plan(document, channel_key=channel_key, room_key=room_key)
+    targets, unresolved = visible_photo_plan(document, channel_key=channel_key, room_key=room_key)
     reserve_download_payload(incoming, outputs / "room.capture")
     photos = []
     try:

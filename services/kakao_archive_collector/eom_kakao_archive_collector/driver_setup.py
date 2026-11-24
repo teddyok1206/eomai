@@ -18,6 +18,7 @@ from pathlib import Path
 from eom_kakao_archive_contracts.kakao_remote import ProfileFence, validate_remote_contract
 
 from .profile import BrowserRuntimeError, profile_lock, protected_directory, read_protected
+from .remote_input import INPUT_OVERRIDE
 from .supervisor import LOCK
 from .supervisor import PRIVATE as PRIVATE
 from .supervisor import PROFILE as PROFILE
@@ -368,6 +369,8 @@ def xvnc_argv() -> tuple[str, ...]:
         "VncAuth",
         "-PasswordFile",
         str(PASSWORD),
+        "-AllowOverride",
+        INPUT_OVERRIDE,
         # This private desktop does not need GLX. In PrivateDevices on the GPU host,
         # automatic NVIDIA EGL discovery segfaulted before X11 became usable.
         "-extension",

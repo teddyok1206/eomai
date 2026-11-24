@@ -105,14 +105,22 @@ TEXT_ONLY = AUTO_HTML.replace(
         "auto-popup-direct-delayed-list",
         "auto-popup-direct-delayed-body",
         "auto-wrong-popup",
+        "supervised-room",
+        "supervised-ambiguous",
+        "supervised-wrong-room",
+        "supervised-stop",
+        "supervised-expired",
     ],
 )
 def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_path, receiver):
     if not PYTHON.is_file() or not BROWSERS.is_dir():
         pytest.skip("explicit installed browser environment is unavailable")
     profile_handoff = receiver.startswith("auto-persistent-profile-")
-    if profile_handoff and not Path("/usr/bin/Xtigervnc").is_file():
+    supervised = receiver.startswith("supervised-")
+    if (profile_handoff or supervised) and not Path("/usr/bin/Xtigervnc").is_file():
         pytest.skip("isolated headed Chromium requires the installed X server")
+    if supervised and not Path("/usr/bin/tigervncconfig").is_file():
+        pytest.skip("isolated headed Chromium requires the installed X input control")
     key, certificate = tmp_path / "fixture.key", tmp_path / "fixture.crt"
     subprocess.run(
         [
@@ -251,7 +259,10 @@ def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_pat
                 if (
                     route == PAGE
                     and (receiver == "manual-direct-cdn" or receiver.startswith("room-direct-"))
-                ) or (route == POPUP and receiver.startswith("manual-dom-")):
+                ) or (
+                    route == POPUP
+                    and (receiver.startswith("manual-dom-") or receiver == "supervised-ambiguous")
+                ):
                     body = body.replace(
                         b"window.danger=0;",
                         (
@@ -336,6 +347,8 @@ def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_pat
 
     script = r"""
 import asyncio, json, os, secrets, select, struct, subprocess, sys, tempfile
+from contextlib import contextmanager
+from datetime import UTC,datetime,timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -343,8 +356,12 @@ from playwright.async_api import async_playwright
 from eom_kakao_archive_collector import manual_driver
 from eom_kakao_archive_collector.auto_room_browser import read_registered_room
 from eom_kakao_archive_collector.manual_download import ManualDownloads
+from eom_kakao_archive_collector.manual_capture_files import write_capture_receipt
 from eom_kakao_archive_collector.open_room_capture import capture_open_room_attempt
 from eom_kakao_archive_collector.profile import BrowserRuntimeError
+from eom_kakao_archive_collector.remote_input import (
+    INPUT_OVERRIDE,XvncInputControl,run_input_config)
+from eom_kakao_archive_collector.supervised_room import SupervisedRoomDriver
 from eom_kakao_archive_collector.room_read_actions import RoomReadAction, trigger_room_read_action
 from eom_kakao_archive_collector.room_read_transfer import receive_room_transfer
 from eom_kakao_archive_contracts.auto_room_command import AutoRoomCommand,AutoRoomPopupCommand
@@ -355,13 +372,16 @@ from eom_kakao_archive_contracts.manual_download import ManualDownloadResult
 from eom_kakao_archive_contracts.manual_observation import ManualPageObservation
 from eom_kakao_archive_contracts.open_room_download import OpenRoomDownloadReceipt
 from eom_kakao_archive_contracts.render import canonical_bytes, sha256
+from eom_kakao_archive_contracts.supervised_room import (
+    SupervisedRoomResult,SupervisedRoomStart,SupervisedRoomStop)
 
 def isolated_browser_options():
  return dict(proxy={'server':sys.argv[1]},ignore_https_errors=True,
      args=['--disable-quic','--ignore-certificate-errors',
            '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'])
 
-async def seed_headed_profile(profile, root, sdk):
+@contextmanager
+def isolated_display(root):
  # This temporary display has neither an RFB endpoint nor unauthenticated X access.
  auth=root/'fixture-xauth'
  fields=(b'',b'',b'MIT-MAGIC-COOKIE-1',secrets.token_bytes(16))
@@ -369,22 +389,13 @@ async def seed_headed_profile(profile, root, sdk):
  read,write=os.pipe()
  try:
   display=subprocess.Popen(['/usr/bin/Xtigervnc','-displayfd',str(write),'-nolisten','tcp',
-      '-rfbport','-1','-auth',str(auth),'-extension','GLX'],pass_fds=(write,),
+      '-rfbport','-1','-auth',str(auth),'-extension','GLX',
+      '-AllowOverride',INPUT_OVERRIDE],pass_fds=(write,),
       stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
   try:
    assert select.select([read],[],[],5)[0], 'fixture display did not start'
    number=os.read(read,8).strip().decode('ascii'); assert number.isdecimal()
-   environment=manual_driver.setup.browser_environment() | {
-       'DISPLAY':':'+number,'XAUTHORITY':str(auth)}
-   context=await sdk.chromium.launch_persistent_context(str(profile),headless=False,
-       chromium_sandbox=True,env=environment,no_viewport=True,**isolated_browser_options())
-   try:
-    page=context.pages[0]
-    await page.goto('https://business.kakao.com/fixture-session')
-    assert await page.title()=='Synthetic session'
-    assert (await context.cookies('https://business.kakao.com'))[0]['name']=='fixture_session'
-   finally:
-    await context.close()
+   yield manual_driver.setup.browser_environment() | {'DISPLAY':':'+number,'XAUTHORITY':str(auth)}
   finally:
    display.terminate()
    try: display.wait(timeout=5)
@@ -392,6 +403,102 @@ async def seed_headed_profile(profile, root, sdk):
     display.kill(); display.wait(timeout=2)
  finally:
   os.close(read); os.close(write)
+
+async def seed_headed_profile(profile, root, sdk):
+ with isolated_display(root) as environment:
+  context=await sdk.chromium.launch_persistent_context(str(profile),headless=False,
+      chromium_sandbox=True,env=environment,no_viewport=True,**isolated_browser_options())
+  try:
+   page=context.pages[0]
+   await page.goto('https://business.kakao.com/fixture-session')
+   assert await page.title()=='Synthetic session'
+   assert (await context.cookies('https://business.kakao.com'))[0]['name']=='fixture_session'
+  finally:
+   await context.close()
+
+async def visible_manual(sdk, root, manager, fence):
+ scenario=sys.argv[2]
+ with isolated_display(root) as environment:
+  native=XvncInputControl(lambda args:run_input_config(args,environment))
+  assert (await native.snapshot())==('1','1','1')
+  profile=root/'profile'; profile.mkdir(mode=0o700)
+  context=await sdk.chromium.launch_persistent_context(str(profile),headless=False,
+      chromium_sandbox=True,env=environment|{'HOME':str(profile)},no_viewport=True,accept_downloads=True,
+      downloads_path=str(manager.incoming),**isolated_browser_options())
+  context.on('page',manager.subscribe)
+  page=context.pages[0]
+  manager.subscribe(page)
+  location='https://business.kakao.com/space/synthetic/channel/p/chats/'
+  await page.goto(location+('room' if scenario=='supervised-wrong-room' else 'r'))
+  await page.evaluate('window.sameOriginalWindow=17')
+  control=root/'control'; control.mkdir(mode=0o750)
+  moment=datetime.now(UTC)
+  created=moment-timedelta(seconds=26) if scenario=='supervised-expired' else moment
+  intent=SupervisedRoomStart(operation_id='kakaosupervised_'+'3'*32,
+    lease_id='kakaoremotelease_'+'4'*32,slot=1,fence=fence,
+    room_id='kakaoroom_'+'5'*32,source_binding_id='kakaobinding_'+'6'*32,binding_version=1,
+    space_key='synthetic',channel_key='p',room_key='r',created_at=created,
+    expires_at=created+timedelta(seconds=25))
+  writes=[]
+  class ObservedControl:
+   async def snapshot(self): return await native.snapshot()
+   async def block(self):
+    await native.block(); writes.append(await native.snapshot())
+   async def restore(self,prior):
+    await native.restore(prior); writes.append(await native.snapshot())
+  if scenario=='supervised-stop':
+   stop=SupervisedRoomStop(operation_id=intent.operation_id,command_sha256=intent.digest)
+   stop_path=control/(intent.file_key+'.stop.json')
+   page.once('download',lambda _:write_capture_receipt(stop_path,stop.encoded()))
+  driver=SupervisedRoomDriver(fence,context,manager,ObservedControl(),asyncio.Event(),
+      control_dir=control,control_uid=os.geteuid())
+  write_capture_receipt(control/(intent.file_key+'.start.json'),intent.encoded())
+  path=manager.run/(intent.file_key+'.result.json')
+  async with asyncio.timeout(18):
+   while not path.is_file():
+    driver.advance(); await asyncio.sleep(.01)
+  driver.advance()
+  receipt=SupervisedRoomResult.decode(path.read_bytes()).verify_command(intent)
+  expected_writes=[] if scenario=='supervised-expired' else [('0','0','0'),('1','1','1')]
+  assert receipt.control_restored and writes==expected_writes,(receipt,writes)
+  assert context.pages==[page] and await page.evaluate('window.sameOriginalWindow')==17
+  assert await page.evaluate('window.danger')==0 and manager.failure is None
+  records=list(manager.run.glob('kakaodownload_*/result.json'))
+  if scenario=='supervised-wrong-room':
+   assert receipt.state=='FAILED' and receipt.reason=='ROOM_NOT_OPEN' and not records
+  elif scenario=='supervised-expired':
+   assert receipt.state=='STOPPED' and receipt.reason=='DEADLINE' and not records
+  elif scenario=='supervised-stop':
+   assert receipt.state=='STOPPED' and receipt.reason=='STOP_REQUESTED'
+   assert receipt.csv_capture_id is None and len(records)==len(receipt.photo_capture_ids)==1
+  else:
+   assert receipt.state=='FILES_RECEIVED' and len(records)==2,receipt
+   csv_path=manager.run/receipt.csv_capture_id
+   assert (csv_path/'payload.bin').read_bytes()==b'DATE,USER,MESSAGE'+bytes([10])
+   manual=ManualPageObservation.model_validate_json((csv_path/'page-observation.json').read_bytes())
+   assert (manual.target.kind,manual.document.path)==('BLOB',intent.room_path)
+   if scenario=='supervised-ambiguous':
+    assert receipt.unresolved_photo_count==1 and not receipt.photo_capture_ids
+    retained=next(row.parent for row in records if row.parent!=csv_path)
+    unresolved=ManualPageObservation.model_validate_json((retained/'page-observation.json').read_bytes())
+    assert unresolved.target.kind=='UNAVAILABLE' and unresolved.document is None
+    assert (retained/'payload.bin').read_bytes()==b'synthetic download bytes'
+   else:
+    assert receipt.unresolved_photo_count==0 and len(receipt.photo_capture_ids)==1
+    photo=manager.run/receipt.photo_capture_ids[0]
+    assert (photo/'payload.bin').read_bytes()==b'synthetic download bytes'
+    manual=ManualPageObservation.model_validate_json((photo/'page-observation.json').read_bytes())
+    assert manual.target.path=='/api/profiles/p/chats/r/message/photo/image'
+  # The normal listener accepts the next user-initiated fixture download on the same window.
+  await page.evaluate("document.querySelector('#menu').hidden=true")
+  async with page.expect_download(timeout=10000) as pending:
+   await page.locator('#download').click()
+  await pending.value
+  await asyncio.gather(*tuple(manager._tasks)); await asyncio.sleep(0)
+  assert len(list(manager.run.glob('kakaodownload_*/result.json')))==len(records)+1
+  assert await page.evaluate('window.danger')==0
+  await driver.close(); await manager.close(); await context.close()
+ print(json.dumps({'synthetic_real_chromium_redirect':'PASS','supervised':scenario}))
 
 async def persistent_auto(command, root, incoming, outputs):
  request=AutoRoomCommand(command=command,space_key='synthetic',channel_key='p',room_key='r')
@@ -452,10 +559,11 @@ async def main():
  command=CaptureCommand.model_validate_json(sys.argv[3])
  with tempfile.TemporaryDirectory(prefix='kakao-redirect-test-',dir=Path.home()/'.cache') as folder:
   root=Path(folder); root.chmod(0o2750)
-  if sys.argv[2].startswith('manual'):
-   manager=ManualDownloads(ProfileFence(schema_version='kakao-profile-fence/1.0',
+  if sys.argv[2].startswith(('manual','supervised')):
+   fence=ProfileFence(schema_version='kakao-profile-fence/1.0',
        profile_id='kakaoprofile_'+'1'*32,browser_run_id='kakaobrowserrun_'+'2'*32,
-       fence_epoch=1,mode='MANUAL'),root=root)
+       fence_epoch=1,mode='MANUAL')
+   manager=ManualDownloads(fence,root=root)
    incoming=manager.incoming
   else:
    manager=None
@@ -466,6 +574,9 @@ async def main():
    await persistent_auto(command,root,incoming,outputs)
    return
   async with async_playwright() as sdk:
+   if sys.argv[2].startswith('supervised'):
+    await visible_manual(sdk,root,manager,fence)
+    return
    browser=await sdk.chromium.launch(headless=True,channel='chromium',
        downloads_path=str(incoming),proxy={'server':sys.argv[1]},
        args=['--disable-quic','--ignore-certificate-errors',

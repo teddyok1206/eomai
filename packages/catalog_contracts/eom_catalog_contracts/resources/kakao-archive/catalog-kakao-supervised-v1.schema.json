@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/catalog-kakao-supervised/1.0",
+  "oneOf": [{"$ref": "#/$defs/request"}, {"$ref": "#/$defs/success"}, {"$ref": "#/$defs/failure"}],
+  "$defs": {
+    "operation": {"const": "KAKAO_SUPERVISED_ROOM"},
+    "request_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"},
+    "lease_id": {"type": "string", "pattern": "^kakaoremotelease_[0-9a-f]{32}$"},
+    "room_id": {"type": "string", "pattern": "^kakaoroom_[0-9a-f]{32}$"},
+    "operation_id": {"type": "string", "pattern": "^kakaosupervised_[0-9a-f]{32}$"},
+    "command": {
+      "type": "object", "additionalProperties": false,
+      "required": ["action", "room_id"],
+      "properties": {
+        "action": {"enum": ["START", "STATUS", "STOP"]},
+        "room_id": {"$ref": "#/$defs/room_id"},
+        "expected_binding_version": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "operation_id": {"oneOf": [{"$ref": "#/$defs/operation_id"}, {"type": "null"}]}
+      },
+      "allOf": [
+        {"if": {"properties": {"action": {"const": "START"}}}, "then": {"required": ["expected_binding_version"], "not": {"required": ["operation_id"]}}, "else": {"not": {"required": ["expected_binding_version"]}}},
+        {"if": {"properties": {"action": {"const": "STOP"}}}, "then": {"required": ["operation_id"], "properties": {"operation_id": {"$ref": "#/$defs/operation_id"}}}}
+      ]
+    },
+    "request": {
+      "type": "object", "additionalProperties": false,
+      "required": ["operation", "lease_id", "actor_id", "session_id", "request_id", "authentication_time", "command", "idempotency_key"],
+      "properties": {
+        "operation": {"$ref": "#/$defs/operation"},
+        "lease_id": {"$ref": "#/$defs/lease_id"},
+        "actor_id": {"type": "string", "pattern": "^operator_[0-9a-f]{32}$"},
+        "session_id": {"type": "string", "pattern": "^apisession_[0-9a-f]{32}$"},
+        "request_id": {"$ref": "#/$defs/request_id"},
+        "authentication_time": {"type": "string", "format": "date-time", "pattern": "Z$"},
+        "idempotency_key": {"type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"},
+        "command": {"$ref": "#/$defs/command"}
+      },
+      "if": {"properties": {"command": {"properties": {"action": {"const": "START"}}}}},
+      "then": {"properties": {"idempotency_key": {"type": "string"}}},
+      "else": {"properties": {"idempotency_key": {"type": "null"}}}
+    },
+    "success": {
+      "type": "object", "additionalProperties": false, "required": ["operation", "request_id", "result", "status", "error_code"],
+      "properties": {"operation": {"$ref": "#/$defs/operation"}, "request_id": {"$ref": "#/$defs/request_id"}, "status": {"const": "OK"}, "error_code": {"type": "null"}, "result": {"$ref": "#/$defs/view"}}
+    },
+    "failure": {
+      "type": "object", "additionalProperties": false, "required": ["operation", "request_id", "result", "status", "error_code"],
+      "properties": {"operation": {"$ref": "#/$defs/operation"}, "request_id": {"$ref": "#/$defs/request_id"}, "status": {"const": "ERROR"}, "result": {"type": "null"}, "error_code": {"type": "string", "pattern": "^(KAKAO_ARCHIVE|CATALOG_APPLICATION)_[A-Z_]{1,96}$"}}
+    },
+    "view": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema_version", "lease_id", "room_id", "operation_id", "state", "reason", "control_restored", "csv_received", "photos_received", "unresolved_photo_count"],
+      "properties": {
+        "schema_version": {"const": "kakao-supervised-room-view/1.0"},
+        "lease_id": {"$ref": "#/$defs/lease_id"}, "room_id": {"$ref": "#/$defs/room_id"},
+        "operation_id": {"oneOf": [{"$ref": "#/$defs/operation_id"}, {"type": "null"}]},
+        "state": {"enum": ["IDLE", "ACTIVE", "STOPPING", "FILES_RECEIVED", "STOPPED", "FAILED"]},
+        "reason": {"enum": [null, "ROOM_NOT_OPEN", "INPUT_UNAVAILABLE", "TRANSFER_FAILED", "DEADLINE", "STOP_REQUESTED", "SESSION_ENDING", "MANUAL_TRANSFER_BUSY", "CAPTURE_LIMIT"]},
+        "control_restored": {"type": ["boolean", "null"]}, "csv_received": {"type": "boolean"},
+        "photos_received": {"type": "integer", "minimum": 0, "maximum": 6},
+        "unresolved_photo_count": {"type": "integer", "minimum": 0, "maximum": 2048}
+      },
+      "allOf": [
+        {"if": {"properties": {"state": {"const": "IDLE"}}}, "then": {"properties": {"operation_id": {"type": "null"}}}, "else": {"properties": {"operation_id": {"$ref": "#/$defs/operation_id"}}}},
+        {"if": {"properties": {"state": {"enum":["IDLE", "ACTIVE", "STOPPING"]}}}, "then": {"properties": {"reason": {"type": "null"}, "control_restored": {"type": "null"}, "csv_received": {"const": false}, "photos_received": {"const":0}, "unresolved_photo_count": {"const":0}}}, "else": {"properties": {"control_restored": {"type": "boolean"}}}},
+        {"if": {"properties": {"state": {"const": "FILES_RECEIVED"}}}, "then": {"properties": {"csv_received": {"const": true}, "control_restored": {"const": true}, "reason": {"type": "null"}}}},
+        {"if": {"properties": {"state": {"enum":["STOPPED", "FAILED"]}}}, "then": {"properties": {"reason": {"type": "string"}}}}
+      ]
+    }
+  }
+}

@@ -22,7 +22,10 @@ from eom_kakao_archive_contracts.manual_download import (
     ManualDownloadResult,
     ManualDownloadStart,
 )
-from eom_kakao_archive_contracts.manual_observation import ManualDownloadTarget
+from eom_kakao_archive_contracts.manual_observation import (
+    ManualDownloadTarget,
+    ManualPageObservation,
+)
 from eom_kakao_archive_contracts.render import canonical_bytes
 
 from .download_origins import DownloadRequestOrigins, OriginCode
@@ -36,6 +39,8 @@ from .manual_observation import (
 )
 from .photo_dom_diagnostic import PhotoDomPage, compare_displayed_photo_urls
 from .profile import BrowserRuntimeError, protected_directory, read_protected
+from .room_read_actions import RoomReadAction
+from .room_read_transfer import RoomTransferPage, receive_room_transfer
 
 ROOT = Path("/var/lib/eom-kakao/downloads")
 MAX_FILES = 16
@@ -96,7 +101,8 @@ class ManualDownloads:
                 raise BrowserRuntimeError("KAKAO_BROWSER_DOWNLOAD_FENCE_STALE") from None
         self.incoming = self.run / ".incoming"
         _directory(self.incoming, private=True)
-        self._pages: dict[int, Page] = {}
+        self._pages: dict[int, tuple[Page, str]] = {}
+        self._reserved_page: RoomTransferPage | None = None
         self._events: dict[int, Download] = {}
         self._tasks: set[asyncio.Task[None]] = set()
         self._origins = DownloadRequestOrigins()
@@ -126,8 +132,8 @@ class ManualDownloads:
         if len(self._pages) >= 64:
             self.failure = BrowserRuntimeError("KAKAO_BROWSER_DOWNLOAD_PAGE_LIMIT")
             return
-        self._pages[id(page)] = page
         page_id = "kakaopage_" + uuid4().hex
+        self._pages[id(page)] = (page, page_id)
         page.on(
             "request",
             lambda request: (
@@ -136,15 +142,32 @@ class ManualDownloads:
                 else self._origins.observe(page_id, request, page_path=download_page_path(page))
             ),
         )
-        page.on("download", lambda download: self.receive(download, page_id, page=page))
+        page.on("download", lambda download: self._on_download(download, page, page_id))
 
-    def receive(self, download: Download, page_id: str, *, page: Page | None = None) -> None:
-        if id(download) in self._events:
-            return
-        if self._closing or self._count >= MAX_FILES:
-            self.failure = BrowserRuntimeError("KAKAO_BROWSER_DOWNLOAD_LIMIT")
-            return  # The driver closes its accepting context, cancelling any unhandled event.
-        self._events[id(download)] = download
+    def _on_download(self, download: Download, page: Page, page_id: str) -> None:
+        if self._reserved_page is None:
+            self.receive(download, page_id, page=page)
+        elif self._reserved_page is not page:
+            # The human is not operating another tab during this window. An unexpected
+            # browser transfer must not contend for the reserved receiver or its budget.
+            self.failure = BrowserRuntimeError("KAKAO_BROWSER_DOWNLOAD_UNEXPECTED")
+
+    def reserve_page(self, page: RoomTransferPage) -> None:
+        if self._closing or self._tasks or self._reserved_page is not None:
+            raise BrowserRuntimeError("MANUAL_TRANSFER_BUSY")
+        if id(page) not in self._pages:
+            raise BrowserRuntimeError("ROOM_NOT_OPEN")
+        if not self.has_capacity():
+            raise BrowserRuntimeError("CAPTURE_LIMIT")
+        self._reserved_page = page
+
+    def release_page(self) -> None:
+        self._reserved_page = None
+
+    def has_capacity(self, *, files: int = 1) -> bool:
+        return self._count + files <= MAX_FILES and self._bytes < MAX_TOTAL_BYTES
+
+    def _begin(self, page_id: str) -> tuple[ManualDownloadStart, Path]:
         self._count += 1
         started = ManualDownloadStart(
             capture_id="kakaodownload_" + uuid4().hex,
@@ -155,11 +178,108 @@ class ManualDownloads:
             started_at=datetime.now(UTC),
         )
         directory = self.run / started.capture_id
+        _directory(directory)
+        _write_once(directory / "started.json", canonical_bytes(started.model_dump(mode="json")))
+        return started, directory
+
+    @staticmethod
+    def _finish(
+        started: ManualDownloadStart,
+        directory: Path,
+        *,
+        member: ManualDownloadMember | None,
+        name: str | None = None,
+        error: str | None = None,
+    ) -> None:
+        result = ManualDownloadResult.model_validate(
+            {
+                **started.model_dump(mode="json"),
+                "phase": "RECEIVED" if member else "FAILED",
+                "completed_at": datetime.now(UTC),
+                "suggested_filename": name,
+                "member": member,
+                "error_code": error,
+            }
+        )
+        _write_once(directory / "result.json", canonical_bytes(result.model_dump(mode="json")))
+
+    async def capture_from_reserved_page(
+        self,
+        action: RoomReadAction,
+        *,
+        channel_key: str,
+        room_key: str,
+        expected_path: str,
+        image_path: str | None = None,
+    ) -> str | None:
+        """Retain proven receipts; a completed but unassigned photo is observable, not returned."""
+        page = self._reserved_page
+        if page is None or not self.has_capacity():
+            raise BrowserRuntimeError("CAPTURE_LIMIT")
+        started, directory = self._begin(self._pages[id(page)][1])
         try:
-            _directory(directory)
-            _write_once(
-                directory / "started.json", canonical_bytes(started.model_dump(mode="json"))
+            received = await receive_room_transfer(
+                page,
+                action,
+                channel_key=channel_key,
+                room_key=room_key,
+                incoming=self.incoming,
+                destination=directory / "payload.bin",
+                image_path=image_path,
+                expected_path=expected_path,
+                limit=min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - self._bytes),
+                retain_unassociated_photo=True,
             )
+        except asyncio.CancelledError:
+            self._finish(started, directory, member=None, error="DOWNLOAD_CANCELLED")
+            raise
+        except Exception:
+            self._finish(started, directory, member=None, error="DOWNLOAD_FAILED")
+            raise
+        member = ManualDownloadMember(
+            size_bytes=received.payload.size_bytes, sha256=received.payload.sha256
+        )
+        self._bytes += member.size_bytes
+        observed = received.document is not None
+        target = (
+            ManualDownloadTarget(kind="UNAVAILABLE", path=None)
+            if not received.photo_target_verified
+            else ManualDownloadTarget(
+                kind="SAME_ORIGIN_PATH" if image_path else "BLOB", path=image_path
+            )
+        )
+        observation = ManualPageObservation(
+            capture_id=started.capture_id,
+            profile_id=started.profile_id,
+            browser_run_id=started.browser_run_id,
+            fence_epoch=started.fence_epoch,
+            page_instance_id=started.page_instance_id,
+            observed_at=datetime.now(UTC),
+            status="OBSERVED" if observed else "UNAVAILABLE",
+            target=target,
+            document=received.document,
+            error_code=None if observed else "OBSERVATION_FAILED",
+        )
+        _write_once(
+            directory / "page-observation.json",
+            canonical_bytes(observation.model_dump(mode="json", by_alias=True)),
+        )
+        # A protected receipt requires a name hint, not an identity. The guarded transfer
+        # above owns identity and never exposes the provider's suggested path.
+        self._finish(
+            started, directory, member=member, name="photo.bin" if image_path else "source.csv"
+        )
+        return started.capture_id if received.photo_target_verified else None
+
+    def receive(self, download: Download, page_id: str, *, page: Page | None = None) -> None:
+        if id(download) in self._events:
+            return
+        if self._closing or self._count >= MAX_FILES:
+            self.failure = BrowserRuntimeError("KAKAO_BROWSER_DOWNLOAD_LIMIT")
+            return  # The driver closes its accepting context, cancelling any unhandled event.
+        self._events[id(download)] = download
+        try:
+            started, directory = self._begin(page_id)
         except Exception:
             self.failure = BrowserRuntimeError("KAKAO_BROWSER_DOWNLOAD_RECEIPT_FAILED")
             return
@@ -266,18 +386,8 @@ class ManualDownloads:
             # Context close still cancels/reaps the SDK transfer if cancel fails.
             with suppress(Exception):
                 await asyncio.wait_for(download.cancel(), timeout=1.0)
-        result = ManualDownloadResult.model_validate(
-            {
-                **started.model_dump(mode="json"),
-                "phase": "RECEIVED" if member else "FAILED",
-                "completed_at": datetime.now(UTC),
-                "suggested_filename": name,
-                "member": member,
-                "error_code": error,
-            }
-        )
         try:
-            _write_once(directory / "result.json", canonical_bytes(result.model_dump(mode="json")))
+            self._finish(started, directory, member=member, name=name, error=error)
         except OSError:
             if probe is not None:
                 probe.cancel()
@@ -292,7 +402,10 @@ class ManualDownloads:
     def observe_incoming(self) -> None:
         size = 0
         for count, entry in enumerate(self.incoming.iterdir(), 1):
-            info = entry.lstat()
+            try:
+                info = entry.lstat()
+            except FileNotFoundError:  # A cancelled SDK transfer can disappear during the scan.
+                continue
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
                 self.failure = BrowserRuntimeError("KAKAO_BROWSER_DOWNLOAD_FILE_INVALID")
                 break

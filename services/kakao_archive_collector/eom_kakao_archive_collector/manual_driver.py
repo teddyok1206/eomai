@@ -26,6 +26,8 @@ from .auto_room_browser import (
 )
 from .manual_download import ManualDownloads, Page
 from .profile import BrowserRuntimeError
+from .remote_input import XvncInputControl, run_input_config
+from .supervised_room import SupervisedRoomDriver
 
 START_SECONDS = 10.0
 MANUAL_ENTRY_SECONDS = 5.0
@@ -200,6 +202,7 @@ async def run_manual(config: setup.ManualSetup, stopping: asyncio.Event) -> None
     playwright: Playwright | None = None
     context: BrowserContext | None = None
     downloads: ManualDownloads | None = None
+    supervised: SupervisedRoomDriver | None = None
     closed = asyncio.Event()
     failure: BaseException | None = None
     try:
@@ -237,6 +240,10 @@ async def run_manual(config: setup.ManualSetup, stopping: asyncio.Event) -> None
             downloads.subscribe(page)
         opened.on("close", lambda *_: closed.set())
         await _open_manual_entry(opened, stopping)
+        input_control = XvncInputControl(
+            lambda arguments: run_input_config(arguments, setup.child_environment())
+        )
+        supervised = SupervisedRoomDriver(config.fence, opened, downloads, input_control, stopping)
         while not stopping.is_set():
             if child.poll() is not None:
                 raise BrowserRuntimeError("KAKAO_BROWSER_XVNC_EXITED")
@@ -245,6 +252,7 @@ async def run_manual(config: setup.ManualSetup, stopping: asyncio.Event) -> None
             downloads.observe_incoming()
             if downloads.failure is not None:
                 raise downloads.failure
+            supervised.advance()
             try:
                 await asyncio.wait_for(stopping.wait(), timeout=0.1)
             except TimeoutError:
@@ -253,6 +261,11 @@ async def run_manual(config: setup.ManualSetup, stopping: asyncio.Event) -> None
         failure = error
     finally:
         # Record incomplete transfers before context close removes SDK temp files.
+        if supervised is not None:
+            try:
+                await supervised.close()
+            except Exception:
+                failure = failure or BrowserRuntimeError("KAKAO_SUPERVISED_STOP_UNCONFIRMED")
         if downloads is not None:
             try:
                 await downloads.close()

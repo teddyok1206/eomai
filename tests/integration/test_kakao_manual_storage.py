@@ -577,6 +577,7 @@ def test_other_owner_cannot_adopt_used_profile_even_after_stop(h: Harness) -> No
 
 def test_old_end_replay_cannot_stop_successor(h: Harness) -> None:
     original = h.start().session
+    _, original_fence = h.service.observe_owned_fence(h.actor, original.lease_id)
     command, key = KakaoManualEnd(expected_resource_version=1), "manual-end-" + uuid4().hex
     first = h.service.end_session(h.actor, original.lease_id, command, idempotency_key=key)
     h.service.accept_closed(original.lease_id, observe_stopped=h.close)
@@ -584,6 +585,9 @@ def test_old_end_replay_cannot_stop_successor(h: Harness) -> None:
     replay = h.service.end_session(h.actor, original.lease_id, command, idempotency_key=key)
     assert replay.replayed and replay.session == first.session
     assert h.service.get_intent(new.lease_id).phase == "PREPARING"
+    closed, retained = h.service.observe_owned_fence(h.actor, original.lease_id)
+    assert closed.phase == "ENDED" and retained == original_fence
+    assert h.service.observe_owned_fence(h.actor, new.lease_id)[1] != retained
 
 
 def test_immutable_identity_and_receipts_reject_direct_rewrite(h: Harness) -> None:

@@ -12,17 +12,25 @@ from eom_catalog_contracts.kakao_capability import (
     CSV_POPUP_CAPABILITY_VERIFICATION_REF,
     ConfirmKakaoCapability,
 )
+from eom_catalog_contracts.kakao_manual import KakaoManualEnd
 from eom_catalog_contracts.kakao_room_intake import CSV_POPUP_ROOM_EVIDENCE_REF
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_archive_service import KakaoArchiveService
 from eom_catalog_service.kakao_capability_models import KakaoCapabilityAcceptanceRecord as Receipt
 from eom_catalog_service.kakao_capability_service import KakaoCapabilityService
 from eom_catalog_service.kakao_collection_service import KakaoCollectionService
+from eom_catalog_service.kakao_manual_dispatch import KakaoManualApplication
+from eom_catalog_service.kakao_supervised_service import KakaoSupervisedRoomService
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_identity_service.models import ApiSessionRecord
 from eom_kakao_archive_contracts.capture import CaptureCommand, validate_capture_inputs
 from eom_kakao_archive_contracts.execution import WorkerExecution
 from eom_kakao_archive_contracts.render import LocalMember
+from eom_kakao_archive_contracts.supervised_view import (
+    ReadSupervisedRoom,
+    StartSupervisedRoom,
+    StopSupervisedRoom,
+)
 from eom_orchestrator.models import ArtifactRecord, ArtifactRevisionRecord
 from sqlalchemy import DateTime, String, func, select, text, update
 from sqlalchemy.exc import DBAPIError
@@ -34,6 +42,7 @@ from tests.integration.test_kakao_room_intake import intake as intake
 from tests.integration.test_kakao_room_storage import admit
 from tests.unit.test_kakao_archive_rules import csv_bytes
 from tests.unit.test_kakao_photo_alignment import GROUPS, document
+from tests.unit.test_kakao_supervised_room import transport as transport
 
 pytestmark = [pytest.mark.integration, pytest.mark.api_integration]
 
@@ -179,6 +188,62 @@ def test_actual_publication_exact_replay_without_temporary_capture_or_activation
         and binding.capability_state == "NOT_VERIFIED"
         and not binding.schedule_enabled
     )
+
+
+def test_supervised_room_uses_canonical_manual_proof_without_activating_auto(cap):
+    binding, room = cap.command.source_binding_id, cap.command.room_id
+    with Session(cap.engine) as session:
+        assert count_receipts(cap, session) == 0
+    chosen = cap.service.select_supervised_room(cap.actor, binding, room, expected_version=1)
+    assert (chosen.channel_key, chosen.room_key) == (
+        cap.original.expected_channel_key,
+        cap.original.expected_room_key,
+    )
+    assert chosen.space_key
+    cap.service.authorize_supervised_scope(cap.actor, binding, room, mutate=True, selection=chosen)
+    with pytest.raises(KakaoArchiveError, match="PRECONDITION_FAILED"):
+        cap.service.select_supervised_room(cap.actor, binding, room, expected_version=2)
+    outsider = make_actor(cap.engine)
+    with pytest.raises(KakaoArchiveError, match="RESOURCE_NOT_FOUND"):
+        cap.service.select_supervised_room(outsider, binding, room, expected_version=1)
+    with Session(cap.engine) as session:
+        assert count_receipts(cap, session) == 0
+
+
+def test_supervised_api_intent_and_status_follow_original_authorized_lease(cap, transport):
+    h, intent = cap.intake.h, cap.intake.current
+    manual = KakaoManualApplication(
+        h.service, h.profile_proof, lambda row: h.observe(row, gateway=True)
+    )
+    owner = KakaoSupervisedRoomService(manual, cap.service, transport)
+    lease, room = intent.lease_id, cap.command.room_id
+    start = StartSupervisedRoom(room_id=room, expected_binding_version=1)
+    key = "supervised-" + uuid4().hex
+    first = owner.execute(cap.actor, lease, start, idempotency_key=key)
+    assert first.state == "ACTIVE"
+    assert owner.execute(cap.actor, lease, start, idempotency_key=key) == first
+    attempt = transport.observations(h.service.observe_owned_fence(h.actor, lease)[1])[0]
+    assert (attempt.start.channel_key, attempt.start.room_key) == (
+        cap.original.expected_channel_key,
+        cap.original.expected_room_key,
+    )
+    read = ReadSupervisedRoom(room_id=room, operation_id=first.operation_id)
+    assert owner.execute(cap.actor, lease, read, idempotency_key=None) == first
+    stop = StopSupervisedRoom(room_id=room, operation_id=first.operation_id)
+    stopped = owner.execute(cap.actor, lease, stop, idempotency_key=None)
+    assert stopped.state == "STOPPING"
+    assert owner.execute(cap.actor, lease, stop, idempotency_key=None) == stopped
+    h.service.end_session(
+        h.actor,
+        lease,
+        KakaoManualEnd(expected_resource_version=intent.resource_version),
+        idempotency_key="supervised-test-close-" + uuid4().hex,
+    )
+    h.service.accept_closed(lease, observe_stopped=h.close)
+    h.start()  # A successor is not accessible through the original command.
+    closed = owner.execute(cap.actor, lease, read, idempotency_key=None)
+    assert closed.state == "STOPPED" and closed.control_restored is False
+    assert closed.operation_id == first.operation_id
 
 
 def test_existing_worker_input_contract_accepts_exact_capability_and_local_evidence(cap):

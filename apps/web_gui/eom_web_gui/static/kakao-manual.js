@@ -23,7 +23,7 @@ function checked(value, bindingId, leaseId = null) {
 }
 
 export function createKakaoManual({document, api, explainError = () => "잠시 후 다시 확인해 주세요.",
-  schedule = setTimeout, unschedule = clearTimeout, now = Date.now, remoteViewEnabled = null}) {
+  schedule = setTimeout, unschedule = clearTimeout, now = Date.now, remoteViewEnabled = null, onViewerChange = null}) {
   let root, owner = null, active = false, binding = null, lease = null;
   let roles = new Set(), permissions = new Set(), generation = 0, timer = null, expiryTimer = null;
   let intent = null, busy = false, message = "", failed = false, frame = null;
@@ -72,13 +72,14 @@ export function createKakaoManual({document, api, explainError = () => "잠시 �
       frame.src = "/studio/admin/remote/vnc.html"; frame.referrerPolicy = "no-referrer";
       frame.setAttribute("sandbox", "allow-scripts allow-same-origin"); nodes.viewport.append(frame);
     }
+    onViewerChange?.(view ? current : null);
     nodes.unavailable.hidden = viewEnabled || !current?.ready;
     if (available() && current?.ready && !expired) {
       const token = generation;
       expiryTimer = schedule(() => { expiryTimer = null; if (live(token)) { render(); scheduleNext(); } }, Math.max(1, Date.parse(current.expires_at) - now()));
     }
   }
-  function install(container) {
+  function install(container, controls = null) {
     if (root) return; root = container; root.classList.add("kakao-manual"); root.setAttribute("aria-label", "카카오 로그인");
     nodes.status = node("p", undefined, "form-message"); nodes.status.setAttribute("role", "status"); nodes.status.setAttribute("aria-live", "polite");
     const actions = node("div", undefined, "kakao-actions"), header = node("div", undefined, "kakao-panel-header");
@@ -90,7 +91,7 @@ export function createKakaoManual({document, api, explainError = () => "잠시 �
     header.append(node("h2", "카카오 로그인"), actions);
     nodes.detail = node("p", undefined, "muted-label"); nodes.viewport = node("div", undefined, "kakao-manual-viewport");
     nodes.unavailable = node("p", "서버의 원격 화면 연결이 아직 활성화되지 않았습니다. 카카오 로그인 완료로 처리하지 않습니다.", "form-message");
-    root.replaceChildren(header, nodes.status, nodes.detail, nodes.unavailable, nodes.viewport); render();
+    root.replaceChildren(header, nodes.status, nodes.detail, nodes.unavailable, ...(controls ? [controls] : []), nodes.viewport); render();
   }
   function accept(value, expectedLease = null) {
     const next = checked(value, binding.source_binding_id, expectedLease);

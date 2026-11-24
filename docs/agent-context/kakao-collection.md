@@ -60,6 +60,22 @@ MANUAL 전용 `manual_driver.py`는 원격 크롬을 열 때 공식 파트너센
 AUTO 분기, 기존 인증 프로필, 프로필 잠금과 수집 권한은 바꾸지 않는다.
 worker command/task·source admission·상위 run 완료는 별도 경계다.
 
+### 같은 원격 창에서 한 방 수집
+
+[설계](../architecture/KAKAO_SUPERVISED_ROOM_READ.md)와 `supervised-room/1.0`,
+`catalog-kakao-supervised/1.0`을 확인한다. `kakao_supervised_service.py`는 기존 Manual
+owner·방 근거를 검사하고, `kakao_supervised_control.py`는 같은 browser lock 아래 시작과
+중지 기록을 한 번 발행한다. `manual_driver.py`의 `SupervisedRoomDriver`만 이미 열린 방의
+고정 다운로드를 실행한다. `remote_input.py`는 실제 화면은 유지하되 키·마우스·붙여넣기를
+일시 차단하고 원래 설정을 확인해 복귀한다. 안전한 복귀를 확인하지 못한 경우에만 정확한
+브라우저 실행을 종료한다. 슬롯 수나 GPU와 관련이 없다.
+
+Studio의 `kakao-supervised-room.js`는 위 원격 viewer를 교체하지 않는다. 수신 영수증은
+기존 `kakao_download_inputs.py`를 사용한다. 출처 미확정 사진은 수동 수신물로 보관하고
+확정 사진에 넣지 않는다. `FILES_RECEIVED`는 원본 수락·전체 방 수집·PDF 성공이 아니다.
+같은 요청 재조회와 실제 종료는 새 브라우저/수집을 시작하지 않는다. 기본 비활성이고
+운영 증거는 별도 체크포인트를 본다.
+
 `kakao_collection_attempt_service.py`는 실제 RUNNING epoch와 기존 room task에 최초
 attempt/command/snapshot identity를 한 번 예약한다. 기존 Artifact의 command/inventory와
 canonical capability를 읽고 late 권한/fence를 재검사해 고정한다. 결과 proof를 수락해도

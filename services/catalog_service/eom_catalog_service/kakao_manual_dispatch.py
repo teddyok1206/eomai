@@ -31,6 +31,8 @@ from eom_catalog_contracts.kakao_manual_rpc import (
     parse_kakao_manual_reply,
     parse_kakao_manual_request,
 )
+from eom_catalog_contracts.kakao_supervised import OPERATION as SUPERVISED_OPERATION
+from eom_catalog_contracts.kakao_supervised import KakaoSupervisedReply, KakaoSupervisedRequest
 from eom_identifiers import canonical_json_bytes
 from eom_operator_identity import ActorContext, ActorSource, ActorType
 from jsonschema.exceptions import ValidationError as SchemaError
@@ -40,6 +42,7 @@ from .kakao_archive_authorization import KakaoArchiveError
 
 if TYPE_CHECKING:
     from .kakao_manual_service import KakaoManualService
+    from .kakao_supervised_service import KakaoSupervisedRoomService
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,12 +50,59 @@ class KakaoManualApplication:
     service: KakaoManualService
     observe_profile: Callable[[], KakaoManualFreshProfile]
     observe_runtime: Callable[[KakaoManualIntent], KakaoManualRuntimeObservation]
+    supervised: KakaoSupervisedRoomService | None = None
+
+
+def _dispatch_supervised(
+    application: KakaoManualApplication | None, value: dict[str, object]
+) -> bytes:
+    request_id = "invalid-request"
+    with suppress(ValueError):
+        request_id = TypeAdapter(RequestId).validate_python(value.get("request_id"))
+    try:
+        request = KakaoSupervisedRequest.model_validate(value)
+    except (ValueError, SchemaError):
+        code = "KAKAO_ARCHIVE_REQUEST_INVALID"
+    else:
+        if application is None or application.supervised is None:
+            code = "CATALOG_APPLICATION_UNAVAILABLE"
+        else:
+            actor = ActorContext(
+                actor_type=ActorType.OPERATOR,
+                operator_id=request.actor_id,
+                session_id=request.session_id,
+                request_id=request.request_id,
+                authentication_time=request.authentication_time,
+                permissions=frozenset(),
+                source=ActorSource.APPLICATION_API,
+            )
+            try:
+                result = application.supervised.execute(
+                    actor,
+                    request.lease_id,
+                    request.command,
+                    idempotency_key=request.idempotency_key,
+                )
+                reply = KakaoSupervisedReply(request_id=request_id, status="OK", result=result)
+                reply.verify_request(request)
+            except KakaoArchiveError as error:
+                code = error.code
+            except (ValueError, SchemaError):
+                code = "KAKAO_ARCHIVE_RESULT_INVALID"
+            except Exception:
+                code = "CATALOG_APPLICATION_INTERNAL_ERROR"
+            else:
+                return canonical_json_bytes(reply.model_dump(mode="json")) + b"\n"
+    reply = KakaoSupervisedReply(request_id=request_id, status="ERROR", error_code=code)
+    return canonical_json_bytes(reply.model_dump(mode="json")) + b"\n"
 
 
 def dispatch_kakao_manual(
     application: KakaoManualApplication | None, value: dict[str, object]
 ) -> bytes:
     raw_operation = value.get("operation")
+    if raw_operation == SUPERVISED_OPERATION:
+        return _dispatch_supervised(application, value)
     if not isinstance(raw_operation, str) or raw_operation not in KAKAO_MANUAL_OPERATIONS:
         raise ValueError("KAKAO_ARCHIVE_REQUEST_INVALID")
     operation = cast(KakaoManualOperation, raw_operation)

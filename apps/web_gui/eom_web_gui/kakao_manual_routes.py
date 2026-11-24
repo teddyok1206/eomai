@@ -10,8 +10,14 @@ from eom_kakao_archive_contracts.kakao_remote import (
     RemoteTransportPolicy,
     validate_remote_transport,
 )
-from fastapi import Depends, FastAPI, Header, Path, Request, Response
-from pydantic import ValidationError
+from eom_kakao_archive_contracts.supervised_room import SupervisedOperationId, SupervisedRoomId
+from eom_kakao_archive_contracts.supervised_view import (
+    ReadSupervisedRoom,
+    StartSupervisedRoom,
+    StopSupervisedRoom,
+)
+from fastapi import Depends, FastAPI, Header, Path, Query, Request, Response
+from pydantic import Field, ValidationError
 
 from eom_web_gui.contracts import StudioIdempotencyKey
 from eom_web_gui.gateways import ApplicationGateway, GatewayError
@@ -19,6 +25,7 @@ from eom_web_gui.kakao_manual_contracts import ManualCommand, ManualEnd, ManualS
 from eom_web_gui.sessions import KakaoManualPointer, WebSession, utc_now
 
 LeaseId = Annotated[str, Path(pattern=r"^kakaoremotelease_[0-9a-f]{32}$")]
+RoomCommand = Annotated[StartSupervisedRoom | StopSupervisedRoom, Field(discriminator="action")]
 
 
 def _snapshot(
@@ -133,6 +140,34 @@ def install_kakao_manual_routes(
         _remember(session, result, generation, previous)
         response.headers["Cache-Control"] = "no-store"
         response.headers["ETag"] = f'"v{result.resource_version}"'
+        return result.model_dump(mode="json")
+
+    @app.get(prefix + "/{lease_id}/room-read")
+    async def room_read_status(
+        response: Response,
+        lease_id: LeaseId,
+        session: Annotated[WebSession, Depends(require_session)],
+        room_id: Annotated[SupervisedRoomId, Query()],
+        operation_id: Annotated[SupervisedOperationId | None, Query()] = None,
+    ) -> dict[str, object]:
+        result = await gateway.kakao_supervised_room(
+            session, lease_id, ReadSupervisedRoom(room_id=room_id, operation_id=operation_id)
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return result.model_dump(mode="json")
+
+    @app.post(prefix + "/{lease_id}/room-read")
+    async def room_read_command(
+        response: Response,
+        lease_id: LeaseId,
+        body: RoomCommand,
+        session: Annotated[WebSession, Depends(require_csrf)],
+        idempotency_key: Annotated[StudioIdempotencyKey, Header(alias="Idempotency-Key")],
+    ) -> dict[str, object]:
+        if not remote_transport_policy:
+            raise GatewayError(status=503, code="KAKAO_ARCHIVE_REMOTE_RUNTIME_UNAVAILABLE")
+        result = await gateway.kakao_supervised_room(session, lease_id, body, idempotency_key)
+        response.headers["Cache-Control"] = "no-store"
         return result.model_dump(mode="json")
 
     @app.post(prefix + "/{lease_id}/commands")

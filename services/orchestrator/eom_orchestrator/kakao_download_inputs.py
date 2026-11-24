@@ -19,6 +19,7 @@ from eom_kakao_archive_contracts.manual_observation import (
     ManualPageObservation,
 )
 from eom_kakao_archive_contracts.render import canonical_bytes, sha256
+from eom_kakao_archive_contracts.supervised_room import SUPERVISED_SLOT_LIMIT, supervised_file_key
 
 from .kakao_runtime_os import KakaoRuntimeOsError, protected_directory, read_protected
 
@@ -244,6 +245,11 @@ def list_kakao_download_ids(
             raise KakaoDownloadInputError("KAKAO_DOWNLOAD_FENCE_STALE")
         values = []
         truncated = False
+        metadata = {"run.json", ".incoming"} | {
+            supervised_file_key(fence, slot) + suffix
+            for slot in range(1, SUPERVISED_SLOT_LIMIT + 1)
+            for suffix in (".claim.json", ".result.json", ".result.next")
+        }
         with (
             protected_directory(run, owners=owners) as descriptor,
             os.scandir(descriptor) as entries,
@@ -254,7 +260,7 @@ def list_kakao_download_ids(
                     break
                 if _CAPTURE_ID.fullmatch(entry.name):
                     values.append(entry.name)
-                elif entry.name != "run.json":
+                elif entry.name not in metadata:
                     truncated = True  # Unknown entries are never interpreted as room evidence.
         return tuple(sorted(values)), truncated
     except FileNotFoundError:

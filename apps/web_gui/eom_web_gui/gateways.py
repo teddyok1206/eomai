@@ -15,6 +15,11 @@ from typing import Any, Literal, Protocol
 from urllib.parse import quote
 
 import httpx
+from eom_kakao_archive_contracts.supervised_view import (
+    KakaoSupervisedCommand,
+    KakaoSupervisedView,
+    ReadSupervisedRoom,
+)
 
 from eom_web_gui.chat_grounding_contracts import (
     ChatGroundedTurnSubmission,
@@ -613,6 +618,14 @@ class ApplicationGateway(Protocol):
     ) -> ManualMutation: ...
 
     async def kakao_manual_read(self, session: WebSession, lease_id: str) -> ManualSession: ...
+
+    async def kakao_supervised_room(
+        self,
+        session: WebSession,
+        lease_id: str,
+        command: KakaoSupervisedCommand,
+        idempotency_key: str | None = None,
+    ) -> KakaoSupervisedView: ...
 
     async def kakao_manual_authorize(self, session: WebSession, lease_id: str) -> None: ...
 
@@ -1809,6 +1822,39 @@ class HttpApplicationGateway:
             if result.lease_id != lease_id:
                 raise ValueError("different manual lease")
             return result
+        except ValueError as error:
+            raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
+
+    async def kakao_supervised_room(
+        self,
+        session: WebSession,
+        lease_id: str,
+        command: KakaoSupervisedCommand,
+        idempotency_key: str | None = None,
+    ) -> KakaoSupervisedView:
+        path = f"/api/v1/kakao-archive/manual-sessions/{quote(lease_id, safe='')}/room-read"
+        if isinstance(command, ReadSupervisedRoom):
+            response = await self._authorized(
+                session,
+                "GET",
+                path,
+                params={"room_id": command.room_id, "operation_id": command.operation_id},
+            )
+        else:
+            if idempotency_key is None:
+                raise GatewayError(status=422, code="KAKAO_ARCHIVE_REQUEST_INVALID")
+            response = await self._authorized(
+                session,
+                "POST",
+                path,
+                json=command.model_dump(mode="json"),
+                headers={"Idempotency-Key": idempotency_key},
+                timeout=36.0,
+            )
+        try:
+            return KakaoSupervisedView.model_validate(self._data(response)).verify_scope(
+                lease_id, command
+            )
         except ValueError as error:
             raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
 
