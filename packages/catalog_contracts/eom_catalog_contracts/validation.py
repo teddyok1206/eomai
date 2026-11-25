@@ -2935,6 +2935,12 @@ CATALOG_SCHEMA_RESOURCES: Mapping[str, CatalogSchemaResource] = MappingProxyType
             "1.0",
             "sha256:6b3e0bff6435827b322337f5c8a48e920c3fffc149e4e047e71374ededb28745",
         ),
+        "past-exam-notion-unit-review": CatalogSchemaResource(
+            "schemas/curriculum/past-exam-notion-unit-review-v1.schema.json",
+            "resources/curriculum/past-exam-notion-unit-review-v1.schema.json",
+            "1.0",
+            "sha256:d1a94427d9a2c829cfd3da4bf67f9d87421ca78fe536be3267569fd4e68e4e94",
+        ),
         "eom-guidance-markdown-control": CatalogSchemaResource(
             "schemas/guidance/eom-guidance-markdown-control-v1.schema.json",
             "resources/guidance/eom-guidance-markdown-control-v1.schema.json",

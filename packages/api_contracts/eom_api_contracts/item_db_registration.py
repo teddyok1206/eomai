@@ -1,6 +1,6 @@
 """DB-specific registration views; source category is independent of approval."""
 
-from typing import Literal
+from typing import Literal, Self
 
 from eom_catalog_contracts.material_item_lineage import MaterialImportedItemMetadata
 from eom_catalog_contracts.material_native_files import MaterialImportedNativeItemMetadata
@@ -9,6 +9,7 @@ from pydantic import Field, model_validator
 
 from eom_api_contracts.common import ApiModel
 from eom_api_contracts.external_item_db import ExternalItemDbEntryView
+from eom_api_contracts.item_bank import ProductionItemCandidateViewContract
 
 ApprovalState = Literal[
     "UNREGISTERED", "DRAFT", "IN_REVIEW", "APPROVED", "REJECTED", "SUPERSEDED", "RETIRED"
@@ -59,3 +60,25 @@ class MaterialNativeItemDbEntryView(ApiModel):
 
 
 type MaterialDbEntryView = MaterialItemDbEntryView | MaterialNativeItemDbEntryView
+
+
+class PastExamOriginalUnitView(ApiModel):
+    source_revision_id: str = Field(pattern=r"^extitemrev_[0-9a-f]{32}$")
+    observation_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    major_unit: str = Field(min_length=1, max_length=255)
+    middle_unit: str = Field(min_length=1, max_length=255)
+    reviewed: bool
+
+
+class PastExamItemDbEntryView(ApiModel):
+    """DB-only unit preference; the production candidate's Graph is unchanged."""
+
+    schema_version: Literal["past-exam-item-db-entry/1.0"] = "past-exam-item-db-entry/1.0"
+    candidate: ProductionItemCandidateViewContract
+    original_unit: PastExamOriginalUnitView | None
+
+    @model_validator(mode="after")
+    def has_exam_occurrence(self) -> Self:
+        if self.candidate.source_class != "PAST_EXAM":
+            raise ValueError("past exam DB entry has no examination occurrence")
+        return self

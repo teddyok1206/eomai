@@ -112,8 +112,14 @@ async function api(path, options = {}) {
   if (path.startsWith('/item-db/graph-items?')) {
     const params = new URL('https://fixture' + path).searchParams;
     if (params.has('item_number') && params.get('item_number') !== '17') return {values: [], has_more: false, next_cursor: null};
+    const pastExam = params.get('source_class') === 'PAST_EXAM';
     return {values: [{...graph, source_class: params.get('source_class'),
-      past_exam_context: params.get('source_class') === 'PAST_EXAM' ? graph.past_exam_context : null}], has_more: false, next_cursor: null};
+      past_exam_context: pastExam ? graph.past_exam_context : null,
+      ...(pastExam ? {past_exam_units: {original: fixture.noPastExamOriginalUnit ? null : {
+        major_unit: '변화와 다양성', middle_unit: '지질 시대의 환경과 생물',
+        reviewed: fixture.pastExamUnitReviewed === true,
+      }}} : {}),
+    }], has_more: false, next_cursor: null};
   }
   if (path.includes('/preview?')) return {sha256: 'sha256:' + 'a'.repeat(64)};
   if (path.startsWith('/item-db/external-sources/')) {
@@ -463,6 +469,22 @@ try {
   assert.match(pastQuery, /item_number=17/);
   await rows.first().getByRole("button").press("Enter");
   assert.match(await page.locator("#item-db-detail").innerText(), /합성 시험 17번/);
+  let examUnit = page.locator("#item-db-detail .item-db-original-unit");
+  assert.match(await examUnit.innerText(), /변화와 다양성 → 지질 시대의 환경과 생물/);
+  assert.match(await examUnit.innerText(), /원본 분류 · 노션/);
+  assert.doesNotMatch(await examUnit.innerText(), /풀이 분석/);
+  await page.evaluate(() => { dbFixture.pastExamUnitReviewed = true; });
+  await page.locator("#item-db-search").click();
+  await rows.first().getByRole("button").press("Enter");
+  assert.match(await examUnit.innerText(), /원본 분류 · 검수 반영/);
+  await page.evaluate(() => { dbFixture.pastExamUnitReviewed = false; });
+  await page.evaluate(() => { dbFixture.noPastExamOriginalUnit = true; });
+  await page.locator("#item-db-search").click();
+  await rows.first().getByRole("button").press("Enter");
+  examUnit = page.locator("#item-db-detail .item-db-original-unit");
+  assert.match(await examUnit.innerText(), /풀이 분석에서 연결한 단원/);
+  assert.doesNotMatch(await examUnit.innerText(), /원본 분류 · 노션/);
+  await page.evaluate(() => { dbFixture.noPastExamOriginalUnit = false; });
   assert.equal(await page.getByRole("button", {name: "1:1 기출변형", exact: true}).count(), 0);
   await page.getByRole("button", {name: "변형 목록에 담기", exact: true}).click();
   await page.getByRole('button', {name: /합성 변형 목록.*1문항/u}).click();
@@ -758,10 +780,18 @@ try {
   await page.evaluate(path => {window.dbFixture.sourceReadFailed = false; window.dbFixture.hold = path; window.dbFixture.release = null;}, originalRead);
   await openRegistered();
   await page.waitForFunction(() => typeof window.dbFixture.release === 'function');
-  await page.evaluate(() => window.dbFixture.controller.openGraph(window.dbFixture.graph));
+  await page.evaluate(() => {
+    window.dbFixture.noPastExamOriginalUnit = true;
+    window.dbFixture.controller.openGraph(window.dbFixture.graph);
+  });
+  await page.waitForFunction(() => document.querySelector('.item-db-original-unit')?.textContent.includes('풀이 분석'));
   await page.evaluate(() => window.dbFixture.release());
-  assert.match(await page.locator('.item-db-original-unit').innerText(), /정보 없음/u);
-  assert.doesNotMatch(await page.locator('#item-db-detail').innerText(), /지질 시대의 환경과 생물|물질의 규칙성/u);
+  assert.match(await page.locator('.item-db-original-unit').innerText(), /풀이 분석/u);
+  assert.doesNotMatch(await page.locator('#item-db-detail').innerText(), /지질 시대의 환경과 생물/u);
+  const pastUnitRead = await page.evaluate(() => window.dbFixture.calls.findLast(call =>
+    call.path.startsWith('/item-db/graph-items?') && call.path.includes('manifest_sha256')).path);
+  assert.match(pastUnitRead, /source_class=PAST_EXAM&item_revision_id=itemrev_c{32}&manifest_sha256=sha256%3Ad{64}$/u);
+  await page.evaluate(() => {window.dbFixture.noPastExamOriginalUnit = false;});
 
   await page.evaluate(() => {window.dbFixture.allowSource = false; window.dbFixture.controller.open();});
   await page.waitForFunction(() => document.querySelector('#item-db-source').value === 'PAST_EXAM');

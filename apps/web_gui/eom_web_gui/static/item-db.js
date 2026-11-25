@@ -543,6 +543,44 @@ export function createItemDb({document, api, openRegisteredItem, canVary = () =>
     }
   }
 
+  function renderPastExamUnit(entry, section) {
+    const original = entry.past_exam_units.original;
+    const values = original
+      ? [original.major_unit, original.middle_unit]
+      : entry.curriculum_units.map(unit => unit.label);
+    section.querySelector("p").textContent = values.join(original ? " → " : " · ") || "소속 단원 정보 없음";
+    const source = !original ? "풀이 분석에서 연결한 단원"
+      : original.reviewed ? "원본 분류 · 검수 반영" : "원본 분류 · 노션";
+    section.append(node(document, "small", "muted", source));
+  }
+
+  async function loadPastExamUnit(entry, section) {
+    if (entry.past_exam_units) {
+      renderPastExamUnit(entry, section);
+      return;
+    }
+    // A saved similarity result has an exact Item pin, not a current original-unit read.
+    const request = detailSequence;
+    section.querySelector("p").textContent = "소속 단원을 불러오는 중입니다.";
+    try {
+      const page = await api(`/item-db/graph-items?${new URLSearchParams({
+        source_class: "PAST_EXAM", item_revision_id: entry.item_revision_id,
+        manifest_sha256: entry.item_manifest_sha256,
+      })}`);
+      if (request !== detailSequence) return;
+      const [resolved] = page.values;
+      if (!resolved?.past_exam_units || page.values.length !== 1
+        || resolved.item_revision_id !== entry.item_revision_id
+        || resolved.item_manifest_sha256 !== entry.item_manifest_sha256) {
+        throw new Error("현재 기출 분류를 확인할 수 없습니다.");
+      }
+      renderPastExamUnit(resolved, section);
+    } catch {
+      if (request !== detailSequence) return;
+      section.querySelector("p").textContent = "소속 단원을 확인하지 못했습니다.";
+    }
+  }
+
   function openGraphDetail(entry, row) {
     detailSequence++;
     selectItem("GRAPH_ITEM", entry);
@@ -558,7 +596,8 @@ export function createItemDb({document, api, openRegisteredItem, canVary = () =>
       ] : []),
       ["HWPX 조립", "제작 시 확인"],
     ], "item-db-detail-summary"));
-    loadOriginalUnit(entry, units);
+    if (entry.source_class === "PAST_EXAM") loadPastExamUnit(entry, units);
+    else loadOriginalUnit(entry, units);
     const button = node(document, "button", "button secondary", "문항 미리보기");
     button.type = "button";
     button.addEventListener("click", () => openRegisteredItem(entry));

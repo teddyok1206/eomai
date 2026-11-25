@@ -76,6 +76,8 @@ from eom_api_contracts.item_db_registration import (
     MaterialDbEntryView,
     MaterialItemDbEntryView,
     MaterialNativeItemDbEntryView,
+    PastExamItemDbEntryView,
+    PastExamOriginalUnitView,
 )
 from eom_api_contracts.item_variation_lists import ItemVariationTarget
 from eom_api_contracts.items import (
@@ -172,6 +174,10 @@ from eom_catalog_service.models import (
     ItemRevisionRecord,
     UsagePlanRecord,
     UsageRecord,
+)
+from eom_catalog_service.past_exam_original_units import (
+    PastExamOriginalUnits,
+    read_past_exam_original_units,
 )
 from eom_hwpx_manager.models import HwpxApplicationBuildRecord
 from eom_identifiers import canonical_json_bytes, content_sha256
@@ -1088,6 +1094,70 @@ class QueryAdapter:
                 more,
             )
 
+    def past_exam_db_entries(
+        self,
+        *,
+        source_read_permitted: bool,
+        curriculum_unit_key: str | None,
+        administration_year: int | None,
+        administration_month: int | None,
+        item_number: int | None,
+        approval_state: str | None,
+        usage_filter: ContentUsageFilter | None,
+        limit: int,
+        cursor: str | None,
+        exact_item: tuple[str, str] | None = None,
+    ) -> PageResult[PastExamItemDbEntryView]:
+        with self.sessions() as session:
+            snapshot_id = self._current_assessment_snapshot_id(session)
+            if snapshot_id is None:
+                return PageResult((), None, False)
+            original = read_past_exam_original_units(
+                session, snapshot_id, source_read_permitted=source_read_permitted
+            )
+        page = self.production_item_candidates(
+            curriculum_unit_key=curriculum_unit_key,
+            source_class="PAST_EXAM",
+            content_profile=None,
+            eligible=None,
+            item_type_key=None,
+            difficulty_band=None,
+            limit=limit,
+            cursor=cursor,
+            administration_year=administration_year,
+            administration_month=administration_month,
+            item_number=item_number,
+            selected_revision_id=exact_item[0] if exact_item else None,
+            approval_state=approval_state,
+            usage_filter=usage_filter,
+            _past_exam_units=original,
+        )
+        entries = []
+        for candidate in page.data:
+            if exact_item is not None and candidate.item_manifest_sha256 != exact_item[1]:
+                raise ApiError(
+                    409,
+                    "ITEM_DB_PAST_EXAM_PIN_MISMATCH",
+                    "Past exam revision changed",
+                    "The selected Item manifest does not match the requested revision.",
+                )
+            unit = original.by_analysis.get(candidate.analysis_run_id)
+            entries.append(
+                PastExamItemDbEntryView(
+                    candidate=candidate,
+                    original_unit=PastExamOriginalUnitView(
+                        source_revision_id=unit.source_revision_id,
+                        observation_sha256=unit.observation_sha256,
+                        major_unit=unit.major_unit,
+                        middle_unit=unit.middle_unit,
+                        reviewed=unit.reviewed,
+                    )
+                    if unit is not None
+                    else None,
+                )
+            )
+        return PageResult(tuple(entries), page.next_cursor, page.has_more)
+
     def production_item_candidates(
         self,
         *,
@@ -1106,6 +1176,7 @@ class QueryAdapter:
         selected_revision_id: str | None = None,
         approval_state: str | None = None,
         usage_filter: ContentUsageFilter | None = None,
+        _past_exam_units: PastExamOriginalUnits | None = None,
     ) -> PageResult[ProductionItemCandidateViewContract]:
         """List Graph-accepted Item revisions without inventing examination placement data."""
 
@@ -1122,11 +1193,20 @@ class QueryAdapter:
             **({"usage_filter": usage_filter.model_dump(mode="json")} if usage_filter else {}),
             **({"selected_revision_id": selected_revision_id} if selected_revision_id else {}),
             **({"approval_state": approval_state} if approval_state else {}),
+            **(
+                {"original_curriculum_sha256": _past_exam_units.cursor_sha256()}
+                if _past_exam_units is not None
+                else {}
+            ),
         }
         expected_units = integrated_science_curriculum_units()
         expected_by_id = {unit.curriculum_unit_id: unit for unit in expected_units}
         with self.sessions() as session:
-            snapshot_id = self._current_assessment_snapshot_id(session)
+            snapshot_id = (
+                _past_exam_units.snapshot_id
+                if _past_exam_units is not None
+                else self._current_assessment_snapshot_id(session)
+            )
             if snapshot_id is None:
                 return PageResult((), None, False)
             snapshot = session.get(KnowledgeGraphSnapshotRecord, snapshot_id)
@@ -1316,7 +1396,17 @@ class QueryAdapter:
                     )
                     .exists()
                 )
-                conditions.append(or_(direct_alignment, occurrence_alignment))
+                graph_alignment = or_(direct_alignment, occurrence_alignment)
+                if _past_exam_units is not None and _past_exam_units.by_analysis:
+                    key = KnowledgeSnapshotAnalysisRecord.analysis_run_id
+                    conditions.append(
+                        or_(
+                            key.in_(_past_exam_units.matching_analyses(curriculum_unit_key)),
+                            and_(key.not_in(tuple(_past_exam_units.by_analysis)), graph_alignment),
+                        )
+                    )
+                else:
+                    conditions.append(graph_alignment)
 
             statement = (
                 select(

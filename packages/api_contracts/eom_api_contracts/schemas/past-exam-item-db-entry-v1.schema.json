@@ -1,0 +1,36 @@
+{
+  "$id": "https://eom.local/schemas/api/past-exam-item-db-entry-v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "past-exam-item-db-entry/1.0"},
+    "candidate": {
+      "allOf": [
+        {"oneOf": [
+          {"$ref": "production-item-candidate-v1.schema.json"},
+          {"$ref": "production-item-candidate-v2.schema.json"}
+        ]},
+        {"properties": {"source_class": {"const": "PAST_EXAM"}}}
+      ]
+    },
+    "original_unit": {
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source_revision_id": {"type": "string", "pattern": "^extitemrev_[0-9a-f]{32}$"},
+            "observation_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "major_unit": {"type": "string", "minLength": 1, "maxLength": 255},
+            "middle_unit": {"type": "string", "minLength": 1, "maxLength": 255},
+            "reviewed": {"type": "boolean"}
+          },
+          "required": ["source_revision_id", "observation_sha256", "major_unit", "middle_unit", "reviewed"]
+        }
+      ]
+    }
+  },
+  "required": ["schema_version", "candidate", "original_unit"],
+  "type": "object"
+}

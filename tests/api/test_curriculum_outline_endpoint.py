@@ -11,7 +11,11 @@ from eom_api.routers.curriculum import (
     integrated_science_editorial_outline,
     integrated_science_graph_capability,
 )
-from eom_api.routers.item_bank import item_bank_entries, production_item_candidates
+from eom_api.routers.item_bank import (
+    item_bank_entries,
+    past_exam_item_db_entries,
+    production_item_candidates,
+)
 from eom_api.services.query_adapter import QueryAdapter, _production_content_profile
 from eom_api_contracts import (
     AssessmentItemOccurrenceViewV2,
@@ -23,6 +27,8 @@ from eom_catalog_contracts import (
     INTEGRATED_SCIENCE_EDITORIAL_OUTLINE_SHA256,
     IntegratedScienceEditorialOutline,
 )
+from eom_catalog_service.past_exam_original_units import NotionPastExamUnit, PastExamOriginalUnits
+from eom_operator_identity import PermissionKey
 from fastapi import Request
 from fastapi.testclient import TestClient
 from sqlalchemy.dialects import postgresql
@@ -62,6 +68,9 @@ def test_curriculum_outline_endpoint_is_authenticated_and_author_permissioned() 
         production_operation = app.openapi()["paths"][PRODUCTION_CANDIDATES_PATH]["get"]
         assert production_operation["operationId"] == "production_item_candidate_list"
         assert production_operation["x-eom-permission"] == "item:read"
+        assert app.openapi()["paths"]["/api/v1/item-db/past-exams"]["get"]["x-eom-permission"] == (
+            "item:read"
+        )
         content_profile_parameter = next(
             row for row in production_operation["parameters"] if row["name"] == "content_profile"
         )
@@ -342,6 +351,7 @@ def test_production_candidate_route_forwards_server_owned_capability_filters() -
     )
     response = production_item_candidates(
         request,
+        usage_filter=None,
         curriculum_unit_key="eom.is.middle.3-3",
         source_class="APPROVED_ITEM",
         content_profile="CONTENT_TEAM_ITEM_CONTENT_V3",
@@ -426,6 +436,96 @@ def test_production_candidate_exam_filters_use_the_graph_occurrence_index() -> N
         "assessment_item_occurrence_references.analysis_run_id = "
         "knowledge_snapshot_analyses.analysis_run_id"
     ) in sql
+
+
+def test_past_exam_db_forwards_exact_item_and_respects_source_read_permission() -> None:
+    from unittest.mock import Mock
+
+    queries = Mock()
+    queries.past_exam_db_entries.return_value = SimpleNamespace(
+        data=(), next_cursor=None, has_more=False
+    )
+    request = cast(
+        Request,
+        SimpleNamespace(
+            state=SimpleNamespace(request_context=SimpleNamespace(request_id="req_past_db")),
+            app=SimpleNamespace(state=SimpleNamespace(services=SimpleNamespace(queries=queries))),
+        ),
+    )
+    for permitted in (frozenset(), frozenset({PermissionKey.CONTENT_INTAKE_READ})):
+        past_exam_item_db_entries(
+            request,
+            cast(Any, SimpleNamespace(permissions=permitted)),
+            usage_filter=None,
+            curriculum_unit_key=None,
+            administration_year=None,
+            administration_month=None,
+            item_number=None,
+            approval_state=None,
+            item_revision_id="itemrev_" + "a" * 32,
+            manifest_sha256="sha256:" + "b" * 64,
+            limit=1,
+            cursor=None,
+        )
+        kwargs = queries.past_exam_db_entries.call_args.kwargs
+        assert kwargs["source_read_permitted"] is bool(permitted)
+        assert kwargs["exact_item"] == ("itemrev_" + "a" * 32, "sha256:" + "b" * 64)
+
+
+def test_original_past_exam_units_take_precedence_before_the_query_limit() -> None:
+    from unittest.mock import MagicMock, Mock
+
+    session = Mock()
+    session.execute.return_value.all.return_value = ()
+    session.scalars.return_value = ()
+    query = object.__new__(QueryAdapter)
+    query.sessions = MagicMock()
+    query.sessions.return_value.__enter__.return_value = session
+    query._current_assessment_snapshot_id = Mock(return_value="graphrev_" + "1" * 32)
+    query._curriculum_descendant_node_ids = Mock(return_value=("node-graph-unit",))
+    units = PastExamOriginalUnits(
+        "graphrev_" + "1" * 32,
+        {
+            "matched-original": NotionPastExamUnit(
+                "extitemrev_" + "1" * 32,
+                "sha256:" + "2" * 64,
+                "시스템과 상호작용",
+                "중력장 내의 운동",
+                frozenset({"eom.is.middle.3-3"}),
+            ),
+            "conflicting-graph-unit": NotionPastExamUnit(
+                "extitemrev_" + "3" * 32,
+                "sha256:" + "4" * 64,
+                "시스템과 상호작용",
+                "충격량과 운동량",
+                frozenset({"eom.is.middle.3-4"}),
+            ),
+        },
+    )
+    kwargs = dict(
+        curriculum_unit_key="eom.is.middle.3-3",
+        source_class="PAST_EXAM",
+        content_profile=None,
+        eligible=None,
+        item_type_key=None,
+        difficulty_band=None,
+        limit=2,
+        cursor=None,
+    )
+    query.production_item_candidates(**kwargs, _past_exam_units=units)
+    scope = session.execute.call_args.args[0].compile(
+        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+    )
+    sql = str(scope).replace("\n", " ")
+    assert "analysis_run_id IN ('matched-original')" in sql
+    assert "analysis_run_id NOT IN ('matched-original', 'conflicting-graph-unit')" in sql
+    assert "ALIGNS_WITH_CURRICULUM" in sql and "LIMIT 3" in sql
+    query.production_item_candidates(**kwargs)
+    shared_sql = str(session.execute.call_args.args[0])
+    assert "conflicting-graph-unit" not in shared_sql
+    assert "ALIGNS_WITH_CURRICULUM" in str(
+        session.execute.call_args.args[0].compile(compile_kwargs={"literal_binds": True})
+    )
 
 
 def test_production_candidate_query_classifies_v3_only_by_the_exact_pointer_family() -> None:

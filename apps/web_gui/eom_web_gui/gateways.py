@@ -1271,6 +1271,8 @@ class ApplicationGateway(Protocol):
         approval_state: str | None = None,
         usage_state: str | None = None,
         usage_year: int | None = None,
+        item_revision_id: str | None = None,
+        manifest_sha256: str | None = None,
     ) -> GraphItemDbPage: ...
 
     async def external_item_db_entries(
@@ -6442,21 +6444,35 @@ class HttpApplicationGateway:
         approval_state: str | None = None,
         usage_state: str | None = None,
         usage_year: int | None = None,
+        item_revision_id: str | None = None,
+        manifest_sha256: str | None = None,
     ) -> GraphItemDbPage:
         if source_class not in {"APPROVED_ITEM", "PAST_EXAM"}:
+            raise GatewayError(status=422, code="ITEM_DB_GRAPH_SOURCE_INVALID")
+        is_past_exam = source_class == "PAST_EXAM"
+        if (item_revision_id is None) != (manifest_sha256 is None) or (
+            item_revision_id is not None and not is_past_exam
+        ):
             raise GatewayError(status=422, code="ITEM_DB_GRAPH_SOURCE_INVALID")
         response = await self._authorized(
             session,
             "GET",
-            "/api/v1/item-bank/production-candidates",
+            "/api/v1/item-db/past-exams"
+            if is_past_exam
+            else "/api/v1/item-bank/production-candidates",
             params={
-                "source_class": source_class,
+                **({} if is_past_exam else {"source_class": source_class}),
+                **(
+                    {"item_revision_id": item_revision_id, "manifest_sha256": manifest_sha256}
+                    if item_revision_id is not None
+                    else {}
+                ),
                 "curriculum_unit_key": curriculum_unit_key,
                 "administration_year": administration_year,
                 "administration_month": administration_month,
                 "item_number": item_number,
                 "approval_state": approval_state,
-                "limit": 50,
+                "limit": 1 if item_revision_id is not None else 50,
                 "cursor": cursor,
                 **({"usage_state": usage_state, "usage_year": usage_year} if usage_state else {}),
             },
@@ -6473,10 +6489,31 @@ class HttpApplicationGateway:
         ):
             raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID")
         try:
-            parsed = tuple(GraphItemDbEntry.model_validate(value) for value in values)
-        except ValueError as exc:
+            if is_past_exam:
+                if any(
+                    not isinstance(value, dict)
+                    or value.get("schema_version") != "past-exam-item-db-entry/1.0"
+                    for value in values
+                ):
+                    raise ValueError("past exam DB projection version differs")
+                parsed = tuple(
+                    GraphItemDbEntry.model_validate(
+                        value["candidate"]
+                        | {"past_exam_units": {"original": value["original_unit"]}}
+                    )
+                    for value in values
+                )
+            else:
+                parsed = tuple(GraphItemDbEntry.model_validate(value) for value in values)
+        except (KeyError, TypeError, ValueError) as exc:
             raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from exc
         if any(value.source_class != source_class for value in parsed):
+            raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID")
+        if item_revision_id is not None and any(
+            value.item_revision_id != item_revision_id
+            or value.item_manifest_sha256 != manifest_sha256
+            for value in parsed
+        ):
             raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID")
         return GraphItemDbPage(parsed, page.get("next_cursor"), page["has_more"])
 

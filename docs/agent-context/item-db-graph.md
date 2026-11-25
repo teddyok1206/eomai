@@ -95,10 +95,17 @@ AI는 EOM에서 생성한 문항이다. 분류에 승인 여부를 섞지 않는
 풀이보고서는 lineage를 통해 연결한다. Graph는 교과서·기출·창작·AI를 공통 개념/관계와
 출처 포인터로 잇는다. layer 구분은 분리된 독립 검색 DB를 만드는 근거가 아니다.
 
-DB 문항 정보의 소속 단원은 원본 Q/R만 표시한다. Graph 후보에서 열어도
+창작 DB 문항 정보의 소속 단원은 원본 Q/R만 표시한다. Graph 후보에서 열어도
 `item-db/registrations/{revision_id}/source`가 exact Item manifest와 등록 당시 source
 revision을 Catalog에서 조회한다. Graph 자동 연결 단원으로 빈 원본 값을 대신하지 않는다.
 원본 조회 권한·오류·정보 없음은 구분하며, Graph/임베딩 자체의 연결은 그대로 유지한다.
+
+기출 DB 조회는 `/item-db/past-exams`에서 시험 occurrence와 노션의 원 기출 분류를
+대조한다. 현재 목차의 Q/R 경로가 검증됐으면 그 경로로만 필터링하고, 없으면 기존 Graph
+단원을 보여준다. 공용 출제 후보 API와 유사도 점수는 이 표시 정책을 사용하지 않는다.
+목차가 달랐던 네 건과 번호가 오기된 한 건은 원본 workbook·매핑·행·A/Q/R이
+모두 일치할 때만 검수 결정을 사용한다.
+[기출 원본 단원 조회 설계](../architecture/PAST_EXAM_ORIGINAL_UNIT_DB_PROJECTION.md)를 참고한다.
 
 ## Map
 

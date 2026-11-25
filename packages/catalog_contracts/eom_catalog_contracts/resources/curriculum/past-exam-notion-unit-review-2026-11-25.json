@@ -1,0 +1,63 @@
+{
+  "schema_version": "past-exam-notion-unit-review/1.0",
+  "workbook_sha256": "sha256:2e04e7c0b6b3d507a846bb0a25b75e3313110595d8f399806fcbc087ad4be8fe",
+  "mapping_sha256": "sha256:a13555b5d3ff07e6fbc0c778824e69196587b4ac7e182fea5bec21bae732d849",
+  "outline_sha256": "sha256:f11389c8ab26c2bd5b93acf66fe92d30fea9c1d0bc7e6b91a6b6751fdccb5108",
+  "decisions": [
+    {
+      "row_number": 240,
+      "external_number": "11980",
+      "administration_year": 2021,
+      "administration_month": 6,
+      "item_number": 20,
+      "observed_item_number": "20",
+      "observed_major_unit": "물질과 규칙성",
+      "observed_middle_unit": "충격량과 운동량",
+      "selected_unit_key": "eom.is.middle.3-4"
+    },
+    {
+      "row_number": 244,
+      "external_number": "11727",
+      "administration_year": 2021,
+      "administration_month": 9,
+      "item_number": 7,
+      "observed_item_number": "7",
+      "observed_major_unit": "물질과 규칙성",
+      "observed_middle_unit": "생명 시스템의 기본 단위",
+      "selected_unit_key": "eom.is.middle.3-5"
+    },
+    {
+      "row_number": 304,
+      "external_number": "12187",
+      "administration_year": 2022,
+      "administration_month": 6,
+      "item_number": 2,
+      "observed_item_number": "2`",
+      "observed_major_unit": "시스템과 상호작용",
+      "observed_middle_unit": "중력장 내의 운동",
+      "selected_unit_key": "eom.is.middle.3-3"
+    },
+    {
+      "row_number": 482,
+      "external_number": "10328",
+      "administration_year": 2024,
+      "administration_month": 9,
+      "item_number": 5,
+      "observed_item_number": "5",
+      "observed_major_unit": "시스템과 상호작용",
+      "observed_middle_unit": "지각과 생명체 구성 물질의 규칙성",
+      "selected_unit_key": "eom.is.middle.2-5"
+    },
+    {
+      "row_number": 1090,
+      "external_number": "11251",
+      "administration_year": 2025,
+      "administration_month": 6,
+      "item_number": 23,
+      "observed_item_number": "23",
+      "observed_major_unit": "시스템과 상호작용",
+      "observed_middle_unit": "물과 탄소의 순환",
+      "selected_unit_key": "eom.is.middle.3-1"
+    }
+  ]
+}

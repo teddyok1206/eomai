@@ -1310,6 +1310,79 @@ async def test_graph_item_db_gateway_reuses_pinned_graph_candidates() -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("reviewed", [False, True, None])
+async def test_past_exam_gateway_uses_db_only_unit_choice_and_pins_exact_item(
+    reviewed: bool | None,
+) -> None:
+    from tests.web_gui.helpers import FakeGateway
+
+    session = _session()
+    fixture = await FakeGateway().graph_item_db_entries(
+        session, source_class="PAST_EXAM", curriculum_unit_key=None, cursor=None
+    )
+    candidate = fixture.values[0].model_dump(mode="json")
+    unit = (
+        {
+            "source_revision_id": "extitemrev_" + "1" * 32,
+            "observation_sha256": "sha256:" + "2" * 64,
+            "major_unit": "변화와 다양성",
+            "middle_unit": "지질 시대의 환경과 생물",
+            "reviewed": reviewed,
+        }
+        if reviewed is not None
+        else None
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/item-db/past-exams"
+        assert request.url.params["item_revision_id"] == candidate["item_revision_id"]
+        assert request.url.params["manifest_sha256"] == candidate["item_manifest_sha256"]
+        assert request.url.params["limit"] == "1"
+        return httpx.Response(
+            200,
+            json=_list(
+                [
+                    {
+                        "schema_version": "past-exam-item-db-entry/1.0",
+                        "candidate": candidate,
+                        "original_unit": unit,
+                    }
+                ]
+            ),
+        )
+
+    gateway = HttpApplicationGateway(
+        application_api_url="http://127.0.0.1:8765",
+        observability_url="http://127.0.0.1:8780",
+        timeout=1,
+        observability_access_token=None,
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        page = await gateway.graph_item_db_entries(
+            session,
+            source_class="PAST_EXAM",
+            curriculum_unit_key=None,
+            cursor=None,
+            item_revision_id=candidate["item_revision_id"],
+            manifest_sha256=candidate["item_manifest_sha256"],
+        )
+        (entry,) = page.values
+        assert entry.past_exam_units is not None
+        if reviewed is not None:
+            assert entry.past_exam_units.original is not None
+            assert entry.past_exam_units.original.model_dump(mode="json") == {
+                "major_unit": "변화와 다양성",
+                "middle_unit": "지질 시대의 환경과 생물",
+                "reviewed": reviewed,
+            }
+        else:
+            assert entry.past_exam_units.original is None
+    finally:
+        await gateway.close()
+
+
+@pytest.mark.anyio
 async def test_gateway_accepts_complete_application_hwpx_build_view() -> None:
     build_id = "hwpxbuild_" + "1" * 32
 

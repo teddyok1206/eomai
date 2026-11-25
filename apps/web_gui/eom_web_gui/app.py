@@ -1097,6 +1097,8 @@ def create_app(
             "UNREGISTERED", "DRAFT", "IN_REVIEW", "APPROVED", "REJECTED", "SUPERSEDED", "RETIRED"
         ]
         | None = Query(default=None),
+        item_revision_id: str | None = Query(default=None, pattern=r"^itemrev_[0-9a-f]{32}$"),
+        manifest_sha256: str | None = Query(default=None, pattern=r"^sha256:[0-9a-f]{64}$"),
     ) -> dict[str, object]:
         approval: _ItemDbApprovalFilter = (
             {"approval_state": approval_state} if approval_state else {}
@@ -1111,6 +1113,11 @@ def create_app(
             item_number=item_number,
             **approval,
             **_item_db_optional_filters(usage_state, usage_year),
+            **(
+                {"item_revision_id": item_revision_id, "manifest_sha256": manifest_sha256}
+                if item_revision_id is not None or manifest_sha256 is not None
+                else {}
+            ),
         )
         return {
             "values": tuple(value.model_dump(mode="json") for value in page.values),

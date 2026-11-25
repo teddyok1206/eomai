@@ -18,6 +18,7 @@ from eom_api_contracts.item_db_registration import (
     ApprovalState,
     CreativeItemDbEntryView,
     MaterialDbEntryView,
+    PastExamItemDbEntryView,
 )
 from eom_catalog_contracts.material_native_files import MaterialImportedNativeItemMetadata
 from eom_catalog_contracts.material_native_item_read import (
@@ -115,6 +116,52 @@ def material_item_db_entries(
         limit=limit,
         cursor=cursor,
         **({"usage_filter": usage_filter} if usage_filter else {}),
+    )
+    return many(
+        request, page.data, limit=limit, next_cursor=page.next_cursor, has_more=page.has_more
+    )
+
+
+@router.get(
+    "/item-db/past-exams",
+    operation_id="item_db_past_exam_list",
+    response_model=ListResponse[PastExamItemDbEntryView],
+    dependencies=[Depends(require_permission(PermissionKey.ITEM_READ))],
+)
+def past_exam_item_db_entries(
+    request: Request,
+    authentication: Auth,
+    usage_filter: UsageFilter,
+    curriculum_unit_key: str | None = Query(default=None, pattern=r"^[a-z0-9][a-z0-9._:-]{0,191}$"),
+    administration_year: int | None = Query(default=None, ge=1900, le=2200),
+    administration_month: int | None = Query(default=None, ge=1, le=12),
+    item_number: int | None = Query(default=None, ge=1, le=200),
+    approval_state: Annotated[ApprovalState | None, Query()] = None,
+    item_revision_id: str | None = Query(default=None, pattern=r"^itemrev_[0-9a-f]{32}$"),
+    manifest_sha256: str | None = Query(default=None, pattern=r"^sha256:[0-9a-f]{64}$"),
+    limit: int = Query(default=50, ge=1, le=100),
+    cursor: str | None = Query(default=None, min_length=1, max_length=1024),
+) -> ListResponse[PastExamItemDbEntryView]:
+    if (item_revision_id is None) != (manifest_sha256 is None):
+        raise ApiError(
+            422, "API_VALIDATION_FAILED", "Invalid selection", "Both Item pins are required."
+        )
+    exact_item = (
+        (item_revision_id, manifest_sha256)
+        if item_revision_id is not None and manifest_sha256 is not None
+        else None
+    )
+    page = request.app.state.services.queries.past_exam_db_entries(
+        source_read_permitted=PermissionKey.CONTENT_INTAKE_READ in authentication.permissions,
+        curriculum_unit_key=curriculum_unit_key,
+        administration_year=administration_year,
+        administration_month=administration_month,
+        item_number=item_number,
+        approval_state=approval_state,
+        usage_filter=usage_filter,
+        exact_item=exact_item,
+        limit=limit,
+        cursor=cursor,
     )
     return many(
         request, page.data, limit=limit, next_cursor=page.next_cursor, has_more=page.has_more

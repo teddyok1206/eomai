@@ -1535,6 +1535,19 @@ class GraphPastExamContext(BaseModel):
     item_number: int = Field(ge=1, le=200)
 
 
+class ItemDbNotionUnit(BaseModel):
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    major_unit: str = Field(min_length=1, max_length=255)
+    middle_unit: str = Field(min_length=1, max_length=255)
+    reviewed: bool
+
+
+class ItemDbPastExamUnits(WebModel):
+    # An explicit null original means the Application API selected Graph fallback.
+    original: ItemDbNotionUnit | None
+
+
 class GraphItemDbEntry(BaseModel):
     """The small published-Graph projection that the DB screen actually renders.
 
@@ -1558,11 +1571,16 @@ class GraphItemDbEntry(BaseModel):
     curriculum_units: tuple[ItemBankCurriculumUnit, ...] = Field(min_length=1, max_length=8)
     past_exam_context: GraphPastExamContext | None
     hwpx_exam_eligible: bool
+    past_exam_units: ItemDbPastExamUnits | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def coherent_source_context(self) -> GraphItemDbEntry:
         if (self.source_class == "PAST_EXAM") != (self.past_exam_context is not None):
             raise ValueError("DB Graph source and past-exam context differ")
+        if self.past_exam_units is not None and self.past_exam_context is None:
+            raise ValueError("only a past exam can have an original unit preference")
         return self
 
 
