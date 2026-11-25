@@ -37,6 +37,7 @@ from .manual_observation import (
     download_target,
     observe_download_page,
 )
+from .photo_control_probe import PhotoObserver
 from .photo_dom_diagnostic import PhotoDomPage, compare_displayed_photo_urls
 from .profile import BrowserRuntimeError, protected_directory, read_protected
 from .room_read_actions import RoomReadAction
@@ -211,6 +212,7 @@ class ManualDownloads:
         room_key: str,
         expected_path: str,
         image_path: str | None = None,
+        photo_observer: PhotoObserver | None = None,
     ) -> str | None:
         """Retain proven receipts; a completed but unassigned photo is observable, not returned."""
         page = self._reserved_page
@@ -229,6 +231,7 @@ class ManualDownloads:
                 expected_path=expected_path,
                 limit=min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - self._bytes),
                 retain_unassociated_photo=True,
+                photo_observer=photo_observer,
             )
         except asyncio.CancelledError:
             self._finish(started, directory, member=None, error="DOWNLOAD_CANCELLED")

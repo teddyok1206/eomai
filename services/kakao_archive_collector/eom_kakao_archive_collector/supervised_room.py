@@ -30,6 +30,7 @@ from .manual_capture_files import write_capture_receipt
 from .manual_download import ManualDownloads, Page
 from .manual_observation import download_page_path
 from .open_room_capture import visible_photo_plan
+from .photo_control_probe import PhotoControlProbe, PhotoProbeArm, ProbeStage, read_photo_probe_arm
 from .profile import BrowserRuntimeError, read_protected
 from .remote_input import InputSnapshot, XvncInputControl
 from .room_read_actions import (
@@ -60,6 +61,7 @@ _DIAGNOSTIC_CODES = _UNCERTAIN | {
     "DOWNLOAD_EMPTY",
     "DOWNLOAD_LIMIT",
     "KAKAO_CSV_RECEIPT_MISSING",
+    "KAKAO_PHOTO_PROBE_ARM_INVALID",
 }
 type _Phase = Literal[
     "INPUT_CONTROL",
@@ -136,9 +138,14 @@ async def _open_room(
 
 
 async def _prepare_photo(
-    page: _Page, start: SupervisedRoomStart, path: str, target: str, check: Callable[[], None]
+    page: _Page,
+    start: SupervisedRoomStart,
+    path: str,
+    target: str,
+    check: Callable[[], None],
+    photo_probe: PhotoControlProbe | None,
 ) -> None:
-    async def probe() -> tuple[float, float] | None:
+    async def prepare(stage: ProbeStage) -> tuple[float, float] | None:
         check()
         activation = await activate_room_read_action(
             page,
@@ -147,10 +154,11 @@ async def _prepare_photo(
             room_key=start.room_key,
             image_path=target,
             expected_path=path,
+            photo_observer=photo_probe.enter(stage) if photo_probe is not None else None,
         )
         return activation.photo_hover
 
-    point = await probe()
+    point = await prepare("after_menu_close")
     if point is None:
         return
     check()
@@ -164,7 +172,7 @@ async def _prepare_photo(
             "KAKAO_ROOM_READ_ACTION_UNAVAILABLE", guard="PHOTO_PREVIEW_UNAVAILABLE"
         ) from None
     await asyncio.sleep(_PHOTO_HOVER_SETTLE_SECONDS)
-    if await probe() is not None:
+    if await prepare("after_hover") is not None:
         raise RoomReadActionRefused(
             "KAKAO_ROOM_READ_ACTION_UNAVAILABLE", guard="PHOTO_CONTROL_STILL_HIDDEN"
         )
@@ -176,13 +184,35 @@ async def _read(
     start: SupervisedRoomStart,
     check: Callable[[], None],
     receipts: _Receipts,
+    photo_probe: PhotoControlProbe | None,
 ) -> None:
     receipts.phase = "ROOM_CHECK"
     page, path, targets, receipts.unresolved = await _open_room(browser, start)
     receipts.targets = len(targets)
+    if photo_probe is not None:
+        photo_probe.initial_candidates = len(targets)
+        targets = targets[:1]  # Non-selected candidates remain in the unresolved count.
+        photo_probe.selected_count = len(targets)
     check()
     downloads.reserve_page(page)
     await asyncio.wait_for(page.bring_to_front(), timeout=2)
+
+    async def observe_only(stage: ProbeStage) -> None:
+        if photo_probe is None or not targets:
+            return
+        check()
+        # This fixed action does not scroll, move, click or start a download. If its
+        # transport fails, leave a missing sample rather than pretending it refused.
+        with suppress(BrowserRuntimeError):
+            await activate_room_read_action(
+                page,
+                RoomReadAction.OBSERVE_IMAGE,
+                channel_key=start.channel_key,
+                room_key=start.room_key,
+                image_path=targets[0],
+                expected_path=path,
+                photo_observer=photo_probe.enter(stage),
+            )
 
     async def menu(action: RoomReadAction) -> bool:
         check()
@@ -210,6 +240,7 @@ async def _read(
 
     # Never export from a pre-existing menu. Normalize it once under the exact same
     # room/action guard, then export from the menu opened by this operation.
+    await observe_only("before_csv")
     receipts.phase = "CSV_MENU"
     if not await menu(RoomReadAction.OPEN_EXPORT_MENU):
         await close_menu()
@@ -231,6 +262,7 @@ async def _read(
 
     # Photos cannot invalidate a completed CSV. Do not probe a photo through a sidebar.
     receipts.phase = "PHOTO_MENU"
+    await observe_only("before_menu_close")
     await close_menu()
     receipts.phase = "PHOTO_DOWNLOAD"
     for target in targets:
@@ -238,11 +270,15 @@ async def _read(
         if not downloads.has_capacity():
             break
         try:
-            await _prepare_photo(page, start, path, target, check)
+            await _prepare_photo(page, start, path, target, check, photo_probe)
         except RoomReadActionRefused as error:
             receipts.photo_refusals[_diagnostic_code(error)] += 1
+            if photo_probe is not None:
+                photo_probe.transfer = "GUARD_REFUSED"
             continue
         check()
+        if photo_probe is not None:
+            photo_probe.transfer = "ENTERED_UNCONFIRMED"
         try:
             receipt = await downloads.capture_from_reserved_page(
                 RoomReadAction.DOWNLOAD_IMAGE,
@@ -250,14 +286,23 @@ async def _read(
                 room_key=start.room_key,
                 expected_path=path,
                 image_path=target,
+                photo_observer=photo_probe.enter("before_click")
+                if photo_probe is not None
+                else None,
             )
         except RefusedPhotoAction as error:
             receipts.photo_refusals[_diagnostic_code(error)] += 1
+            if photo_probe is not None:
+                photo_probe.transfer = "GUARD_REFUSED"
             continue
         if receipt is None:
             receipts.unassigned_photo = True
+            if photo_probe is not None:
+                photo_probe.transfer = "RECEIVED_UNASSIGNED"
             break  # Unassigned photo retained as manual evidence, never counted as linked.
         receipts.photos.append(receipt)
+        if photo_probe is not None:
+            photo_probe.transfer = "RECEIVED_VERIFIED"
     check()
 
 
@@ -285,6 +330,7 @@ class SupervisedRoomDriver:
         *,
         control_dir: Path = REQUEST.parent,
         control_uid: int | None = None,
+        photo_probe_arm: Callable[[], PhotoProbeArm | None] = read_photo_probe_arm,
     ) -> None:
         self.fence, self.browser, self.downloads = fence, browser, downloads
         self.input_control, self.stopping = input_control, stopping
@@ -294,6 +340,7 @@ class SupervisedRoomDriver:
         )
         self._slot = 1
         self._task: asyncio.Task[None] | None = None
+        self._photo_probe_arm = photo_probe_arm
 
     def _command(self, name: str) -> bytes:
         return read_protected(
@@ -333,6 +380,7 @@ class SupervisedRoomDriver:
         claim_name = start.file_key + ".claim.json"
         result_name = start.file_key + ".result.json"
         receipts = _Receipts()
+        photo_probe: PhotoControlProbe | None = None
         snapshot: InputSnapshot | None = None
         state: SupervisedState = "FAILED"
         reason: SupervisedReason | None = "TRANSFER_FAILED"
@@ -342,9 +390,19 @@ class SupervisedRoomDriver:
             # No replay after an interrupted write/click, even if the controller lost its reply.
             write_capture_receipt(self.downloads.run / claim_name, start.digest.encode("ascii"))
             self._check(start)
+            arm = self._photo_probe_arm()
+            if arm is not None and arm.select(start):
+                photo_probe = PhotoControlProbe()
             snapshot = await self.input_control.snapshot()
             await self.input_control.block()
-            await _read(self.browser, self.downloads, start, lambda: self._check(start), receipts)
+            await _read(
+                self.browser,
+                self.downloads,
+                start,
+                lambda: self._check(start),
+                receipts,
+                photo_probe,
+            )
             state, reason = "FILES_RECEIVED", None
         except _Stopped as stop:
             state, reason = "STOPPED", stop.reason
@@ -395,6 +453,9 @@ class SupervisedRoomDriver:
             unresolved_photo_count=receipts.unresolved + receipts.targets - len(receipts.photos),
         )
         self._write(result_name, result.encoded())
+        if photo_probe is not None:
+            with suppress(OSError, ValueError):
+                self._write(start.file_key + ".photo-probe.json", photo_probe.encoded(result))
         if diagnostic or receipts.photo_refusals or receipts.unassigned_photo:
             # Operational detail only; never needed for authorization or receipt recovery.
             guards = ",".join(

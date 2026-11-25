@@ -2,10 +2,12 @@
 
 import asyncio
 import re
+from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
 
+from .photo_control_probe import PhotoControlSample, PhotoObserver
 from .profile import BrowserRuntimeError
 
 _KEY = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -36,8 +38,14 @@ class RoomReadAction(StrEnum):
     CLOSE_EXPORT_MENU = "CLOSE_EXPORT_MENU"
     CLOSE_EXPORT_BACKDROP = "CLOSE_EXPORT_BACKDROP"
     EXPORT_CSV = "EXPORT_CSV"
+    OBSERVE_IMAGE = "OBSERVE_IMAGE"
     PREPARE_IMAGE = "PREPARE_IMAGE"
     DOWNLOAD_IMAGE = "DOWNLOAD_IMAGE"
+
+
+_PHOTO_ACTIONS = frozenset(
+    {RoomReadAction.OBSERVE_IMAGE, RoomReadAction.PREPARE_IMAGE, RoomReadAction.DOWNLOAD_IMAGE}
+)
 
 
 class RoomActionPage(Protocol):
@@ -62,7 +70,7 @@ class RoomReadActivation:
 
 # Provider structure actually observed on a real popup. There is no click by a
 # free-form selector, label, point, href or script supplied by a caller.
-ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) => {
+_ROOM_ACTION = r"""async ({action, channel, room, image, expectedPath}, counts) => {
   if (location.origin !== 'https://business.kakao.com' || !document.body ||
       window.top !== window || document.designMode === 'on' ||
       (expectedPath != null && location.pathname !== expectedPath)) return 'PAGE_CONTEXT';
@@ -86,15 +94,28 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
   const shownRoom = popup.getAttribute('data-chat-id');
   if (shownRoom !== null && shownRoom !== room) return 'ROOM_CONTEXT';
   const key = /^[A-Za-z0-9_-]{1,128}$/;
-  const photoAction = action === 'DOWNLOAD_IMAGE' || action === 'PREPARE_IMAGE';
+  const photoAction = ['DOWNLOAD_IMAGE', 'PREPARE_IMAGE', 'OBSERVE_IMAGE'].includes(action);
   const links = [];
   let verifiedLinks = 0;
   for (const link of popup.querySelectorAll('.item_chat .set_chat a.btn_save')) {
-    if (!rendered(link)) continue;
+    const isRendered = rendered(link);
+    if (!isRendered && !counts) continue;
     const bubble = link.closest('.set_chat');
-    if (!bubble || bubble.closest('.chat_popup') !== popup) return 'ROOM_CONTEXT';
+    if (isRendered && (!bubble || bubble.closest('.chat_popup') !== popup)) return 'ROOM_CONTEXT';
     let url;
     try { url = new URL(link.href); } catch { continue; }
+    const exact = counts && url.pathname === image && url.origin === location.origin &&
+      !url.username && !url.password;
+    if (exact) {
+      counts.exact_path++;
+      if (url.search) counts.query++;
+      if (url.hash) counts.fragment++;
+      if (isRendered) {
+        counts.rendered++;
+        if (!url.search && !url.hash) counts.plain_rendered++;
+      }
+    }
+    if (!isRendered) continue; // Observation never makes an otherwise ignored link eligible.
     const segments = url.pathname.slice(1).split('/');
     const [api, profiles, sourceChannel, chats, sourceRoom, message, file, kind] = segments;
     if (segments.length !== 8 || api !== 'api' || profiles !== 'profiles' ||
@@ -110,6 +131,10 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
         bubble.querySelectorAll('a.btn_save').length === 1 &&
         bubble.querySelectorAll('a.link_pic img.thumb_g').length === 1) {
       links.push({link, path:url.pathname, preview:bubble.querySelector('a.link_pic')});
+      if (exact) {
+        counts.qualified++;
+        if (visible(link)) counts.visible++;
+      }
     }
   }
   if (!verifiedLinks && shownRoom === null) return 'ROOM_EVIDENCE';
@@ -125,6 +150,7 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
   const headerMenu = () => unique(popup,
     '.popup_head .area_util button.btn_tooltip.btn_util.btn_menu');
   const allMenus = menus();
+  if (counts) counts.open_menus = allMenus.length;
   const hitCenter = node => {
     const box = node.getBoundingClientRect();
     if (!box.width || !box.height) return null;
@@ -156,13 +182,23 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
     if (allMenus.length !== 0) return 'MENU_STATE';
     const found = links.filter(entry => entry.path === image);
     if (found.length !== 1) return 'CONTROL_NOT_FOUND';
+    if (action === 'OBSERVE_IMAGE') {
+      const {link, preview} = found[0];
+      if (counts) counts.thumbnail_hit = visible(preview) && Boolean(hitCenter(preview));
+      return visible(link) ? 'PHOTO_READY' : 'PHOTO_HIDDEN';
+    }
     if (action === 'PREPARE_IMAGE') {
       if (visible(found[0].link)) return 'PHOTO_READY';
       const preview = found[0].preview;
-      if (!visible(preview)) return 'PHOTO_PREVIEW_UNAVAILABLE';
+      if (!visible(preview)) {
+        if (counts) counts.thumbnail_hit = false;
+        return 'PHOTO_PREVIEW_UNAVAILABLE';
+      }
       preview.scrollIntoView({block:'center', inline:'nearest', behavior:'instant'});
       const point = hitCenter(preview);
-      if (!visible(preview) || !point) return 'PHOTO_PREVIEW_UNAVAILABLE';
+      const hit = visible(preview) && Boolean(point);
+      if (counts) counts.thumbnail_hit = hit;
+      if (!hit) return 'PHOTO_PREVIEW_UNAVAILABLE';
       return ['PHOTO_HOVER', ...point];
     }
     target = found[0].link;
@@ -244,6 +280,42 @@ ROOM_READ_EXPRESSION = r"""async ({action, channel, room, image, expectedPath}) 
 }"""
 
 
+ROOM_READ_EXPRESSION = (
+    r"""async args => {
+  const counts = args.observePhoto ? {exact_path:0, rendered:0, query:0, fragment:0,
+    plain_rendered:0, qualified:0, visible:0, open_menus:null, thumbnail_hit:null} : null;
+  const result = await ("""
+    + _ROOM_ACTION
+    + r""")(args, counts);
+  return counts === null ? result : {result, counts};
+}"""
+)
+
+
+def _record_photo_check(response: object, observer: PhotoObserver) -> object:
+    if not isinstance(response, dict) or set(response) != {"result", "counts"}:
+        # Missing the authoritative action result is not proof that a click didn't happen.
+        raise BrowserRuntimeError("KAKAO_ROOM_READ_ACTION_UNCERTAIN")
+    result, counts = response["result"], response["counts"]
+    if isinstance(counts, dict) and "decision" not in counts:
+        decision = result if isinstance(result, str) else None
+        if isinstance(result, list) and result:
+            if result[0] == "PHOTO_HOVER":
+                decision = "PHOTO_HOVER"
+            elif len(result) <= 2 and all(
+                isinstance(value, str) and _SHA256_HEX.fullmatch(value) for value in result
+            ):
+                decision = "TRIGGERED"
+        try:
+            sample = PhotoControlSample.model_validate(counts | {"decision": decision})
+        except ValueError:
+            pass  # Only the diagnostic is absent. Do not reinterpret a known action outcome.
+        else:
+            with suppress(OSError, ValueError):
+                observer(sample)
+    return result
+
+
 async def activate_room_read_action(
     page: RoomActionPage,
     action: RoomReadAction,
@@ -252,6 +324,7 @@ async def activate_room_read_action(
     room_key: str,
     image_path: str | None = None,
     expected_path: str | None = None,
+    photo_observer: PhotoObserver | None = None,
 ) -> RoomReadActivation:
     """Run one fixed interaction and return ephemeral selected-photo evidence."""
     if (
@@ -260,15 +333,15 @@ async def activate_room_read_action(
         or not isinstance(room_key, str)
         or _KEY.fullmatch(channel_key) is None
         or _KEY.fullmatch(room_key) is None
-        or (action in {RoomReadAction.DOWNLOAD_IMAGE, RoomReadAction.PREPARE_IMAGE})
-        != (image_path is not None)
+        or (action in _PHOTO_ACTIONS) != (image_path is not None)
+        or (photo_observer is not None and action not in _PHOTO_ACTIONS)
         or (
             image_path is not None
             and (not isinstance(image_path, str) or _IMAGE.fullmatch(image_path) is None)
         )
     ):
         raise BrowserRuntimeError("KAKAO_ROOM_READ_ACTION_INVALID")
-    arguments = {
+    arguments: dict[str, object] = {
         "action": action.value,
         "channel": channel_key,
         "room": room_key,
@@ -276,6 +349,8 @@ async def activate_room_read_action(
     }
     if expected_path is not None:
         arguments["expectedPath"] = expected_path
+    if photo_observer is not None:
+        arguments["observePhoto"] = True
     try:
         response = await asyncio.wait_for(
             page.evaluate(
@@ -287,7 +362,14 @@ async def activate_room_read_action(
     except Exception:
         # The remote evaluation may have reached the click before transport failure.
         raise BrowserRuntimeError("KAKAO_ROOM_READ_ACTION_UNCERTAIN") from None
-    if response == "TRIGGERED" and action is not RoomReadAction.PREPARE_IMAGE:
+    if photo_observer is not None:
+        response = _record_photo_check(response, photo_observer)
+    if action is RoomReadAction.OBSERVE_IMAGE and response in ("PHOTO_READY", "PHOTO_HIDDEN"):
+        return RoomReadActivation(False)
+    if response == "TRIGGERED" and action not in {
+        RoomReadAction.PREPARE_IMAGE,
+        RoomReadAction.OBSERVE_IMAGE,
+    }:
         return RoomReadActivation(True)
     if isinstance(response, str) and (response == "UNAVAILABLE" or response in _GUARD_REFUSALS):
         raise RoomReadActionRefused("KAKAO_ROOM_READ_ACTION_UNAVAILABLE", guard=response)

@@ -111,6 +111,16 @@ TEXT_ONLY = AUTO_HTML.replace(
         "supervised-hidden-photo-controls",
         "supervised-hover-photo-control",
         "supervised-hover-preview-obscured",
+        "supervised-probe-hover",
+        "supervised-probe-query",
+        "supervised-probe-fragment",
+        "supervised-probe-disappears",
+        "supervised-probe-not-rendered",
+        "supervised-probe-structure",
+        "supervised-probe-duplicate",
+        "supervised-probe-click-refused",
+        "supervised-probe-unassigned",
+        "supervised-probe-stop",
         "supervised-download-overlay-clears",
         "supervised-drawer-backdrop",
         "supervised-foreign-overlay",
@@ -272,7 +282,10 @@ def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_pat
                     and (receiver == "manual-direct-cdn" or receiver.startswith("room-direct-"))
                 ) or (
                     route == POPUP
-                    and (receiver.startswith("manual-dom-") or receiver == "supervised-ambiguous")
+                    and (
+                        receiver.startswith("manual-dom-")
+                        or receiver in {"supervised-ambiguous", "supervised-probe-unassigned"}
+                    )
                 ):
                     body = body.replace(
                         b"window.danger=0;",
@@ -320,6 +333,7 @@ def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_pat
                 if route == POPUP and receiver in {
                     "supervised-hover-photo-control",
                     "supervised-hover-preview-obscured",
+                    "supervised-probe-hover",
                 }:
                     body = (
                         body.replace(
@@ -422,6 +436,7 @@ from eom_kakao_archive_collector.auto_room_browser import read_registered_room
 from eom_kakao_archive_collector.manual_download import ManualDownloads
 from eom_kakao_archive_collector.manual_capture_files import write_capture_receipt
 from eom_kakao_archive_collector.open_room_capture import capture_open_room_attempt
+from eom_kakao_archive_collector.photo_control_probe import PhotoProbeArm
 from eom_kakao_archive_collector.profile import BrowserRuntimeError
 from eom_kakao_archive_collector.remote_input import (
     INPUT_OVERRIDE,XvncInputControl,run_input_config)
@@ -482,6 +497,7 @@ async def seed_headed_profile(profile, root, sdk):
 
 async def visible_manual(sdk, root, manager, fence):
  scenario=sys.argv[2]
+ armed=scenario.startswith('supervised-probe-')
  with isolated_display(root) as environment:
   native=XvncInputControl(lambda args:run_input_config(args,environment))
   assert (await native.snapshot())==('1','1','1')
@@ -495,6 +511,36 @@ async def visible_manual(sdk, root, manager, fence):
   location='https://business.kakao.com/space/synthetic/channel/p/chats/'
   await page.goto(location+('room' if scenario=='supervised-wrong-room' else 'r'))
   await page.evaluate('window.sameOriginalWindow=17')
+  if armed:
+   await page.evaluate('''scenario => {
+     const seed=document.querySelector('.item_chat'), selected=seed.querySelector('a.btn_save');
+     const menu=document.querySelector('#menu');
+     const later=seed.cloneNode(true), second=later.querySelector('a.btn_save');
+     second.removeAttribute('id');
+     second.href=second.href.replace('/message/', '/synthetic-later/');
+     const preview=later.querySelector('a.link_pic');
+     preview.removeAttribute('onpointerenter');
+     seed.parentElement.append(later);
+     window.photoClicks=0;
+     for (const button of [selected,second])
+       button.addEventListener('click',()=>{window.photoClicks++});
+     if (scenario==='supervised-probe-query') selected.href+='?private=NEVER_PERSIST_QUERY';
+     if (scenario==='supervised-probe-fragment') selected.href+='#NEVER_PERSIST_QUERY';
+     document.querySelector('.btn_menu').addEventListener('click',()=>{
+       if (!menu.hidden) return;
+       if (scenario==='supervised-probe-disappears') selected.remove();
+       if (scenario==='supervised-probe-not-rendered') selected.style.display='contents';
+       if (scenario==='supervised-probe-structure') seed.querySelector('img').className='new_thumb';
+       if (scenario==='supervised-probe-click-refused')
+         selected.setAttribute('aria-disabled','true');
+       if (scenario==='supervised-probe-duplicate') {
+         const copy=seed.cloneNode(true), link=copy.querySelector('a.btn_save');
+         link.removeAttribute('id');
+         link.addEventListener('click',()=>{window.danger++});
+         seed.parentElement.append(copy);
+       }
+     });
+   }''',scenario)
   if scenario in {'supervised-download-overlay-clears','supervised-drawer-backdrop',
                   'supervised-foreign-overlay','supervised-stop-menu-wait'}:
    await page.evaluate('''scenario => {
@@ -550,7 +596,7 @@ async def visible_manual(sdk, root, manager, fence):
     await native.block(); writes.append(await native.snapshot())
    async def restore(self,prior):
     await native.restore(prior); writes.append(await native.snapshot())
-  if scenario in {'supervised-stop','supervised-stop-menu-wait'}:
+  if scenario in {'supervised-stop','supervised-stop-menu-wait','supervised-probe-stop'}:
    stop=SupervisedRoomStop(operation_id=intent.operation_id,command_sha256=intent.digest)
    stop_path=control/(intent.file_key+'.stop.json')
    def stop_after_download(_):
@@ -559,8 +605,13 @@ async def visible_manual(sdk, root, manager, fence):
     else:
      write_capture_receipt(stop_path,stop.encoded())
    page.once('download',stop_after_download)
-  driver=SupervisedRoomDriver(fence,context,manager,ObservedControl(),asyncio.Event(),
-      control_dir=control,control_uid=os.geteuid())
+  def make_driver():
+   return SupervisedRoomDriver(fence,context,manager,ObservedControl(),asyncio.Event(),
+      control_dir=control,control_uid=os.geteuid(),
+      photo_probe_arm=lambda: PhotoProbeArm.model_validate({
+        'schema_version':'kakao-photo-control-probe-arm/1.0','browser_run_id':fence.browser_run_id,
+        'room_id':intent.room_id}) if armed else None)
+  driver=make_driver()
   write_capture_receipt(control/(intent.file_key+'.start.json'),intent.encoded())
   path=manager.run/(intent.file_key+'.result.json')
   detail=manager.run/(intent.file_key+'.diagnostic.txt')
@@ -574,6 +625,84 @@ async def visible_manual(sdk, root, manager, fence):
   assert context.pages==[page] and await page.evaluate('window.sameOriginalWindow')==17
   assert await page.evaluate('window.danger')==0 and manager.failure is None
   records=list(manager.run.glob('kakaodownload_*/result.json'))
+  probe_path=manager.run/(intent.file_key+'.photo-probe.json')
+  if armed:
+   raw=probe_path.read_bytes()
+   report=json.loads(raw)
+   checks=report['checks']
+   assert report['operation_id']==receipt.operation_id and report['command_sha256']==intent.digest
+   assert report['initial_candidates']==2 and report['selected_count']==1,report
+   assert report['csv_received'] and report['control_restored']
+   csv_path=manager.run/receipt.csv_capture_id/'payload.bin'
+   assert csv_path.read_bytes()==b'DATE,USER,MESSAGE'+bytes([10])
+   assert all(value not in raw for value in (
+      b'NEVER_PERSIST_QUERY',b'business.kakao.com',b'/api/',b'photo_hover',b'first line'))
+   assert checks['before_csv']['exact_path']==1
+   clicked=scenario in {'supervised-probe-hover','supervised-probe-unassigned'}
+   assert (await page.evaluate('window.photoClicks'))==int(clicked)
+   final_refusal=scenario=='supervised-probe-click-refused'
+   assert len(records)==(2 if clicked or final_refusal else 1)
+   if scenario=='supervised-probe-stop':
+    assert receipt.state=='STOPPED' and receipt.reason=='STOP_REQUESTED'
+    assert report['transfer']=='NOT_ENTERED' and set(checks)=={'before_csv'}
+   else:
+    assert checks['before_menu_close']['open_menus']==1
+    after=checks['after_menu_close']
+    assert after['open_menus']==0
+    if clicked:
+     assert checks['before_click']['decision']=='TRIGGERED'
+     if scenario=='supervised-probe-hover':
+      assert after['decision']=='PHOTO_HOVER' and after['thumbnail_hit']
+      assert checks['after_hover']['decision']=='PHOTO_READY'
+      assert report['transfer']=='RECEIVED_VERIFIED' and len(receipt.photo_capture_ids)==1
+      assert receipt.unresolved_photo_count==1
+      photo=manager.run/receipt.photo_capture_ids[0]
+      assert (photo/'payload.bin').read_bytes()==b'synthetic download bytes'
+      assert await page.evaluate('window.previewMoves')==1
+     else:
+      assert report['transfer']=='RECEIVED_UNASSIGNED' and not receipt.photo_capture_ids
+      assert any((row.parent/'payload.bin').read_bytes()==b'synthetic download bytes'
+                 for row in records)
+    elif final_refusal:
+     assert after['decision']=='PHOTO_READY' and 'after_hover' not in checks
+     assert checks['before_click']['decision']=='CONTROL_DISABLED'
+     assert report['transfer']=='GUARD_REFUSED' and not receipt.photo_capture_ids
+    else:
+     assert report['transfer']=='GUARD_REFUSED' and not receipt.photo_capture_ids
+     assert 'after_hover' not in checks and 'before_click' not in checks
+     assert after['decision']=='CONTROL_NOT_FOUND'
+     expected={
+       'supervised-probe-query':(1,1,1,0,0,0),
+       'supervised-probe-fragment':(1,1,0,1,0,0),
+       'supervised-probe-disappears':(0,0,0,0,0,0),
+       'supervised-probe-not-rendered':(1,0,0,0,0,0),
+       'supervised-probe-structure':(1,1,0,0,1,0),
+       'supervised-probe-duplicate':(2,2,0,0,2,2),
+     }[scenario]
+     keys=('exact_path','rendered','query','fragment','plain_rendered','qualified')
+     assert tuple(after[k] for k in keys)==expected,after
+   if scenario=='supervised-probe-hover':
+    # Replay the existing first intent, then try a distinct later intent in the armed browser.
+    replay=make_driver()
+    replay.advance()
+    assert replay._task is None and probe_path.read_bytes()==raw
+    later=SupervisedRoomStart.model_validate(intent.model_dump()|{
+       'slot':2,'operation_id':'kakaosupervised_'+'7'*32})
+    write_capture_receipt(control/(later.file_key+'.start.json'),later.encoded())
+    later_path=manager.run/(later.file_key+'.result.json')
+    async with asyncio.timeout(6):
+     while not later_path.is_file():
+      replay.advance(); await asyncio.sleep(.01)
+    later_result=SupervisedRoomResult.decode(later_path.read_bytes()).verify_command(later)
+    assert later_result.state=='FAILED' and later_result.reason=='CAPTURE_LIMIT'
+    assert not later_result.csv_capture_id and not later_result.photo_capture_ids
+    assert await page.evaluate('window.photoClicks')==1 and writes==expected_writes
+    assert len(list(manager.run.glob('kakaodownload_*/result.json')))==len(records)
+    await replay.close()
+   await driver.close(); await manager.close(); await context.close()
+   print(json.dumps({'synthetic_real_chromium_redirect':'PASS','supervised':scenario}))
+   return
+  assert not probe_path.exists()
   if scenario=='supervised-wrong-room':
    assert receipt.state=='FAILED' and receipt.reason=='ROOM_NOT_OPEN' and not records
   elif scenario=='supervised-expired':

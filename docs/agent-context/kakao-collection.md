@@ -220,6 +220,12 @@ canonical text이며 DOM 조각을 전체 문장/전체 이력으로 간주하�
 `photo_dom_diagnostic.py`는 직접 전송 형태의 수신에서 같은 방의 사진 링크·표시 주소가 최종
 전송 주소와 일치하는지 검사한다. 브라우저를 벗어나는 값은 고정 분류뿐이며, 일치 결과도
 말풍선/CSV 행 연결 권한이 아니다.
+
+감독형 사진의 일회성 버튼 진단은 `photo_control_probe.py`와 기존 브라우저 action이
+소유한다. 운영자가 고정된 실행·등록 방을 지정한 경우에만 첫 요청의 사진 하나에
+`.photo-probe.json`을 남긴다. 새 수집 경로가 아니며 주소·본문 없는 카운터는 권한·수신
+증거로 쓸 수 없다. 단계별 판정과 설치 순서는 [같은 창 한 방 수집 설계](../architecture/KAKAO_SUPERVISED_ROOM_READ.md#단일-실제-사진의-준비-검사-실험)를 따른다.
+
 마지막 request leg의60초·64건·8redirect 상한과 SDK request identity를 확인하며 URL query/
 header/cookie는 저장하지 않는다. URL hash index를 사용하고 다른 방·모호함·범위 없는 event는
 소비 후 거부한다. direct CDN URL 자체는 여전히 UNAVAILABLE이고 source 권한이 아니다.

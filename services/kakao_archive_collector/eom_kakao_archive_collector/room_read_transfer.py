@@ -22,6 +22,7 @@ from .manual_observation import (
     download_page_path,
     download_target,
 )
+from .photo_control_probe import PhotoObserver
 from .profile import BrowserRuntimeError
 from .room_read_actions import RoomReadAction, RoomReadActionRefused, activate_room_read_action
 
@@ -91,6 +92,7 @@ async def receive_room_transfer(
     expected_path: str | None = None,
     limit: int = 32 * 1024 * 1024,
     retain_unassociated_photo: bool = False,
+    photo_observer: PhotoObserver | None = None,
 ) -> RoomTransfer:
     """Use an exclusively owned page, one action, and one prevalidated attempt location.
 
@@ -153,6 +155,7 @@ async def receive_room_transfer(
                 room_key=room_key,
                 image_path=image_path,
                 expected_path=expected_path,
+                photo_observer=photo_observer,
             )
         except RoomReadActionRefused as error:
             if image and not received.done() and download_page_path(page) == path:

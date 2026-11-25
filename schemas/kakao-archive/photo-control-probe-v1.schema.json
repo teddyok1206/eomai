@@ -1,0 +1,234 @@
+{
+  "$id": "eom://schemas/kakao-archive/photo-control-probe/1.0",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Private supervised Kakao one-photo diagnostic, not a command or an admission receipt",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/arm"
+    },
+    {
+      "$ref": "#/$defs/report"
+    }
+  ],
+  "$defs": {
+    "arm": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "kakao-photo-control-probe-arm/1.0"
+        },
+        "browser_run_id": {
+          "type": "string",
+          "pattern": "^kakaobrowserrun_[0-9a-f]{32}$"
+        },
+        "room_id": {
+          "type": "string",
+          "pattern": "^kakaoroom_[0-9a-f]{32}$"
+        }
+      },
+      "required": [
+        "schema_version",
+        "browser_run_id",
+        "room_id"
+      ]
+    },
+    "sample": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "decision": {
+          "enum": [
+            "PAGE_CONTEXT",
+            "ROOM_CONTEXT",
+            "ROOM_EVIDENCE",
+            "DOM_LIMIT",
+            "MENU_STATE",
+            "CONTROL_NOT_FOUND",
+            "CONTROL_DISABLED",
+            "CONTROL_OBSCURED",
+            "PHOTO_PREVIEW_UNAVAILABLE",
+            "PHOTO_READY",
+            "PHOTO_HOVER",
+            "PHOTO_HIDDEN",
+            "TRIGGERED"
+          ]
+        },
+        "exact_path": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8192
+        },
+        "rendered": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8192
+        },
+        "query": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8192
+        },
+        "fragment": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8192
+        },
+        "plain_rendered": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8192
+        },
+        "qualified": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8192
+        },
+        "visible": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8192
+        },
+        "open_menus": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 8192
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "thumbnail_hit": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "decision",
+        "exact_path",
+        "rendered",
+        "query",
+        "fragment",
+        "plain_rendered",
+        "qualified",
+        "visible",
+        "open_menus",
+        "thumbnail_hit"
+      ]
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "kakao-photo-control-probe-report/1.0"
+        },
+        "operation_id": {
+          "type": "string",
+          "pattern": "^kakaosupervised_[0-9a-f]{32}$"
+        },
+        "command_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "initial_candidates": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 6
+        },
+        "selected_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "csv_received": {
+          "type": "boolean"
+        },
+        "control_restored": {
+          "type": "boolean"
+        },
+        "transfer": {
+          "enum": [
+            "NOT_ENTERED",
+            "GUARD_REFUSED",
+            "ENTERED_UNCONFIRMED",
+            "RECEIVED_UNASSIGNED",
+            "RECEIVED_VERIFIED"
+          ]
+        },
+        "checks": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "before_csv": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/sample"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "before_menu_close": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/sample"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "after_menu_close": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/sample"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "after_hover": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/sample"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "before_click": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/sample"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "required": [
+        "schema_version",
+        "operation_id",
+        "command_sha256",
+        "initial_candidates",
+        "selected_count",
+        "csv_received",
+        "control_restored",
+        "transfer",
+        "checks"
+      ]
+    }
+  }
+}

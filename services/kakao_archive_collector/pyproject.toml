@@ -24,3 +24,6 @@ eom-kakao-browser-driver = "eom_kakao_archive_collector.manual_driver:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["eom_kakao_archive_collector*"]
+
+[tool.setuptools.package-data]
+eom_kakao_archive_collector = ["schemas/*.json"]
