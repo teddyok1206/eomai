@@ -1,5 +1,18 @@
 # KakaoTalk 구현 체크포인트
 
+## 사진 주소 비교 후보 설치 — 2026-11-26 10:40 UTC
+
+- `9495bcdd` collector만 설치했다. 설치 wheel SHA-256은
+  `99944ea06e96dc8040d2ecac61502da224151dd69b039d28fe8a24f668a0a5e2`이며 기존 driver,
+  API·Catalog·Web·INDEX·QUERY는 유지했다. 기존 창이 없는 상태에서 서비스 사용자 내
+  schema와 HTTPS·보호 경계를 확인했다. 보호 영수증은
+  `/var/lib/eom-kakao-photo-query-trial/installed.json`이다.
+- 기존 수집 포함 회귀 133건과 별도 설치 wheel Chromium 비교 5건을 통과했다. 처음
+  전송한 주소가 정말 query 없이 요청됐는지 확인한 뒤 같은 원래 주소의 전송을 비교한다.
+  byte 불일치·사이트가 수정값을 무시·이미지가 아닌 응답·fragment 거절을 구별한다.
+- **실방 비교/정책 선택 미실행**. 새 MANUAL 실행의 지정 방 첫 작업만 대상으로 한다.
+  이전 실방 결과는 보존하며, 현재 일반 사진 수집 정책은 바뀌지 않았다.
+
 ## 한 장 실방 시험: 저장 주소의 query 조건 확인 — 2026-11-26 10:17 UTC
 
 - `f8af7140`의 첫 지정 요청은 10:17:52 UTC에 종료됐다. 사진 후보 여섯 개 중 한 개만
