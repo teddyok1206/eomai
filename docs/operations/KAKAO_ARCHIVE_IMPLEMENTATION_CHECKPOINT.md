@@ -1,5 +1,17 @@
 # KakaoTalk 구현 체크포인트
 
+## 실방 사진의 주소 옵션 제거 결과 — 2026-11-26 10:49 UTC
+
+- 설치 `9495bcdd`에서 사용자가 열어 준 해당 방의 첫 작업, 사진 한 장을 비교했다.
+  원격 화면에서 클릭을 확인했지만 수집기는 `PHOTO_DOWNLOAD/KAKAO_ROOM_TRANSFER_UNCERTAIN`을
+  기록했다. `stripped=STARTED_UNCONFIRMED`, `original=NOT_ATTEMPTED`,
+  `decision=PRESERVE_ORIGINAL`이다. 원래 옵션 주소의 성공 여부나 원격 서버의 응답 상태는
+  이 실험으로 확인하지 못했다. 새 CSV·사진 수신 영수증이나 원본 등록을 만들지 않았다.
+- `control_restored=false`를 봉인한 뒤 같은 브라우저를 종료했다. 기존 연결 확인의
+  `KAKAO_ARCHIVE_REMOTE_FENCE_STALE`은 이 종료 뒤의 오류이며, 카카오 인증 거부 또는
+  방 선택 실패라는 진단이 아니다. 원래 주소로 재클릭·자동 재접속하지 않았다. 종료·봉인 확인
+  뒤 정확한 실험 범위 설정만 해제했다. 기존 수신 이력은 보존했다.
+
 ## 사진 주소 비교 후보 설치 — 2026-11-26 10:40 UTC
 
 - `9495bcdd` collector만 설치했다. 설치 wheel SHA-256은

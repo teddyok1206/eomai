@@ -72,6 +72,7 @@ class RoomReadActivation:
     photo_url_digests: frozenset[str] = field(default_factory=frozenset, repr=False)
     photo_hover: tuple[float, float] | None = field(default=None, repr=False)
     query_trial_hashes: tuple[str, str] | None = field(default=None, repr=False)
+    photo_request_digest: str | None = field(default=None, repr=False)
 
 
 # Provider structure actually observed on a real popup. There is no click by a
@@ -103,24 +104,25 @@ _ROOM_ACTION = r"""async ({action, channel, room, image, expectedPath, queryTria
   const photoAction = ['DOWNLOAD_IMAGE', 'PREPARE_IMAGE', 'OBSERVE_IMAGE'].includes(action);
   const links = [];
   let verifiedLinks = 0;
-  let queryPathMatches = 0;
+  let matchingPhotoPaths = 0;
   for (const link of popup.querySelectorAll('.item_chat .set_chat a.btn_save')) {
     const isRendered = rendered(link);
-    if (!isRendered && !counts && !queryTrial) continue;
+    if (!isRendered && !photoAction) continue;
     const bubble = link.closest('.set_chat');
     if (isRendered && (!bubble || bubble.closest('.chat_popup') !== popup)) return 'ROOM_CONTEXT';
     let url;
     try { url = new URL(link.href); } catch { continue; }
-    const exact = (counts || queryTrial) && url.pathname === image &&
+    const exact = photoAction && url.pathname === image &&
       url.origin === location.origin && !url.username && !url.password;
-    if (queryTrial && exact) queryPathMatches++;
+    const hasFragment = url.href.includes('#');
+    if (exact) matchingPhotoPaths++;
     if (counts && exact) {
       counts.exact_path++;
       if (url.search) counts.query++;
-      if (url.hash) counts.fragment++;
+      if (hasFragment) counts.fragment++;
       if (isRendered) {
         counts.rendered++;
-        if (!url.search && !url.hash) counts.plain_rendered++;
+        if (!url.search && !hasFragment) counts.plain_rendered++;
       }
     }
     if (!isRendered) continue; // Observation never makes an otherwise ignored link eligible.
@@ -133,14 +135,14 @@ _ROOM_ACTION = r"""async ({action, channel, room, image, expectedPath, queryTria
     // The room witness is a typed path in the rendered bubble, not whether its
     // download button happens to be transparent while the mouse is away.
     verifiedLinks++;
-    const queryMatches = queryTrial ? Boolean(url.search) && url.href.length <= 8192 : !url.search;
-    if (photoAction && queryMatches && !url.hash &&
+    if (exact && (!queryTrial || url.search) && url.href.length <= 8192 && !hasFragment &&
         !bubble.querySelector('.box_package, .link_pic_temp') &&
         bubble.querySelectorAll('a.link_pic').length === 1 &&
         bubble.querySelectorAll('a.btn_save').length === 1 &&
         bubble.querySelectorAll('a.link_pic img.thumb_g').length === 1) {
-      links.push({link, path:url.pathname, preview:bubble.querySelector('a.link_pic')});
-      if (counts && exact) {
+      links.push({link, href:url.href, preview:bubble.querySelector('a.link_pic')});
+      // The versioned probe retains its original query-free comparison counters.
+      if (counts && !url.search) {
         counts.qualified++;
         if (visible(link)) counts.visible++;
       }
@@ -170,6 +172,7 @@ _ROOM_ACTION = r"""async ({action, channel, room, image, expectedPath, queryTria
   const backdropClose = action === 'CLOSE_EXPORT_BACKDROP';
   const closing = action === 'CLOSE_EXPORT_MENU' || backdropClose;
   let target = null;
+  let photoHref = null;
   if (action === 'OPEN_EXPORT_MENU') {
     if (allMenus.length === 1 && exportButton(allMenus[0])) return 'ALREADY_OPEN';
     if (allMenus.length !== 0) return 'MENU_STATE';
@@ -189,16 +192,16 @@ _ROOM_ACTION = r"""async ({action, channel, room, image, expectedPath, queryTria
     target = exportButton(allMenus[0]);
   } else if (photoAction) {
     if (allMenus.length !== 0) return 'MENU_STATE';
-    const found = links.filter(entry => entry.path === image);
-    if (found.length !== 1 || (queryTrial && queryPathMatches !== 1)) return 'CONTROL_NOT_FOUND';
+    if (links.length !== 1 || matchingPhotoPaths !== 1) return 'CONTROL_NOT_FOUND';
+    const photo = links[0];
     if (action === 'OBSERVE_IMAGE') {
-      const {link, preview} = found[0];
+      const {link, preview} = photo;
       if (counts) counts.thumbnail_hit = visible(preview) && Boolean(hitCenter(preview));
       return visible(link) ? 'PHOTO_READY' : 'PHOTO_HIDDEN';
     }
     if (action === 'PREPARE_IMAGE') {
-      if (visible(found[0].link)) return 'PHOTO_READY';
-      const preview = found[0].preview;
+      if (visible(photo.link)) return 'PHOTO_READY';
+      const preview = photo.preview;
       if (!visible(preview)) {
         if (counts) counts.thumbnail_hit = false;
         return 'PHOTO_PREVIEW_UNAVAILABLE';
@@ -210,7 +213,8 @@ _ROOM_ACTION = r"""async ({action, channel, room, image, expectedPath, queryTria
       if (!hit) return 'PHOTO_PREVIEW_UNAVAILABLE';
       return ['PHOTO_HOVER', ...point];
     }
-    target = found[0].link;
+    target = photo.link;
+    photoHref = photo.href;
   } else return 'UNAVAILABLE';
 
   if (!visible(target)) return 'CONTROL_NOT_FOUND';
@@ -234,6 +238,7 @@ _ROOM_ACTION = r"""async ({action, channel, room, image, expectedPath, queryTria
     if (!strips.some(([x1,y1,x2,y2]) => x2 > x1 && y2 > y1 &&
         document.elementFromPoint((x1+x2)/2, (y1+y2)/2) === target)) return 'CONTROL_OBSCURED';
   } else if (!hitCenter(target)) return 'CONTROL_OBSCURED';
+  if (photoHref !== null && target.href !== photoHref) return 'CONTROL_NOT_FOUND';
   const photoUrls = () => {
     if (action !== 'DOWNLOAD_IMAGE' || !globalThis.crypto?.subtle) return [];
     const selected = target.closest('.set_chat')?.querySelector('a.link_pic');
@@ -264,10 +269,17 @@ _ROOM_ACTION = r"""async ({action, channel, room, image, expectedPath, queryTria
     }
     return [...urls].filter(url => !usedElsewhere.has(url));
   };
+  const hashUrls = urls => {
+    const encoder = new TextEncoder();
+    return Promise.all(urls.map(async url => {
+      const hash = await crypto.subtle.digest('SHA-256', encoder.encode(url));
+      return Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('');
+    }));
+  };
   if (queryTrial) {
     if (action !== 'DOWNLOAD_IMAGE' || !globalThis.crypto?.subtle) return 'UNAVAILABLE';
     const attribute = target.getAttribute('href');
-    const original = target.href;
+    const original = photoHref;
     const requested = new URL(original);
     if (queryTrial === 'STRIPPED') requested.search = '';
     // Test only the verified anchor, in the same synchronous guard/click. If a
@@ -278,13 +290,12 @@ _ROOM_ACTION = r"""async ({action, channel, room, image, expectedPath, queryTria
       if (queryTrial === 'STRIPPED' && target.getAttribute('href') === requested.href)
         target.setAttribute('href', attribute);
     }
-    const encoder = new TextEncoder();
-    const hashes = await Promise.all([original, requested.href].map(async url => {
-      const hash = await crypto.subtle.digest('SHA-256', encoder.encode(url));
-      return Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('');
-    }));
-    return ['PHOTO_QUERY_CLICK', ...hashes];
+    return ['PHOTO_QUERY_CLICK', ...await hashUrls([original, requested.href])];
   }
+  // Keep provider options intact. For a query-bearing anchor, bind the observed
+  // initial request to the entire address, not just its shared photo path.
+  const requested = photoHref !== null && new URL(photoHref).search ? photoHref : null;
+  if (requested !== null && !globalThis.crypto?.subtle) return 'UNAVAILABLE';
   const observed = photoUrls();
   const path = location.pathname;
   // Select and activate the same DOM node atomically; no mouse coordinate fallback.
@@ -297,13 +308,12 @@ _ROOM_ACTION = r"""async ({action, channel, room, image, expectedPath, queryTria
     }
     return 'MENU_STILL_OPEN';
   }
+  if (requested !== null) {
+    return ['PHOTO_CLICK_WITH_QUERY', ...await hashUrls([requested, ...observed])];
+  }
   if (observed.length) {
     try {
-      const encoder = new TextEncoder();
-      return await Promise.all(observed.map(async url => {
-        const digest = await crypto.subtle.digest('SHA-256', encoder.encode(url));
-        return Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2,'0')).join('');
-      }));
+      return await hashUrls(observed);
     } catch { return 'TRIGGERED'; }
   }
   return 'TRIGGERED';
@@ -332,8 +342,9 @@ def _record_photo_check(response: object, observer: PhotoObserver) -> object:
         if isinstance(result, list) and result:
             if result[0] == "PHOTO_HOVER":
                 decision = "PHOTO_HOVER"
-            elif len(result) <= 2 and all(
-                isinstance(value, str) and _SHA256_HEX.fullmatch(value) for value in result
+            elif result[0] == "PHOTO_CLICK_WITH_QUERY" or (
+                len(result) <= 2
+                and all(isinstance(value, str) and _SHA256_HEX.fullmatch(value) for value in result)
             ):
                 decision = "TRIGGERED"
         try:
@@ -442,6 +453,18 @@ async def activate_room_read_action(
         and all(isinstance(value, str) and _SHA256_HEX.fullmatch(value) for value in response[1:])
     ):
         return RoomReadActivation(True, query_trial_hashes=(response[1], response[2]))
+    if (
+        action is RoomReadAction.DOWNLOAD_IMAGE
+        and query_trial is None
+        and isinstance(response, list)
+        and response
+        and response[0] == "PHOTO_CLICK_WITH_QUERY"
+    ):
+        if not 2 <= len(response) <= 4 or not all(
+            isinstance(value, str) and _SHA256_HEX.fullmatch(value) for value in response[1:]
+        ):
+            raise BrowserRuntimeError("KAKAO_ROOM_READ_ACTION_UNCERTAIN")
+        return RoomReadActivation(True, frozenset(response[2:]), photo_request_digest=response[1])
     if (
         action is RoomReadAction.DOWNLOAD_IMAGE
         and query_trial is None

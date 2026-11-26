@@ -38,6 +38,22 @@ def test_invalid_action_is_not_evaluated_and_uncertain_is_not_retried():
     page.evaluate.assert_awaited_once()
 
 
+def test_malformed_query_click_proof_is_not_a_confirmed_refusal():
+    page = AsyncMock()
+    page.evaluate.return_value = ["PHOTO_CLICK_WITH_QUERY", "not-a-digest"]
+    with pytest.raises(BrowserRuntimeError, match="ACTION_UNCERTAIN"):
+        asyncio.run(
+            trigger_room_read_action(
+                page,
+                RoomReadAction.DOWNLOAD_IMAGE,
+                channel_key="channel",
+                room_key="room",
+                image_path=IMAGE,
+            )
+        )
+    page.evaluate.assert_awaited_once()
+
+
 def test_fixed_room_controls_in_chromium_with_no_external_network(tmp_path: Path):
     if not PYTHON.is_file() or not BROWSERS.is_dir():
         pytest.skip("explicit installed Chromium fixture is unavailable")
@@ -149,9 +165,11 @@ async def main():
     await refuse(A.DOWNLOAD_IMAGE,path=IMAGE)
     await page.locator('#menu').evaluate("(node)=>node.hidden=true")
     assert await act(A.CLOSE_EXPORT_MENU) is False
-    await page.locator('#photo').evaluate("(a)=>a.href+='?signed=not-allowed'")
+    await page.locator('#photo').evaluate("(a)=>a.href+='#not-allowed'")
     await refuse(A.DOWNLOAD_IMAGE,path=IMAGE)
-    await page.locator('#photo').evaluate("(a)=>a.href=a.href.split('?')[0]")
+    await page.locator('#photo').evaluate("(a)=>a.href=a.href.split('#')[0]+'#'")
+    await refuse(A.DOWNLOAD_IMAGE,path=IMAGE)
+    await page.locator('#photo').evaluate("(a)=>a.href=a.href.split('#')[0]")
     async with page.expect_download(timeout=5000) as image:
       assert await act(A.DOWNLOAD_IMAGE,path=IMAGE)
     assert (await (await image.value).path()).read_bytes() == b'synthetic fixture'

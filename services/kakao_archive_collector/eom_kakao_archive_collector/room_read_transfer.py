@@ -191,6 +191,15 @@ async def receive_room_transfer(
                 ):
                     raise BrowserRuntimeError("KAKAO_ROOM_QUERY_REQUEST_UNPROVEN")
                 trial_original = hashes[0]
+            if (
+                match is _TransferMatch.VERIFIED
+                and activation.photo_request_digest is not None
+                and (
+                    source_url_hash is None
+                    or source_url_hash.hex() != activation.photo_request_digest
+                )
+            ):
+                raise BrowserRuntimeError("KAKAO_ROOM_TRANSFER_UNASSOCIATED")
             if duplicates or match is _TransferMatch.UNASSOCIATED:
                 raise BrowserRuntimeError("KAKAO_ROOM_TRANSFER_UNASSOCIATED")
             if (

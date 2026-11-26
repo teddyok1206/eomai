@@ -125,6 +125,10 @@ TEXT_ONLY = AUTO_HTML.replace(
         "supervised-probe-click-refused",
         "supervised-probe-unassigned",
         "supervised-probe-stop",
+        "supervised-query-original",
+        "supervised-query-original-other-query",
+        "supervised-query-original-direct",
+        "supervised-query-original-hidden-duplicate",
         "supervised-query-compare-identical",
         "supervised-query-compare-different",
         "supervised-query-compare-ignored",
@@ -148,6 +152,9 @@ def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_pat
     profile_handoff = receiver.startswith("auto-persistent-profile-")
     supervised = receiver.startswith("supervised-")
     comparing = receiver.startswith("supervised-query-compare-")
+    query_photo = receiver.startswith("supervised-query-original") or receiver == (
+        "supervised-probe-query"
+    )
     if (profile_handoff or supervised) and not Path("/usr/bin/Xtigervnc").is_file():
         pytest.skip("isolated headed Chromium requires the installed X server")
     if supervised and not Path("/usr/bin/tigervncconfig").is_file():
@@ -180,6 +187,7 @@ def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_pat
     tls.load_cert_chain(certificate, key)
     visited_chat_pages = set()
     comparison_gets = []
+    preserved_gets = []
 
     class Origin(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -377,6 +385,31 @@ def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_pat
                         b"'click',event=>{event.preventDefault();"
                         b"location.assign('/synthetic-unrelated-download');});",
                     )
+                if route == POPUP and query_photo and receiver != "supervised-probe-query":
+                    body = body.replace(IMAGE.encode(), (IMAGE + QUERY).encode(), 1)
+                    if receiver.endswith("-other-query"):
+                        body = body.replace(
+                            b"window.danger=0;",
+                            b"window.danger=0;const a=document.getElementById('download');"
+                            b"a.onclick=e=>{e.preventDefault();location.assign(a.href+'&other=1');};",
+                        )
+                    elif receiver.endswith("-direct"):
+                        body = body.replace(
+                            b"<a class=link_pic>", f'<a class=link_pic href="{CDN}">'.encode(), 1
+                        ).replace(
+                            b"window.danger=0;",
+                            f"window.danger=0;document.getElementById('download').onclick="
+                            f"e=>{{e.preventDefault();location.assign('{CDN}');}};".encode(),
+                        )
+                    elif receiver.endswith("-hidden-duplicate"):
+                        body = body.replace(
+                            b"window.danger=0;",
+                            b"window.danger=0;const bubble=document.querySelector('.item_chat');"
+                            b"const twin=bubble.cloneNode(true);twin.hidden=true;"
+                            b"const other=twin.querySelector('a.btn_save');"
+                            b"other.removeAttribute('id');"
+                            b"other.href=other.href.split('?')[0];bubble.after(twin);",
+                        )
                 if route == POPUP and comparing:
                     body = body.replace(IMAGE.encode(), (IMAGE + QUERY).encode(), 1)
                     if receiver.endswith("-fragment"):
@@ -404,6 +437,16 @@ def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_pat
                     body = GIF[:13] + b"\x00\x0a\x00" + GIF[16:]
                 if receiver.endswith("-not-image"):
                     body = b"<!doctype html>Not a photo"
+            elif query_photo and host == "business.kakao.com" and route == IMAGE:
+                query = urlsplit(self.path).query
+                preserved_gets.append(query)
+                # Emulate the critical distinction: the native option is required.
+                if query in {QUERY[1:], QUERY[1:] + "&other=1"}:
+                    self.send_response(302)
+                    self.send_header("Location", CDN)
+                else:
+                    self.send_response(403)
+                body = b""
             elif host == "business.kakao.com" and (
                 self.path == IMAGE
                 or (
@@ -422,7 +465,7 @@ def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_pat
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Disposition", "attachment; filename=synthetic.png")
-                body = b"synthetic download bytes"
+                body = GIF if query_photo else b"synthetic download bytes"
             elif host == "business.kakao.com" and route == "/synthetic-unrelated-download":
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
@@ -563,7 +606,7 @@ async def visible_manual(sdk, root, manager, fence):
      window.photoClicks=0;
      for (const button of [selected,second])
        button.addEventListener('click',()=>{window.photoClicks++});
-     if (scenario==='supervised-probe-query') selected.href+='?private=NEVER_PERSIST_QUERY';
+     if (scenario==='supervised-probe-query') selected.href+='?download=NEVER_PERSIST_QUERY';
      if (scenario==='supervised-probe-fragment') selected.href+='#NEVER_PERSIST_QUERY';
      document.querySelector('.btn_menu').addEventListener('click',()=>{
        if (!menu.hidden) return;
@@ -705,7 +748,8 @@ async def visible_manual(sdk, root, manager, fence):
    assert all(value not in raw for value in (
       b'NEVER_PERSIST_QUERY',b'business.kakao.com',b'/api/',b'photo_hover',b'first line'))
    assert checks['before_csv']['exact_path']==1
-   clicked=scenario in {'supervised-probe-hover','supervised-probe-unassigned'}
+   clicked=scenario in {'supervised-probe-hover','supervised-probe-query',
+                        'supervised-probe-unassigned'}
    assert (await page.evaluate('window.photoClicks'))==int(clicked)
    final_refusal=scenario=='supervised-probe-click-refused'
    assert len(records)==(2 if clicked or final_refusal else 1)
@@ -726,6 +770,11 @@ async def visible_manual(sdk, root, manager, fence):
       photo=manager.run/receipt.photo_capture_ids[0]
       assert (photo/'payload.bin').read_bytes()==b'synthetic download bytes'
       assert await page.evaluate('window.previewMoves')==1
+     elif scenario=='supervised-probe-query':
+      assert after['decision']=='PHOTO_READY'
+      assert (after['query'],after['plain_rendered'],after['qualified'])==(1,0,0)
+      assert report['transfer']=='RECEIVED_VERIFIED' and len(receipt.photo_capture_ids)==1
+      assert (manager.run/receipt.photo_capture_ids[0]/'payload.bin').read_bytes()[:6]==b'GIF89a'
      else:
       assert report['transfer']=='RECEIVED_UNASSIGNED' and not receipt.photo_capture_ids
       assert any((row.parent/'payload.bin').read_bytes()==b'synthetic download bytes'
@@ -739,7 +788,6 @@ async def visible_manual(sdk, root, manager, fence):
      assert 'after_hover' not in checks and 'before_click' not in checks
      assert after['decision']=='CONTROL_NOT_FOUND'
      expected={
-       'supervised-probe-query':(1,1,1,0,0,0),
        'supervised-probe-fragment':(1,1,0,1,0,0),
        'supervised-probe-disappears':(0,0,0,0,0,0),
        'supervised-probe-not-rendered':(1,0,0,0,0,0),
@@ -788,6 +836,30 @@ async def visible_manual(sdk, root, manager, fence):
    assert observed==('FILES_RECEIVED',True,6,9,8,0),observed
    latest=(manager.run/receipt.csv_capture_id/'payload.bin').read_bytes()
    assert latest==b'DATE,USER,MESSAGE'+bytes([10])
+  elif scenario.startswith('supervised-query-original'):
+   assert receipt.csv_capture_id is not None
+   saved=manager.run/receipt.csv_capture_id/'payload.bin'
+   assert saved.read_bytes()==b'DATE,USER,MESSAGE'+bytes([10])
+   if scenario.endswith('-other-query'):
+    assert receipt.state=='FAILED' and not receipt.photo_capture_ids and len(records)==2
+    assert 'code=KAKAO_ROOM_TRANSFER_UNASSOCIATED' in detail.read_text()
+    assert not any((row.parent/'payload.bin').is_file() for row in records
+                   if row.parent!=saved.parent)
+   elif scenario.endswith('-hidden-duplicate'):
+    assert receipt.state=='FILES_RECEIVED' and not receipt.photo_capture_ids and len(records)==1
+    assert 'photo_guards=KAKAO_GUARD_CONTROL_NOT_FOUND:1' in detail.read_text()
+   else:
+    assert receipt.state=='FILES_RECEIVED' and len(receipt.photo_capture_ids)==1 and len(records)==2
+    photo=manager.run/receipt.photo_capture_ids[0]
+    assert (photo/'payload.bin').read_bytes()[:6]==b'GIF89a'
+    raw=(photo/'page-observation.json').read_bytes()
+    assert b'NEVER_PERSIST_QUERY' not in raw and b'k.kakaocdn.net' not in raw
+    verified=ManualPageObservation.model_validate_json(raw)
+    assert verified.target.kind=='SAME_ORIGIN_PATH'
+    assert verified.target.path=='/api/profiles/p/chats/r/message/photo/image'
+   await driver.close(); await manager.close(); await context.close()
+   print(json.dumps({'synthetic_real_chromium_redirect':'PASS','supervised':scenario}))
+   return
   elif scenario in {'supervised-hidden-photo-controls','supervised-hover-preview-obscured'}:
    outcome=(receipt.state,bool(receipt.csv_capture_id),len(receipt.photo_capture_ids),
             receipt.unresolved_photo_count,len(records))
@@ -1153,6 +1225,12 @@ asyncio.run(main())
             "fragment": [],
         }
         assert comparison_gets == expected[receiver.removeprefix("supervised-query-compare-")]
+    if query_photo:
+        if receiver.endswith(("-direct", "-hidden-duplicate")):
+            assert preserved_gets == []
+        else:
+            expected_query = QUERY[1:] + ("&other=1" if receiver.endswith("-other-query") else "")
+            assert preserved_gets == [expected_query]
     result = json.loads(process.stdout)
     assert result["synthetic_real_chromium_redirect"] == "PASS"
     if receiver in {"auto-persistent", "auto-persistent-profile-handoff"}:
