@@ -6,6 +6,7 @@ import json
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 import typer
 from eom_catalog_service.knowledge_item_v07_activation import KnowledgeItemV07Activation
@@ -19,7 +20,10 @@ from eom_orchestrator.customer_support_bootstrap import (
     bootstrap_customer_support_control_plane,
 )
 from eom_orchestrator.database import build_engine
-from eom_orchestrator.kakao_concept_bootstrap import bootstrap_kakao_concepts
+from eom_orchestrator.kakao_support_bootstrap import (
+    bootstrap_kakao_concepts,
+    bootstrap_kakao_reports,
+)
 from eom_orchestrator.knowledge_item_bootstrap import bootstrap_knowledge_item_control_plane
 from eom_orchestrator.legacy_item_editorial_compatibility_bootstrap import (
     bootstrap_legacy_item_editorial_compatibility_control_plane,
@@ -40,7 +44,7 @@ control_plane_app = typer.Typer(no_args_is_help=True)
 control_plane_app.add_typer(codex_runtime_app, name="codex-runtime")
 control_plane_app.add_typer(inference_transfer_control_app, name="inference-transfer")
 control_plane_app.add_typer(shared_slots_app, name="shared-slots")
-KAKAO_CONCEPT_INSTRUCTION_OPTION = typer.Option(
+KAKAO_SUPPORT_INSTRUCTION_OPTION = typer.Option(
     ..., "--instruction-path", exists=True, file_okay=True, dir_okay=False, resolve_path=True
 )
 STANDARD_CONFIG_DIRECTORY_OPTION = typer.Option(
@@ -295,9 +299,52 @@ def bootstrap_kakao_concept_command(
     created_at: str = typer.Option(..., "--created-at"),
     base_preset_revision_id: str = typer.Option(..., "--base-preset-revision-id"),
     base_preset_sha256: str = typer.Option(..., "--base-preset-sha256"),
-    instruction_path: Path = KAKAO_CONCEPT_INSTRUCTION_OPTION,
+    instruction_path: Path = KAKAO_SUPPORT_INSTRUCTION_OPTION,
 ) -> None:
     """Publish the source-only shared-slot concept preset; never run a model or change auth."""
+    _bootstrap_kakao_support_command(
+        purpose="concepts",
+        source_commit=source_commit,
+        actor_id=actor_id,
+        created_at=created_at,
+        base_preset_revision_id=base_preset_revision_id,
+        base_preset_sha256=base_preset_sha256,
+        instruction_path=instruction_path,
+    )
+
+
+@control_plane_app.command("bootstrap-kakao-reports")
+def bootstrap_kakao_report_command(
+    source_commit: str = typer.Option(..., "--source-commit"),
+    actor_id: str = typer.Option(..., "--actor-id"),
+    created_at: str = typer.Option(..., "--created-at"),
+    base_preset_revision_id: str = typer.Option(..., "--base-preset-revision-id"),
+    base_preset_sha256: str = typer.Option(..., "--base-preset-sha256"),
+    instruction_path: Path = KAKAO_SUPPORT_INSTRUCTION_OPTION,
+) -> None:
+    """Publish the private report preset without claiming slots or enabling collection."""
+    _bootstrap_kakao_support_command(
+        purpose="reports",
+        source_commit=source_commit,
+        actor_id=actor_id,
+        created_at=created_at,
+        base_preset_revision_id=base_preset_revision_id,
+        base_preset_sha256=base_preset_sha256,
+        instruction_path=instruction_path,
+    )
+
+
+def _bootstrap_kakao_support_command(
+    *,
+    purpose: Literal["concepts", "reports"],
+    source_commit: str,
+    actor_id: str,
+    created_at: str,
+    base_preset_revision_id: str,
+    base_preset_sha256: str,
+    instruction_path: Path,
+) -> None:
+    publish = bootstrap_kakao_concepts if purpose == "concepts" else bootstrap_kakao_reports
     engine = build_engine()
     try:
         try:
@@ -306,7 +353,7 @@ def bootstrap_kakao_concept_command(
             raise ControlPlaneError(
                 "CONTROL_BOOTSTRAP_INVALID", "UTC publication time required"
             ) from error
-        result = bootstrap_kakao_concepts(
+        result = publish(
             engine,
             instruction_path=instruction_path,
             source_commit=source_commit,

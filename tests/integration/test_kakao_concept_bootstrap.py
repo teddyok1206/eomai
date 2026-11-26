@@ -1,21 +1,25 @@
 """Existing Control publication on disposable DB/local Artifacts, no model or production auth."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
-from eom_orchestrator import kakao_concept_bootstrap as module
+from eom_orchestrator import kakao_support_bootstrap as module
 from eom_orchestrator.control_models import (
     CodexAuthBindingRecord,
     ExecutionPresetRecord,
     ExecutionPresetRevisionRecord,
     WorkerCapacityPolicyRevisionRecord,
 )
-from eom_orchestrator.control_service import ControlPlaneError
+from eom_orchestrator.control_service import ControlPlaneError, resolve_released_instruction_bundle
 from eom_orchestrator.models import ArtifactRevisionRecord
 from eom_orchestrator.settings import Settings
 from eom_workflow import ExecutionPresetRevision
+from eom_workflow.compiler import compile_definition
+from eom_workflow.kakao_report_request import REPORT_DEFINITION_KEY, REPORT_ROLE_PROTOCOL
+from eom_workflow_runner.repository import import_workflow_definition
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -36,9 +40,9 @@ def bootstrap_store(concept_execution_store, monkeypatch):
     value = concept_execution_store
     # Scope only the new logical key so retained synthetic histories are not overwritten.
     # The production constant is fixed; the actual definition/source/adapters are unchanged.
-    assert module.PRESET_KEY == "kakao-concepts"
+    assert module._CONCEPT.preset_key == "kakao-concepts"
     key = "concept-bootstrap-fixture-" + uuid4().hex
-    monkeypatch.setattr(module, "PRESET_KEY", key)
+    monkeypatch.setattr(module, "_CONCEPT", replace(module._CONCEPT, preset_key=key))
     source = (
         module.Path(__file__).resolve().parents[2]
         / "config/control-plane/kakao-concepts-v1/instructions/kakao-concepts.md"
@@ -191,3 +195,66 @@ def test_publication_identity_errors_have_no_artifact_writes(bootstrap_store, ki
     with pytest.raises(ControlPlaneError):
         module.bootstrap_kakao_concepts(value.engine, **options)
     assert counts(value.engine) == before
+
+
+def test_report_publishes_one_exact_read_only_preset_without_touching_shared_slots(
+    bootstrap_store, monkeypatch
+):
+    value, _key, options = bootstrap_store
+    assert module._REPORT.preset_key == REPORT_DEFINITION_KEY
+    monkeypatch.setattr(
+        module,
+        "_REPORT",
+        replace(module._REPORT, preset_key="report-bootstrap-fixture-" + uuid4().hex),
+    )
+    root = module.Path(__file__).resolve().parents[2]
+    source = (
+        root / "config/control-plane/kakao-report-coupling-v1/instructions/kakao-report-coupling.md"
+    )
+    compiled = compile_definition(
+        root / "config/workflows/kakao-student-report.v1.yaml", {"support"}
+    )
+    with Session(value.engine) as session, session.begin():
+        import_workflow_definition(session, compiled)
+    before = counts(value.engine)
+    # The concept prompt must fail before creating any Artifact or preset revision.
+    with pytest.raises(ControlPlaneError, match="reviewed report instruction differs"):
+        module.bootstrap_kakao_reports(value.engine, **options)
+    assert counts(value.engine) == before
+    options = {**options, "instruction_path": source}
+    with monkeypatch.context() as changes:
+        changes.setattr(module, "admitted_workflow_definition", lambda *_args, **_kwargs: None)
+        with pytest.raises(ControlPlaneError, match="definition must be admitted first"):
+            module.bootstrap_kakao_reports(value.engine, **options)
+    assert counts(value.engine) == before
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = tuple(
+            pool.map(lambda _: module.bootstrap_kakao_reports(value.engine, **options), range(2))
+        )
+    result = results[0]
+    assert results[1] == result
+    assert counts(value.engine)[1:] == before[1:]
+    with Session(value.engine) as session:
+        logical = session.get(ExecutionPresetRecord, result.preset_id)
+        released = session.get(ExecutionPresetRevisionRecord, result.preset_revision_id)
+        base = session.get(ExecutionPresetRevisionRecord, result.base_preset_revision_id)
+        assert logical.current_revision_id == released.preset_revision_id
+        preset = ExecutionPresetRevision.model_validate(released.canonical_document)
+        baseline = ExecutionPresetRevision.model_validate(base.canonical_document)
+        (policy,) = preset.role_policies
+        assert preset.state == "RELEASED" and preset.general_knowledge_policy == "DENY"
+        assert preset.compatible_workflow_protocols == (REPORT_ROLE_PROTOCOL,)
+        assert preset.capacity_policy_revision_id == baseline.capacity_policy_revision_id
+        assert (policy.role, policy.worker_pool_key, policy.sandbox, policy.network) == (
+            "support",
+            "support",
+            "read-only",
+            "disabled",
+        )
+        assert policy.model_candidates == baseline.role_policies[0].model_candidates
+        assert policy.reference_bundle is None
+        bundle = resolve_released_instruction_bundle(session, policy.instruction_bundle)
+        role = next(component for component in bundle.components if component.layer == "ROLE")
+        assert role.relative_path == "instructions/kakao-report-coupling.md"
+        assert role.artifact.sha256 == "sha256:" + module._REPORT.instruction_sha256

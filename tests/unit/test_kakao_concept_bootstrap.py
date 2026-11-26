@@ -11,19 +11,25 @@ from tests.unit.test_kakao_concept_contracts import ROOT
 
 
 @pytest.mark.parametrize("timestamp,valid", [("2026-11-17T16:00:00Z", True), ("wrong-date", False)])
-def test_cli_uses_public_owner_exact_pins_and_utc(timestamp, valid, monkeypatch):
+@pytest.mark.parametrize(
+    ("purpose", "instruction"),
+    [("concepts", "kakao-concepts"), ("reports", "kakao-report-coupling")],
+)
+def test_cli_uses_public_owner_exact_pins_and_utc(
+    timestamp, valid, purpose, instruction, monkeypatch
+):
     engine, publish = Mock(), Mock()
     publish.return_value.model_dump.return_value = {
         "preset_revision_id": "execpresetrev_" + "1" * 32
     }
     monkeypatch.setattr(module, "build_engine", lambda: engine)
-    monkeypatch.setattr(module, "bootstrap_kakao_concepts", publish)
+    monkeypatch.setattr(module, f"bootstrap_kakao_{purpose}", publish)
     monkeypatch.setattr(module.Settings, "from_environment", lambda: Mock())
-    source = ROOT / "config/control-plane/kakao-concepts-v1/instructions/kakao-concepts.md"
+    source = ROOT / "config/control-plane" / f"{instruction}-v1/instructions/{instruction}.md"
     result = CliRunner().invoke(
         module.control_plane_app,
         [
-            "bootstrap-kakao-concepts",
+            f"bootstrap-kakao-{purpose}",
             "--source-commit",
             "a" * 40,
             "--actor-id",

@@ -1,0 +1,3 @@
+# Install only after publishing the exact report preset and verifying the Catalog source pin.
+[Service]
+Environment=EOM_KAKAO_REPORT_MODE=SHARED

@@ -229,7 +229,7 @@ current preset 변경·원래 실행 replay/계정 중지·index-capable bounded
 
 ## 운영 발행 준비
 
-`kakao_concept_bootstrap.py`와 `eomctl control-plane bootstrap-kakao-concepts`는 기존 Control
+`kakao_support_bootstrap.py`와 `eomctl control-plane bootstrap-kakao-concepts`는 기존 Control
 publisher/draft/evaluation/release를 쓴다. 실제 current support preset의 exact revision/hash를
 받아 모델 후보·PLATFORM 지침 pointer·shared1.7 capacity를 재사용하고 추천 ROLE만 발행한다.
 기존 프리셋·6개 슬롯·auth binding·capacity를 수정하지 않는다. admitted1.41 definition이

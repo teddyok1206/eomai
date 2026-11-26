@@ -35,6 +35,12 @@ Runner의 `kakao_report_catalog_client.py`는 Catalog 소켓에서 acceptance pi
 결과 또는 실패가 확정될 때만 시작한다. 검증 범위는 연결된 격리 실행이며 운영 preset
 발행, 활성화 및 실자료 시험은 별도다.
 
+`kakao_support_bootstrap.py`의 `eomctl control-plane bootstrap-kakao-reports`는 먼저 등록한
+`kakao-student-report.v1.yaml`과 정확한 보고서 지침 SHA를 검사하고, 현재 support 기준
+preset revision·hash의 모델 후보/PLATFORM/capacity만 재사용한다. 같은 Control 발행/평가
+경계를 개념 보강과 공유하지만 서로 다른 role protocol·purpose·Artifact key로 구별한다.
+이 명령은 활성 모드·계정·슬롯 상태를 바꾸거나 모델을 실행하지 않는다.
+
 `kakao_report_workspace.py`는 기존 배치에 신청하고, 이력과 현재 권한을 확인한 초안을 읽는다.
 누락 또는 연결 미확정 사진과 모델 제안은 원본 연결과 구별한다. 사진 별칭은 해당 초안에서만
 유효하고, 읽은 자료의 같은 권한과 포인터를 전송 전에 다시 검사한다. `report_workspace.py`

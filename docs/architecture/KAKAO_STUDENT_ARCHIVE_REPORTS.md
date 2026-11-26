@@ -271,6 +271,23 @@ JSON과 정해진 이름의 로컬 사진만 materialize한다. index, 원본 �
 보고서 실행 권한은 기존 원본·검토 권한 경계를 따르며, 학생 명부를 관리하는 `Q&A` 역할만
 받은 계정에는 원본 수집·열람이나 보고서 실행 권한을 부여하지 않는다.
 
+### 운영 preset 발행
+
+기존 Kakao 개념 보강과 같은 Control 발행 책임자가 `bootstrap-kakao-reports`로 보고서용
+`kakao-student-report`만 추가한다. 등록된 정확한 Workflow 정의, 고정된 보고서 지침 SHA,
+현재 공개된 support baseline revision/SHA·PLATFORM 지침·공유 capacity를 확인한다.
+역할·번들·preset·실행 계획의 기존 포인터와 이력은 그대로이며 report protocol 1.43과
+보고서 ROLE 파일만 새 목적에 연결한다. 별도 수용량·계정·인증·큐·DB 표는 만들지 않는다.
+입력은 고정된 설정과 기존 키 조회이며, 기존 목적별 발행 잠금과 마지막 Control transaction에서
+같은 baseline을 다시 검증한다. 같은 요청은 같은 발행물이며 다른 정책은 덮어쓰지 않는다.
+`NON_LIVE` 평가는 설치 계약만 검증한다. CLI 발행이나 migration만으로 슬롯·수집·명부가
+켜지지 않으며 actual 공유 실행과 source 확인은 별도다. 테스트 전용 직접 preset 발행을
+운영 절차로 복제하면 지침·baseline·평가 검증이 빠지므로 사용하지 않는다.
+설치 시에는 같은 snapshot의 정의를 `eomctl workflow definition import`하고 발행 영수증을
+확인한 뒤, 실제 Catalog source commit을 pin한 상태에서 보고서 drop-in만 별도로 적용한다.
+
+### 기존 Runner의 재인가
+
 Runner는 기존 Catalog 소켓의 전용 read operation으로 현재 workflow/step/plan과 work
 해시를 보낸다. 해당 단계가 수락된 현재 child에 정확히 연결됐는지 Catalog가 확인한다.
 요청으로 owner, binding, 파일 경로, 권한을 선택할 수 없으며 응답에는 해시와 판정만
