@@ -112,6 +112,10 @@ def synthetic_stage(
     # The 1.0 context models an archived 0051 wheel, not the current source head.
     from eom_orchestrator import migration
 
+    # The real helper adjusts process state in its own CLI process. Direct calls
+    # here must not clear a disposable database URL or alter imports for other tests.
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setattr(migration, "CURRENT_MIGRATION_REVISION", "20261010_0051")
     monkeypatch.setattr(operator, "require_root", lambda: None)
     monkeypatch.setattr(operator, "protected_path", lambda _path: None)
@@ -681,6 +685,8 @@ def test_closed_callback_enum_and_bootstrap_relative_source_are_not_generic_fram
         "MIGRATION_UPGRADE_0098_FROM_0097",
         "MIGRATION_VERIFY_0099",
         "MIGRATION_UPGRADE_0099_FROM_0098",
+        "MIGRATION_VERIFY_0105",
+        "MIGRATION_UPGRADE_0105_FROM_0099",
         "API_ROLE_BOOTSTRAP",
         "CATALOG_ROLE_RECONCILE",
         "HWPX_ROLE_RECONCILE",

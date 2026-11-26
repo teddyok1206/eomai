@@ -76,6 +76,11 @@ HTTP 준비를 가정하지 말고 기존 bounded health-ready 대기를 거친 
 actual package/DB/config 상태부터 대조하고 이미 적용된 wheel/migration을 반복하지 않는다.
 발생·복구 근거는 KakaoTalk 구현 체크포인트의2026-11-17 호환 설치 기록이다.
 
+KakaoTalk 학생 명부·보관·보고서용 0105는 protected context/admission 1.35에서 정확한
+0099에만 upgrade를 허용한다. 실제 head 0105 재확인은 읽기 전용이며 운영의 모드·프리셋·
+계정 역할은 별도다. [배포 어댑터](../operations/RELEASE_OPERATOR_RUNTIME.md)의 0105 절과
+실제 구현 체크포인트를 함께 확인한다.
+
 Excel 콘텐츠 편성0075/0076은 같은 protected operator의 context/admission1.22를 사용한다.
 정확한0074 predecessor부터 `MIGRATION_UPGRADE_0076_FROM_0074`로 이동하며 기존 migration은
 재해석하지 않는다. 새 head에서 옛 API의 exact-head readiness는 통과하지 않으므로,

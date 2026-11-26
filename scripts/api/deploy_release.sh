@@ -801,7 +801,7 @@ verify_mock_exam_deployment_admission() {
 prepare_runtime_dependencies() {
   getent group eom-codex-auth >/dev/null || \
     fail "eom-codex-auth identity must be deployed before the API unit"
-  run_release_operator MIGRATION_VERIFY_0099 "${COMMIT}"
+  run_release_operator MIGRATION_VERIFY_0105 "${COMMIT}"
   run_release_operator API_ROLE_BOOTSTRAP "${COMMIT}"
 }
 
@@ -2374,6 +2374,8 @@ load_role_input_schema("support", "workflow-role/1.39.0")
 load_codex_result_schema("material-learning-result@2.0")
 load_role_input_schema("support", "workflow-role/1.40.0")
 load_codex_result_schema("material-learning-result@3.0")
+load_role_input_schema("support", "workflow-role/1.43.0")
+load_codex_result_schema("kakao-report-coupling-result@1.0")
 load_role_input_schema("support", "workflow-role/1.28.0")
 load_role_input_schema("support", "workflow-role/1.29.0")
 load_role_input_schema("support", "workflow-role/1.30.0")

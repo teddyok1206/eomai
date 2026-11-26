@@ -1,5 +1,25 @@
 # Protected release-operator adapter
 
+## 2026-11-26 Kakao roster and student archive successor / source 0105
+
+Context/admission 1.35 pins `20261126_0105` to the existing four-wheel closure.
+The only new upgrade is `MIGRATION_UPGRADE_0105_FROM_0099`, an exact
+`20261123_0099` → `20261126_0105` transition through committed migrations 0100–0105.
+`MIGRATION_VERIFY_0105` and an already-0105 upgrade replay are read-only. Intermediate,
+older and unknown heads are not admissible upgrade origins. Older context schemas and
+callbacks remain immutable.
+
+The eleven-point boundary below applies: reviewed Git/archive/runtime and wheel hashes
+are the canonical identities and pointers, closed callback selection is O(1), and
+existing bounded admission owns validation. The existing Alembic owner and Catalog
+runtime role reconciler own DDL and role grants, independently of Web and workers. No
+new service, queue, access policy or privileged interpreter path is introduced. Report
+and archive activation remains separate; schema changes do not grant real users `Q&A`,
+switch on collection, publish a preset, or restart numerical jobs. Unknown state is
+observed before retry. Recovery retains private history at 0105 with compatible
+packages and feature switches; it does not drop the new tables or rerun failed jobs.
+Direct Alembic from a mutable checkout would bypass the existing source and wheel pins.
+
 ## 2026-11-16 Kakao durable content successor / source 0087
 
 Context/admission 1.27 pins 0087 and the existing four-wheel closure. The closed
