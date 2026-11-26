@@ -19,6 +19,11 @@ Studio에서 편집 후 PDF를 받으며 질문1쪽 뒤에 필요한 개념 쪽�
 역할/metadata를 유지하는 후속 PDF 입력과 공통 해석 owner는
 [자료 출력 문맥](kakao-study-output.md)에서 찾는다.
 
+학생별 NAS 보관·공유 슬롯 보고서 초안·조교 명부는
+[학생별 보관과 보고서 설계](../architecture/KAKAO_STUDENT_ARCHIVE_REPORTS.md)를 따른다.
+보관 manifest/CSV/파일 발행 모듈은 파생 열람 뷰만 만들며 원본 소스/학생 권한을 만들지 않는다.
+학교·연락처 DTO는 기존 학생 이름·표시 revision 계약과 별도이며, 연락처는 보고서 입력이 아니다.
+
 ## 책임과 원문
 
 기존 Studio/BFF → API → Catalog → Orchestrator 경계를 사용한다. 학생 대화는 비공개

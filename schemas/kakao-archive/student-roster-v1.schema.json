@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/student-roster-v1/1.0",
+  "$defs": {
+    "SchoolCreate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "source_binding_id",
+        "display_name",
+        "area"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "kakao-school-create/1.0"
+        },
+        "source_binding_id": {
+          "type": "string",
+          "pattern": "^kakaobinding_[0-9a-f]{32}$"
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "area": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "StudentRegister": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "source_binding_id",
+        "display_name",
+        "school_id",
+        "phone"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "kakao-student-register/1.0"
+        },
+        "source_binding_id": {
+          "type": "string",
+          "pattern": "^kakaobinding_[0-9a-f]{32}$"
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "school_id": {
+          "type": "string",
+          "pattern": "^kakaoschool_[0-9a-f]{32}$"
+        },
+        "phone": {
+          "type": "string",
+          "pattern": "^\\+[1-9][0-9]{7,14}$"
+        }
+      }
+    },
+    "SchoolView": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "school_id",
+        "display_name",
+        "area"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "kakao-school/1.0"
+        },
+        "school_id": {
+          "type": "string",
+          "pattern": "^kakaoschool_[0-9a-f]{32}$"
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "area": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "StudentView": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "student_id",
+        "display_revision_id",
+        "display_name",
+        "school",
+        "phone_last4"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "kakao-student-roster-entry/1.0"
+        },
+        "student_id": {
+          "type": "string",
+          "pattern": "^kakaostudent_[0-9a-f]{32}$"
+        },
+        "display_revision_id": {
+          "type": "string",
+          "pattern": "^kakaostudentrev_[0-9a-f]{32}$"
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "school": {
+          "$ref": "#/$defs/SchoolView"
+        },
+        "phone_last4": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$"
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/SchoolCreate"
+    },
+    {
+      "$ref": "#/$defs/StudentRegister"
+    },
+    {
+      "$ref": "#/$defs/SchoolView"
+    },
+    {
+      "$ref": "#/$defs/StudentView"
+    }
+  ]
+}
