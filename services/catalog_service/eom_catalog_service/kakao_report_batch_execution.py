@@ -85,6 +85,7 @@ class OpenedKakaoReportDraft:
     prepared: StoredKakaoReportInput
     result: ArtifactMemberPointer
     draft: KakaoReportDraftEvidence
+    student_name: str
 
 
 class KakaoReportBatchExecution:
@@ -151,11 +152,7 @@ class KakaoReportBatchExecution:
             return "FAILED" if self._batches.failed(child, code, now) else "STALE"
         prepared = self._inputs.open_exact(access, access.child_id, access.selection, child.input)
         self._draft(prepared, observed.result)
-        self._inputs.reauthorize_exact(
-            access,
-            prepared.index,
-            (prepared.index_pointer, prepared.input_pointer, observed.result),
-        )
+        self._inputs.reauthorize_opened(access, prepared, (observed.result,))
         return "DRAFT_READY" if self._batches.finished(child, observed.result, now) else "STALE"
 
     def reopen_draft(
@@ -166,10 +163,11 @@ class KakaoReportBatchExecution:
             raise KakaoArchiveError("KAKAO_REPORT_DRAFT_NOT_READY")
         prepared = self._inputs.open_exact(actor, child_id, child.access.selection, child.input)
         draft = self._draft(prepared, child.result)
-        self._inputs.reauthorize_exact(
-            actor, prepared.index, (prepared.index_pointer, prepared.input_pointer, child.result)
-        )
-        return OpenedKakaoReportDraft(prepared, child.result, draft)
+        student_name = self._inputs.reauthorize_opened(actor, prepared, (child.result,))
+        return OpenedKakaoReportDraft(prepared, child.result, draft, student_name)
+
+    def reauthorize_draft(self, actor: ActorContext, opened: OpenedKakaoReportDraft) -> None:
+        self._inputs.reauthorize_opened(actor, opened.prepared, (opened.result,))
 
     def _draft(
         self, prepared: StoredKakaoReportInput, pointer: ArtifactMemberPointer

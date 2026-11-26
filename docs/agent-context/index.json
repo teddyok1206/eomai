@@ -221,9 +221,16 @@
         "services/catalog_service/eom_catalog_service/kakao_report_batch_authority.py",
         "services/catalog_service/eom_catalog_service/kakao_report_batch_execution.py",
         "services/catalog_service/eom_catalog_service/kakao_report_authorization.py",
+        "services/catalog_service/eom_catalog_service/kakao_report_workspace.py",
+        "packages/catalog_contracts/eom_catalog_contracts/kakao_report_rpc.py",
+        "packages/kakao_archive_contracts/eom_kakao_archive_contracts/report_workspace.py",
+        "apps/application_api/eom_api/routers/kakao_reports.py",
+        "apps/web_gui/eom_web_gui/kakao_report_routes.py",
+        "apps/web_gui/eom_web_gui/static/kakao-reports.js",
         "services/workflow_runner/eom_workflow_runner/kakao_report_catalog_client.py",
         "services/orchestrator/eom_orchestrator/kakao_report_execution.py",
         "migrations/versions/20261126_0103_kakao_report_batches.py",
+        "migrations/versions/20261126_0104_kakao_report_history.py",
         "config/control-plane/kakao-report-coupling-v1/instructions/kakao-report-coupling.md"
       ],
       "test_paths": [
@@ -231,6 +238,8 @@
         "tests/integration/test_kakao_report_evidence.py",
         "tests/integration/test_kakao_report_batch.py",
         "tests/integration/test_kakao_report_runner.py",
+        "tests/integration/test_kakao_report_workspace_http.py",
+        "tests/web_gui/kakao_reports_browser_checks.mjs",
         "tests/integration/test_kakao_student_archive_projection.py"
       ],
       "reference_paths": [

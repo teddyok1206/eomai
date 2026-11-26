@@ -325,6 +325,12 @@ from eom_catalog_contracts.kakao_question_store import (
     KakaoQuestionMutation,
     KakaoQuestionPage,
 )
+from eom_catalog_contracts.kakao_report_rpc import (
+    KakaoReportFailure,
+    KakaoReportRequest,
+    parse_report_reply,
+    parse_report_request,
+)
 from eom_catalog_contracts.kakao_room_rpc import (
     CommandKakaoRoomRequest,
     KakaoRoomFailure,
@@ -400,6 +406,14 @@ from eom_catalog_contracts.registered_item_variation_source import (
     RegisteredVariationSelectionReply,
 )
 from eom_item_registry import RegistryError, RegistryErrorCode
+from eom_kakao_archive_contracts.report_workspace import (
+    ReportCreateIntent,
+    ReportPhotoDescriptor,
+    ReportPhotoQuery,
+    ReportQuery,
+    ReportQueryOutcome,
+    parse_report_outcome,
+)
 from eom_kakao_archive_contracts.supervised_view import KakaoSupervisedCommand, KakaoSupervisedView
 from eom_operator_identity import ActorContext
 from eom_workflow import PdfReviewDocumentPointer
@@ -748,6 +762,71 @@ class CatalogApplicationClient:
                 "KAKAO_ARCHIVE_UNAVAILABLE", "Private roster response invalid or unavailable"
             ) from error
         raise CatalogApplicationClientError(reply.error_code, "Private roster request failed")
+
+    def kakao_report(
+        self, intent: ReportQuery | ReportCreateIntent, *, actor: ActorContext
+    ) -> ReportQueryOutcome:
+        try:
+            frame = KakaoReportRequest.model_validate(
+                {**self._kakao_identity(actor), "intent": intent}
+            )
+            payload = frame.model_dump(mode="json")
+            parse_report_request(payload)
+            raw = self._raw_request(payload, timeout_seconds=EVIDENCE_RESPONSE_TIMEOUT_SECONDS)
+            value = self._kakao_report_outcome(frame, raw)
+            if isinstance(value, ReportPhotoDescriptor):
+                raise ValueError("unexpected report image response")
+            return value
+        except (OSError, ValueError, JsonSchemaValidationError) as error:
+            raise CatalogApplicationClientError(
+                "KAKAO_ARCHIVE_UNAVAILABLE", "Private report response invalid or unavailable"
+            ) from error
+
+    @staticmethod
+    def _kakao_report_outcome(
+        request: KakaoReportRequest, value: dict[str, object]
+    ) -> ReportQueryOutcome | ReportPhotoDescriptor:
+        reply = parse_report_reply(value)
+        if reply.request_id != request.request_id:
+            raise ValueError("different report request")
+        if isinstance(reply, KakaoReportFailure):
+            raise CatalogApplicationClientError(reply.error_code, "Private report request failed")
+        return parse_report_outcome(reply.outcome.model_dump(mode="json"), request.intent)
+
+    def kakao_report_photo(
+        self, intent: ReportPhotoQuery, *, actor: ActorContext
+    ) -> ProxiedItemMedia:
+        frame = KakaoReportRequest.model_validate({**self._kakao_identity(actor), "intent": intent})
+        payload = frame.model_dump(mode="json")
+        parse_report_request(payload)
+        self._validate_socket()
+        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            connection.settimeout(CONNECT_TIMEOUT_SECONDS)
+            connection.connect(str(self.socket_path))
+            connection.sendall(
+                json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
+            )
+            connection.settimeout(EVIDENCE_RESPONSE_TIMEOUT_SECONDS)
+            outcome = self._kakao_report_outcome(
+                frame, json.loads(self._read_media_header(connection))
+            )
+            if not isinstance(outcome, ReportPhotoDescriptor):
+                raise ValueError("not a report photo")
+            return ProxiedItemMedia(
+                connection=connection,
+                media_type=outcome.media_type,
+                content_length=outcome.content_length,
+                sha256=outcome.sha256,
+            )
+        except CatalogApplicationClientError:
+            connection.close()
+            raise
+        except (OSError, ValueError, JsonSchemaValidationError) as error:
+            connection.close()
+            raise CatalogApplicationClientError(
+                "KAKAO_ARCHIVE_UNAVAILABLE", "Private report photo unavailable"
+            ) from error
 
     def _request_kakao_student(
         self, request: KakaoStudentRequest

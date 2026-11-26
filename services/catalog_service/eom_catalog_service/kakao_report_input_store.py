@@ -54,6 +54,7 @@ class StoredKakaoReportInput:
     index: KakaoReportEvidenceIndex
     work: KakaoReportCouplingInput = field(repr=False)
     input_bytes: int
+    source_references: tuple[ArtifactMemberPointer, ...] = field(repr=False)
 
 
 class KakaoReportInputStore:
@@ -86,14 +87,13 @@ class KakaoReportInputStore:
                 raise
             return None
 
-    def reauthorize_exact(
+    def _source_references(
         self,
         actor: KakaoReportPrincipal,
         index: KakaoReportEvidenceIndex,
-        publication: tuple[ArtifactMemberPointer, ...] = (),
-    ) -> None:
+    ) -> tuple[ArtifactMemberPointer, ...]:
         self._scopes.reauthorize(actor, index.selection)
-        references = dict.fromkeys((*publication, *index.references()))
+        references = dict.fromkeys(index.references())
         for pin in index.selection.sources:
             confirmed = self._sources.get_source(
                 actor,
@@ -106,7 +106,26 @@ class KakaoReportInputStore:
             references.update(
                 dict.fromkeys(source_admission_pointers(confirmed.resolution.admission))
             )
-        self._scopes.reauthorize(actor, index.selection, artifact_references=tuple(references))
+        return tuple(references)
+
+    def reauthorize_opened(
+        self,
+        actor: KakaoReportPrincipal,
+        stored: StoredKakaoReportInput,
+        extra: tuple[ArtifactMemberPointer, ...] = (),
+    ) -> str:
+        # The immutable manifests were read and verified during open_exact. Recheck
+        # the same pins and access after I/O without reading their bytes again.
+        return self._scopes.reauthorize(
+            actor,
+            stored.index.selection,
+            artifact_references=(
+                stored.index_pointer,
+                stored.input_pointer,
+                *stored.source_references,
+                *extra,
+            ),
+        )
 
     def publish_one(
         self, actor: KakaoReportPrincipal, child_id: str, selection: KakaoReportStudentSources
@@ -146,7 +165,8 @@ class KakaoReportInputStore:
                 member(REPORT_EVIDENCE_MEMBER, receipt, REPORT_EVIDENCE_REF),
                 member(REPORT_INPUT_MEMBER, body, REPORT_INPUT_REF),
             )
-            self.reauthorize_exact(actor, index)
+            references = self._source_references(actor, index)
+            self._scopes.reauthorize(actor, index.selection, artifact_references=references)
             published = self._publisher.publish_first_observation(
                 members=members,
                 primary_file=REPORT_EVIDENCE_MEMBER,
@@ -222,8 +242,11 @@ class KakaoReportInputStore:
                 raise KakaoArchiveError(_INVALID)
             encoded = self._read(worker, MAX_REPORT_INPUT_BYTES)
             work = index.verify_input(encoded)
-            self.reauthorize_exact(actor, index, (pointer, worker))
-            return StoredKakaoReportInput(pointer, worker, index, work, len(encoded))
+            stored = StoredKakaoReportInput(
+                pointer, worker, index, work, len(encoded), self._source_references(actor, index)
+            )
+            self.reauthorize_opened(actor, stored)
+            return stored
         except KakaoArchiveError:
             raise
         except (ValueError, OSError):

@@ -124,7 +124,10 @@ from eom_catalog_contracts.curated_document_delivery_application import (
     CuratedDocumentDeliveryResponseV2,
     delivery_contract_version,
 )
-from eom_catalog_contracts.kakao_archive_rpc import KAKAO_BINDING_OPERATIONS
+from eom_catalog_contracts.kakao_archive_rpc import (
+    KAKAO_BINDING_OPERATIONS,
+    KAKAO_REPORT_WORKSPACE_OPERATION,
+)
 from eom_catalog_contracts.kakao_capture_rpc import KAKAO_CAPTURE_OPERATIONS
 from eom_catalog_contracts.kakao_collection_rpc import KAKAO_COLLECTION_OPERATIONS
 from eom_catalog_contracts.kakao_concept_rpc import CONCEPT_OPERATIONS
@@ -268,6 +271,7 @@ from eom_catalog_service.kakao_report_authorization import (
     CatalogKakaoReportAuthorizationService,
     dispatch_kakao_report_authorization,
 )
+from eom_catalog_service.kakao_report_dispatch import dispatch_kakao_report
 from eom_catalog_service.kakao_room_dispatch import dispatch_kakao_room
 from eom_catalog_service.kakao_room_service import KakaoRoomService
 from eom_catalog_service.kakao_roster_dispatch import dispatch_kakao_roster
@@ -334,6 +338,7 @@ _LOGGER = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from eom_catalog_service.kakao_capture_intake_service import KakaoCaptureIntakeService
     from eom_catalog_service.kakao_collection_service import KakaoCollectionService
+    from eom_catalog_service.kakao_report_workspace import KakaoReportWorkspace
 CATALOG_APPLICATION_SOCKET = Path(CATALOG_APPLICATION_SOCKET_PATH)
 MAX_MESSAGE_BYTES = CATALOG_APPLICATION_MAX_MESSAGE_BYTES
 SOCKET_MODE = CATALOG_APPLICATION_SOCKET_MODE
@@ -393,6 +398,9 @@ class _CatalogApplicationHandler(socketserver.StreamRequestHandler):
             if raw_operation == KAKAO_ROSTER_OPERATION:
                 self.wfile.write(dispatch_kakao_roster(self.server.kakao_roster, value))
                 self.wfile.flush()
+                return
+            if raw_operation == KAKAO_REPORT_WORKSPACE_OPERATION:
+                dispatch_kakao_report(self.server.kakao_reports, value, cast(BinaryIO, self.wfile))
                 return
             if isinstance(raw_operation, str) and raw_operation in KAKAO_ROOM_OPERATIONS:
                 self.wfile.write(dispatch_kakao_room(self.server.kakao_rooms, value))
@@ -2197,6 +2205,7 @@ class CatalogApplicationServer(_ThreadingUnixServer):
         kakao_questions: KakaoQuestionApplication | None = None,
         kakao_concept_authorizations: CatalogKakaoConceptAuthorizationService | None = None,
         kakao_report_authorizations: CatalogKakaoReportAuthorizationService | None = None,
+        kakao_reports: KakaoReportWorkspace | None = None,
         kakao_delivery: KakaoDeliveryApplication | None = None,
         kakao_manual: KakaoManualApplication | None = None,
         kakao_captures: KakaoCaptureIntakeService | None = None,
@@ -2251,6 +2260,7 @@ class CatalogApplicationServer(_ThreadingUnixServer):
         self.kakao_questions = kakao_questions
         self.kakao_concept_authorizations = kakao_concept_authorizations
         self.kakao_report_authorizations = kakao_report_authorizations
+        self.kakao_reports = kakao_reports
         self.kakao_delivery = kakao_delivery
         self.kakao_manual = kakao_manual
         self.kakao_captures = kakao_captures

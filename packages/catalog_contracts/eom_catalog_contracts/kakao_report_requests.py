@@ -1,8 +1,10 @@
 """User selection and immutable source pins; no execution or role grant."""
 
-from typing import Literal, Self
+from typing import Self
 
 from eom_kakao_archive_contracts.report_coupling import MAX_REPORT_WINDOWS, KakaoReportPeriod
+from eom_kakao_archive_contracts.report_workspace import MAX_REPORT_STUDENTS as MAX_REPORT_STUDENTS
+from eom_kakao_archive_contracts.report_workspace import ReportCreateInput
 from eom_protocol.artifact_members import ArtifactMemberPointer
 from pydantic import Field, StrictBool, model_validator
 
@@ -12,19 +14,10 @@ from .kakao_students import KakaoStudentId, KakaoStudentRevisionId
 from .models import FrozenModel
 from .validation import validate_contract
 
-MAX_REPORT_STUDENTS = 20
 
-
-class KakaoReportBatchCreate(FrozenModel):
-    schema_version: Literal["kakao-report-batch-create/1.0"] = "kakao-report-batch-create/1.0"
-    source_binding_id: KakaoBindingId
-    student_ids: tuple[KakaoStudentId, ...] = Field(min_length=1, max_length=MAX_REPORT_STUDENTS)
-    period: KakaoReportPeriod
-
+class KakaoReportBatchCreate(ReportCreateInput):
     @model_validator(mode="after")
-    def exact_selection(self) -> Self:
-        if len(set(self.student_ids)) != len(self.student_ids):
-            raise ValueError("KAKAO_REPORT_STUDENT_DUPLICATED")
+    def stored_contract(self) -> Self:
         validate_contract("kakao-report-batch-create-v1", self.model_dump(mode="json"))
         return self
 

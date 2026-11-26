@@ -33,4 +33,11 @@ Runner의 `kakao_report_catalog_client.py`는 Catalog 소켓에서 acceptance pi
 `kakao_report_execution.py`가 결과의 날짜·근거·키를 검사하고 본문 없는
 `report-result.json`을 기존 Orchestrator Artifact로 발행한다. 다음 학생은 앞 학생의
 결과 또는 실패가 확정될 때만 시작한다. 검증 범위는 연결된 격리 실행이며 운영 preset
-발행, Studio 편집·권한 조회, 활성화 및 실자료 시험은 별도다.
+발행, 활성화 및 실자료 시험은 별도다.
+
+`kakao_report_workspace.py`는 기존 배치에 신청하고, 이력과 현재 권한을 확인한 초안을 읽는다.
+누락 또는 연결 미확정 사진과 모델 제안은 원본 연결과 구별한다. 사진 별칭은 해당 초안에서만
+유효하고, 읽은 자료의 같은 권한과 포인터를 전송 전에 다시 검사한다. `report_workspace.py`
+→ `kakao_report_rpc.py` → API `routers/kakao_reports.py` → Studio `kakao_report_routes.py`와
+`static/kakao-reports.js`가 공개 경계다. 이력 인덱스는 0104다. 보고서 초안은 정본 질문
+편집이나 PDF 출력을 자동으로 실행하지 않는다.

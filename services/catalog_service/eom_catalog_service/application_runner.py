@@ -436,6 +436,7 @@ def serve() -> int:
                 else None
             ),
             kakao_report_authorizations=reports.authorization if reports is not None else None,
+            kakao_reports=reports.workspace if reports is not None else None,
             document_review_hwpx_corrections=DocumentReviewHwpxCorrectionService(engine),
             document_review_pdf_annotations=DocumentReviewPdfAnnotationService(engine),
             external_item_documents=external_item_documents,

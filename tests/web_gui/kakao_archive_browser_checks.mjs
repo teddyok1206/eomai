@@ -6,7 +6,7 @@ import {createRequire} from "node:module";
 const require = createRequire(import.meta.url);
 const {chromium} = require(process.env.EOM_WEB_PLAYWRIGHT_MODULE);
 const root = new URL("../../apps/web_gui/eom_web_gui/static/", import.meta.url);
-const assets = new Map(await Promise.all(["styles.css", "guide-mode.js", "guide-content.js", "kakao-archive.css", "kakao-archive.js", "kakao-roster.js", "kakao-publications.js", "kakao-study-editor.js", "kakao-concept-picker.js", "kakao-question-composer.js", "kakao-question-candidates.js", "kakao-students.js", "kakao-rooms.js", "kakao-room-collection.js", "kakao-manual.js", "kakao-supervised-room.js", "kakao-captures.js"].map(async name => [name, await readFile(new URL(name, root), "utf8")])));
+const assets = new Map(await Promise.all(["styles.css", "guide-mode.js", "guide-content.js", "kakao-archive.css", "kakao-archive.js", "kakao-roster.js", "kakao-reports.js", "kakao-publications.js", "kakao-study-editor.js", "kakao-concept-picker.js", "kakao-question-composer.js", "kakao-question-candidates.js", "kakao-students.js", "kakao-rooms.js", "kakao-room-collection.js", "kakao-manual.js", "kakao-supervised-room.js", "kakao-captures.js"].map(async name => [name, await readFile(new URL(name, root), "utf8")])));
 const app = `
 import {createKakaoArchive} from './kakao-archive.js';
 import {installGuideMode} from './guide-mode.js';
@@ -132,6 +132,7 @@ try {
   const page = await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:'reduce'}), errors = [], outbound = [];
   const collectionTab = page.getByRole('tab',{name:'대화 수집',exact:true});
   const questionsTab = page.getByRole('tab',{name:'질문 검토',exact:true});
+  const reportTab = page.getByRole('tab',{name:'보고서 초안',exact:true});
   const pdfTab = page.getByRole('tab',{name:'학생별 PDF',exact:true});
   const capture = async name => {
     if (!process.env.EOM_GUI_SCREENSHOT_DIR) return;
@@ -174,9 +175,12 @@ try {
   await draftToggle.click();
   await pdfTab.focus(); await page.keyboard.press('Home');
   assert.equal(await collectionTab.getAttribute('aria-selected'),'true');
+  await questionsTab.focus(); await page.keyboard.press('ArrowRight');
+  assert.equal(await reportTab.getAttribute('aria-selected'),'true');
+  await page.getByText('이 채널의 보고서 작업에 필요한 권한이 있어야 합니다.',{exact:true}).waitFor();
   for (const width of [1440,1024,820,390,320]) {
     await page.setViewportSize({width,height:900});
-    for (const tab of [collectionTab,questionsTab,pdfTab]) {
+    for (const tab of [collectionTab,questionsTab,reportTab,pdfTab]) {
       await tab.click();
       assert.ok(await tab.evaluate(el=>el.getBoundingClientRect().height>=44),'tab should be a comfortable target');
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),`Kakao workspace overflows at ${width}px`);

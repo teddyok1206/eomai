@@ -9,6 +9,7 @@ import {createKakaoCaptures} from "./kakao-captures.js";
 import {createKakaoPublications} from "./kakao-publications.js";
 import {createKakaoQuestionComposer} from "./kakao-question-composer.js";
 import {createKakaoQuestionCandidates, photoReviewNotices} from "./kakao-question-candidates.js";
+import {createKakaoReports} from "./kakao-reports.js";
 const BASE = "/kakao-archive";
 const ID = /^[a-z][a-z0-9_]{1,48}_[a-f0-9]{32}$/;
 const TERMINAL_RUNS = new Set(["COMPLETED", "PARTIAL", "FAILED", "CANCELLED", "PAUSED", "AUTH_REQUIRED"]);
@@ -16,7 +17,7 @@ const ACTIVE_RUNS = new Set(["QUEUED", "INVENTORY", "COLLECTING", "RECONCILING"]
 const MAX_PAGE = 100;
 const BINDING_ID = /^kakaobinding_[a-f0-9]{32}$/;
 const POLICY_ID = /^kakaopolicyrev_[a-f0-9]{32}$/;
-const WORK_AREAS = [["collection", "대화 수집"], ["questions", "질문 검토"], ["pdf", "학생별 PDF"]];
+const WORK_AREAS = [["collection", "대화 수집"], ["questions", "질문 검토"], ["reports", "보고서 초안"], ["pdf", "학생별 PDF"]];
 const DENIED_RESOURCE_CODES = new Set(["PERMISSION_DENIED", "KAKAO_ARCHIVE_PERMISSION_DENIED", "HTTP_403", "HTTP_404", "HTTP_410",
   "KAKAO_ARCHIVE_RESOURCE_NOT_FOUND", "KAKAO_ARCHIVE_RESOURCE_STALE", "API_PRECONDITION_FAILED"]);
 
@@ -66,6 +67,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
   const nodes = {};
   const students = createKakaoStudents({document, api, explainError});
   const roster = createKakaoRoster({document, api, explainError});
+  const reports = createKakaoReports({document, api, explainError, schedule, unschedule, pollMilliseconds});
   const supervised = createKakaoSupervisedRoom({document, api, explainError, schedule, unschedule,
     onReceived: () => captures.refresh()});
   const manual = createKakaoManual({document, api, explainError, schedule, unschedule, onViewerChange: lease => {
@@ -137,6 +139,11 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
   }
   function allowed(key) { return permissions.has(`kakao_archive:${key}`); }
   function rosterVisible() { return allowed("qa") && (!allowed("read") || rosterRequested); }
+  function syncReportView() {
+    const canRead = readReady();
+    reports.setContext(owner, canRead ? binding.source_binding_id : null, Boolean(canRead && allowed("edit")));
+    reports.setVisible(Boolean(active && canRead && selectedArea === "reports" && !rosterVisible()));
+  }
   function syncMode() {
     if (!installed) return;
     const showingRoster = rosterVisible();
@@ -147,6 +154,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     nodes.rosterToggle.textContent = showingRoster ? "대화·질문 보관으로" : "학생 관리";
     if (active && showingRoster) void roster.open();
     else roster.close({clear: !allowed("qa")});
+    syncReportView();
   }
   function mayManage() { return owner !== null && roles.has("ADMIN") && allowed("collect"); }
   // Capture/export controls still require verified capabilities; accepted question
@@ -170,6 +178,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     void publications.setBinding(null);
     composer.setBinding(null);
     candidates.setBinding(null);
+    syncReportView();
     nodes.workflow.hidden = true;
     nodes.connection.replaceChildren(); nodes.bindingRetirement.replaceChildren(); nodes.bindingTechnical.replaceChildren();
     nodes.collectionAction.replaceChildren(); nodes.run.replaceChildren();
@@ -203,6 +212,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
       tab.tabIndex = selected ? 0 : -1;
       panel.hidden = !selected;
     }
+    syncReportView();
     if (moveFocus) areas.get(name).tab.focus();
   }
 
@@ -326,6 +336,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     nodes.candidates = node("section", undefined, "panel kakao-panel kakao-question-candidates"); candidates.install(nodes.candidates);
     questions.append(scope, nodes.questionFeedback, work, nodes.composer, nodes.candidates);
 
+    reports.install(areas.get("reports").panel);
     const pdf = areas.get("pdf").panel;
     publications.install(pdf);
     nodes.archiveWorkspace = node("div");
@@ -499,6 +510,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
       }
       binding = detail; nodes.bindings.value = detail.state === "RETIRED" ? "" : value;
       nodes.workflow.hidden = !readReady();
+      syncReportView();
       if (readReady()) empty(nodes.questions, "질문 목록을 불러오고 있습니다.");
       await rooms.setBinding(detail);
       await manual.setBinding(detail);

@@ -1,5 +1,9 @@
 """Catalog authority for the already accepted report child, never a delegated worker identity."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from eom_catalog_contracts.kakao_report_authorization import (
     REPORT_AUTHORIZATION_MAX_BYTES,
     KakaoReportAuthorizationReply,
@@ -24,9 +28,9 @@ from eom_workflow_runner.models import (
 )
 
 from .kakao_archive_authorization import KakaoArchiveError
-from .kakao_report_batch_models import KakaoReportBatchRecord, KakaoReportChildRecord
-from .kakao_report_batch_service import _child_pin
-from .kakao_report_sources import KakaoReportSources
+
+if TYPE_CHECKING:
+    from .kakao_report_sources import KakaoReportSources
 
 _INVALID = "KAKAO_REPORT_AUTHORIZATION_PIN_INVALID"
 
@@ -36,6 +40,9 @@ class CatalogKakaoReportAuthorizationService:
         self._sources = sources
 
     def authorize(self, request: KakaoReportAuthorizationRequest) -> KakaoReportAuthorizationReply:
+        from .kakao_report_batch_models import KakaoReportBatchRecord, KakaoReportChildRecord
+        from .kakao_report_batch_service import _child_pin
+
         with self._sources.sessions() as session:
             workflow = session.get(WorkflowInstanceRecord, request.workflow_id)
             step = session.get(WorkflowStepRunRecord, request.step_run_id)

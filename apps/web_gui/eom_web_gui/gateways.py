@@ -15,6 +15,14 @@ from typing import Any, Literal, Protocol
 from urllib.parse import quote
 
 import httpx
+from eom_kakao_archive_contracts.report_workspace import (
+    ReportCreateIntent,
+    ReportPhotoDescriptor,
+    ReportPhotoQuery,
+    ReportQuery,
+    ReportQueryOutcome,
+    parse_report_outcome,
+)
 from eom_kakao_archive_contracts.supervised_view import (
     KakaoSupervisedCommand,
     KakaoSupervisedView,
@@ -814,6 +822,14 @@ class ApplicationGateway(Protocol):
     async def kakao_roster(
         self, session: WebSession, intent: RosterIntent, *, idempotency_key: str | None = None
     ) -> RosterOutcome: ...
+
+    async def kakao_report(
+        self, session: WebSession, intent: ReportQuery | ReportCreateIntent
+    ) -> ReportQueryOutcome: ...
+
+    async def kakao_report_photo(
+        self, session: WebSession, intent: ReportPhotoQuery
+    ) -> KakaoQuestionMedia: ...
 
     async def kakao_student_list(
         self, session: WebSession, *, limit: int = 50, cursor: str | None = None
@@ -2952,10 +2968,58 @@ class HttpApplicationGateway:
         ):
             if identity is not None:
                 _require_id(identity, prefix)
-        async with self._download(
+        return await self._kakao_private_photo(
             session,
             f"/api/v1/kakao-archive/questions/{question}/revisions/{revision}/images/{attachment}",
-            params={"source_binding_id": binding, **({"room_id": room} if room else {})},
+            {"source_binding_id": binding, **({"room_id": room} if room else {})},
+        )
+
+    async def kakao_report(
+        self, session: WebSession, intent: ReportQuery | ReportCreateIntent
+    ) -> ReportQueryOutcome:
+        prefix = "/api/v1/kakao-archive/reports"
+        if isinstance(intent, ReportCreateIntent):
+            response = await self._authorized(
+                session,
+                "POST",
+                prefix,
+                json=intent.command.model_dump(mode="json"),
+                headers={"Idempotency-Key": intent.idempotency_key},
+                timeout=130.0,
+            )
+        else:
+            response = await self._authorized(
+                session,
+                "POST",
+                prefix + "/query",
+                json=intent.model_dump(mode="json"),
+                timeout=130.0,
+            )
+        try:
+            outcome = parse_report_outcome(self._data(response), intent)
+            if isinstance(outcome, ReportPhotoDescriptor):
+                raise ValueError("unexpected report photo response")
+            return outcome
+        except ValueError as error:
+            raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
+
+    async def kakao_report_photo(
+        self, session: WebSession, intent: ReportPhotoQuery
+    ) -> KakaoQuestionMedia:
+        return await self._kakao_private_photo(
+            session,
+            "/api/v1/kakao-archive/reports/"
+            f"{intent.batch_id}/children/{intent.child_id}/photos/{intent.photo_key}",
+            {"source_binding_id": intent.source_binding_id},
+        )
+
+    async def _kakao_private_photo(
+        self, session: WebSession, path: str, params: dict[str, str | int | float | bool | None]
+    ) -> KakaoQuestionMedia:
+        async with self._download(
+            session,
+            path,
+            params=params,
             timeout=130.0,
         ) as response:
             media = response.headers.get("content-type", "").split(";", 1)[0]

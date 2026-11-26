@@ -136,6 +136,15 @@
 .kakao-study-history { margin-block: 10px; }
 .kakao-study-reference { display: grid; gap: 8px; min-width: 0; }
 .kakao-study-reference-preview { max-width: 100%; max-height: 240px; width: auto; height: auto; object-fit: contain; justify-self: start; }
+.kakao-report-selection, .kakao-report-workspace ol.control-list { padding-inline-start: 0; margin: 0; }
+.kakao-report-workspace .control-row { flex-wrap: wrap; }
+.kakao-report-group { margin-top: 12px; padding: 12px; border: 1px solid var(--eom-divider); border-radius: var(--eom-radius-card); }
+.kakao-report-group h4 { margin: 12px 0 6px; }
+.kakao-report-message { margin-top: 8px; }
+.kakao-report-message p { margin: 4px 0 8px; white-space: pre-wrap; }
+.kakao-report-photo { margin: 8px 0; }
+.kakao-report-photo figcaption { margin-bottom: 4px; }
+.kakao-report-photo img { display: block; max-width: 100%; max-height: 340px; object-fit: contain; }
 .kakao-study-paste { border: 1px dashed var(--eom-border); border-radius: var(--eom-radius-control); background: var(--eom-porcelain); padding: 12px; }
 .kakao-concept-picker { margin-block: 8px; padding: 12px; border: 1px solid var(--eom-divider); border-radius: var(--eom-radius-control); min-width: 0; }
 .kakao-concept-picker h6 { margin: 0 0 8px; font: inherit; font-weight: 650; }

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from itertools import pairwise
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Final, Literal, get_args
 
 from pydantic import Field, TypeAdapter
 
@@ -43,6 +43,7 @@ type KakaoBindingErrorCode = Literal[
 ]
 KAKAO_BINDING_OPERATIONS = frozenset(get_args(KakaoBindingOperation.__value__))
 KAKAO_BINDING_ERROR_CODES = frozenset(get_args(KakaoBindingErrorCode.__value__))
+KAKAO_REPORT_WORKSPACE_OPERATION: Final = "KAKAO_REPORT_WORKSPACE"
 RequestId = Annotated[
     str, Field(min_length=3, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]+$")
 ]

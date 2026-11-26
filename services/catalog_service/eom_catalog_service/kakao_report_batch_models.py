@@ -39,6 +39,13 @@ class KakaoReportBatchRecord(Base):
         Index(
             "ix_kakao_report_due", "due_at", "batch_id", postgresql_where=text("due_at IS NOT NULL")
         ),
+        Index(
+            "ix_kakao_report_history",
+            "owner_operator_id",
+            "source_binding_id",
+            "created_at",
+            "batch_id",
+        ),
     )
     batch_id: Mapped[str] = mapped_column(String(49), primary_key=True)
     owner_operator_id: Mapped[str] = mapped_column(String(41), nullable=False)

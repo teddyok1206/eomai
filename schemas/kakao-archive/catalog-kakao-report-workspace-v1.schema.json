@@ -1,0 +1,593 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/catalog-kakao-report-workspace-v1/1.0",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/ok"
+    },
+    {
+      "$ref": "#/$defs/failed"
+    }
+  ],
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "const": "KAKAO_REPORT_WORKSPACE"
+        },
+        "actor_id": {
+          "type": "string",
+          "pattern": "^operator_[0-9a-f]{32}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^apisession_[0-9a-f]{32}$"
+        },
+        "authentication_time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]+$",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "intent": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/listQuery"
+            },
+            {
+              "$ref": "#/$defs/batchQuery"
+            },
+            {
+              "$ref": "#/$defs/draftQuery"
+            },
+            {
+              "$ref": "#/$defs/photoQuery"
+            },
+            {
+              "$ref": "#/$defs/create"
+            }
+          ]
+        }
+      },
+      "required": [
+        "operation",
+        "actor_id",
+        "session_id",
+        "authentication_time",
+        "request_id",
+        "intent"
+      ]
+    },
+    "listQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "LIST"
+        },
+        "source_binding_id": {
+          "type": "string",
+          "pattern": "^kakaobinding_[0-9a-f]{32}$"
+        },
+        "before_batch_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^kakaoreportbatch_[0-9a-f]{32}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "action",
+        "source_binding_id",
+        "before_batch_id"
+      ]
+    },
+    "batchQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "BATCH"
+        },
+        "source_binding_id": {
+          "type": "string",
+          "pattern": "^kakaobinding_[0-9a-f]{32}$"
+        },
+        "batch_id": {
+          "type": "string",
+          "pattern": "^kakaoreportbatch_[0-9a-f]{32}$"
+        }
+      },
+      "required": [
+        "action",
+        "source_binding_id",
+        "batch_id"
+      ]
+    },
+    "draftQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "DRAFT"
+        },
+        "source_binding_id": {
+          "type": "string",
+          "pattern": "^kakaobinding_[0-9a-f]{32}$"
+        },
+        "batch_id": {
+          "type": "string",
+          "pattern": "^kakaoreportbatch_[0-9a-f]{32}$"
+        },
+        "child_id": {
+          "type": "string",
+          "pattern": "^kakaoreportchild_[0-9a-f]{32}$"
+        }
+      },
+      "required": [
+        "action",
+        "source_binding_id",
+        "batch_id",
+        "child_id"
+      ]
+    },
+    "photoQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "PHOTO"
+        },
+        "source_binding_id": {
+          "type": "string",
+          "pattern": "^kakaobinding_[0-9a-f]{32}$"
+        },
+        "batch_id": {
+          "type": "string",
+          "pattern": "^kakaoreportbatch_[0-9a-f]{32}$"
+        },
+        "child_id": {
+          "type": "string",
+          "pattern": "^kakaoreportchild_[0-9a-f]{32}$"
+        },
+        "photo_key": {
+          "type": "string",
+          "pattern": "^[PU][0-9]{4}$"
+        }
+      },
+      "required": [
+        "action",
+        "source_binding_id",
+        "batch_id",
+        "child_id",
+        "photo_key"
+      ]
+    },
+    "create": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "CREATE"
+        },
+        "command": {
+          "$ref": "eom://schemas/kakao-archive/report-batch-create-v1/1.0"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "pattern": "^[!-~]{16,128}$"
+        }
+      },
+      "required": [
+        "action",
+        "command",
+        "idempotency_key"
+      ]
+    },
+    "ok": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "const": "KAKAO_REPORT_WORKSPACE"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]+$",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "status": {
+          "const": "OK"
+        },
+        "outcome": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/list"
+            },
+            {
+              "$ref": "#/$defs/batch"
+            },
+            {
+              "$ref": "#/$defs/draft"
+            },
+            {
+              "$ref": "#/$defs/photo"
+            }
+          ]
+        }
+      },
+      "required": [
+        "operation",
+        "request_id",
+        "status",
+        "outcome"
+      ]
+    },
+    "failed": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "const": "KAKAO_REPORT_WORKSPACE"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]+$",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "status": {
+          "const": "ERROR"
+        },
+        "error_code": {
+          "enum": [
+            "CATALOG_APPLICATION_UNAVAILABLE",
+            "CATALOG_APPLICATION_INTERNAL_ERROR",
+            "KAKAO_ARCHIVE_REQUEST_INVALID",
+            "KAKAO_ARCHIVE_RESULT_INVALID",
+            "KAKAO_ARCHIVE_RESULT_TOO_LARGE",
+            "KAKAO_ARCHIVE_PERMISSION_DENIED",
+            "KAKAO_ARCHIVE_RESOURCE_NOT_FOUND",
+            "KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT",
+            "KAKAO_ARCHIVE_BINDING_RETIRED",
+            "KAKAO_ARCHIVE_ROOM_RETIRED",
+            "KAKAO_REPORT_DRAFT_NOT_READY",
+            "KAKAO_REPORT_SOURCE_SCOPE_CHANGED",
+            "KAKAO_REPORT_PHOTO_UNAVAILABLE"
+          ]
+        }
+      },
+      "required": [
+        "operation",
+        "request_id",
+        "status",
+        "error_code"
+      ]
+    },
+    "list": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "LIST"
+        },
+        "source_binding_id": {
+          "type": "string",
+          "pattern": "^kakaobinding_[0-9a-f]{32}$"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "eom://schemas/kakao-archive/report-batch-state-v1/1.0"
+          },
+          "maxItems": 20
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^kakaoreportbatch_[0-9a-f]{32}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "action",
+        "source_binding_id",
+        "items",
+        "next_cursor"
+      ]
+    },
+    "batch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "BATCH"
+        },
+        "batch": {
+          "$ref": "eom://schemas/kakao-archive/report-batch-state-v1/1.0"
+        }
+      },
+      "required": [
+        "action",
+        "batch"
+      ]
+    },
+    "draft": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "DRAFT"
+        },
+        "source_binding_id": {
+          "type": "string",
+          "pattern": "^kakaobinding_[0-9a-f]{32}$"
+        },
+        "batch_id": {
+          "type": "string",
+          "pattern": "^kakaoreportbatch_[0-9a-f]{32}$"
+        },
+        "child_id": {
+          "type": "string",
+          "pattern": "^kakaoreportchild_[0-9a-f]{32}$"
+        },
+        "student_id": {
+          "type": "string",
+          "pattern": "^kakaostudent_[0-9a-f]{32}$"
+        },
+        "student_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "period": {
+          "$ref": "eom://schemas/kakao-archive/report-batch-state-v1/1.0#/properties/period"
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/group"
+          },
+          "maxItems": 160
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/message"
+          },
+          "maxItems": 320
+        },
+        "photos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/draftPhoto"
+          },
+          "maxItems": 104
+        },
+        "unresolved_message_keys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^M[0-9]{4}$"
+          },
+          "maxItems": 320
+        },
+        "media_incomplete": {
+          "type": "boolean"
+        },
+        "review_required": {
+          "const": true
+        }
+      },
+      "required": [
+        "action",
+        "source_binding_id",
+        "batch_id",
+        "child_id",
+        "student_id",
+        "student_name",
+        "period",
+        "groups",
+        "messages",
+        "photos",
+        "unresolved_message_keys",
+        "media_incomplete",
+        "review_required"
+      ]
+    },
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "student_message_keys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^M[0-9]{4}$"
+          },
+          "maxItems": 320,
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "reply_message_keys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^M[0-9]{4}$"
+          },
+          "maxItems": 320,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "student_message_keys",
+        "reply_message_keys"
+      ]
+    },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^M[0-9]{4}$"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "local_date": {
+          "type": "string",
+          "format": "date"
+        },
+        "time_basis": {
+          "enum": [
+            "VERIFIED_KST",
+            "CSV_LOCAL_UNVERIFIED"
+          ]
+        },
+        "known_role": {
+          "enum": [
+            "student",
+            "staff",
+            "system",
+            "unknown"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "TEXT",
+            "PHOTO_MARKER",
+            "OTHER"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "text",
+        "local_date",
+        "time_basis",
+        "known_role",
+        "kind"
+      ]
+    },
+    "draftPhoto": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[PU][0-9]{4}$"
+        },
+        "relationship": {
+          "enum": [
+            "SOURCE",
+            "SUGGESTED",
+            "UNLINKED"
+          ]
+        },
+        "message_key": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^M[0-9]{4}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "MESSAGE_CONTEXT",
+                "VISIBLE_CONTENT"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "relationship",
+        "message_key",
+        "reason"
+      ]
+    },
+    "photo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "PHOTO"
+        },
+        "source_binding_id": {
+          "type": "string",
+          "pattern": "^kakaobinding_[0-9a-f]{32}$"
+        },
+        "batch_id": {
+          "type": "string",
+          "pattern": "^kakaoreportbatch_[0-9a-f]{32}$"
+        },
+        "child_id": {
+          "type": "string",
+          "pattern": "^kakaoreportchild_[0-9a-f]{32}$"
+        },
+        "photo_key": {
+          "type": "string",
+          "pattern": "^[PU][0-9]{4}$"
+        },
+        "media_type": {
+          "enum": [
+            "image/png",
+            "image/jpeg",
+            "image/webp"
+          ]
+        },
+        "content_length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 33554432
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "action",
+        "source_binding_id",
+        "batch_id",
+        "child_id",
+        "photo_key",
+        "media_type",
+        "content_length",
+        "sha256"
+      ]
+    }
+  }
+}

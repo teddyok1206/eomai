@@ -16,10 +16,11 @@ from eom_catalog_contracts.kakao_report_batch import (
 from eom_catalog_contracts.kakao_report_evidence import REPORT_EVIDENCE_MEMBER, REPORT_EVIDENCE_REF
 from eom_catalog_contracts.kakao_report_requests import KakaoReportBatchCreate
 from eom_kakao_archive_contracts.report_coupling import KakaoReportPeriod
+from eom_kakao_archive_contracts.report_workspace import REPORT_PAGE_SIZE, ReportHistory
 from eom_operator_identity import ActorContext
 from eom_protocol.artifact_members import ArtifactMemberPointer
 from eom_workflow.kakao_report_request import REPORT_RESULT_MEMBER, REPORT_RESULT_REF
-from sqlalchemy import and_, select
+from sqlalchemy import and_, literal, select, tuple_
 from sqlalchemy.orm import Session
 
 from .kakao_archive_authorization import KakaoArchiveError
@@ -180,12 +181,15 @@ class KakaoReportBatchService:
 
     @staticmethod
     def _status(session: Session, batch: Batch) -> KakaoReportBatchStatus:
-        children = tuple(
-            _child_status(child)
-            for child in session.scalars(
-                select(Child).where(Child.batch_id == batch.batch_id).order_by(Child.ordinal)
-            )
+        children = session.scalars(
+            select(Child).where(Child.batch_id == batch.batch_id).order_by(Child.ordinal)
         )
+        return KakaoReportBatchService._status_rows(batch, tuple(map(_child_status, children)))
+
+    @staticmethod
+    def _status_rows(
+        batch: Batch, children: tuple[KakaoReportChildStatus, ...]
+    ) -> KakaoReportBatchStatus:
         if (
             len(children) != batch.student_count
             or next(
@@ -223,6 +227,47 @@ class KakaoReportBatchService:
     def get(self, actor: ActorContext, binding: str, batch_id: str) -> KakaoReportBatchStatus:
         with self.sessions.begin() as session:
             return self._status(session, self._owned(session, actor, binding, batch_id))
+
+    def history(
+        self, actor: ActorContext, binding: str, before_batch_id: str | None = None
+    ) -> ReportHistory:
+        with self.sessions.begin() as session:
+            owner = self.scopes.authorize_request(session, actor, binding)
+            query = select(Batch).where(
+                Batch.owner_operator_id == owner, Batch.source_binding_id == binding
+            )
+            if before_batch_id is not None:
+                before = self._owned(session, actor, binding, before_batch_id)
+                query = query.where(
+                    tuple_(Batch.created_at, Batch.batch_id)
+                    < tuple_(literal(before.created_at), literal(before.batch_id))
+                )
+            rows = tuple(
+                session.scalars(
+                    query.order_by(Batch.created_at.desc(), Batch.batch_id.desc())
+                    .limit(REPORT_PAGE_SIZE + 1)
+                    .with_for_update(read=True)
+                )
+            )
+            selected = rows[:REPORT_PAGE_SIZE]
+            by_batch: dict[str, list[KakaoReportChildStatus]] = {
+                row.batch_id: [] for row in selected
+            }
+            if by_batch:
+                children = session.scalars(
+                    select(Child)
+                    .where(Child.batch_id.in_(by_batch))
+                    .order_by(Child.batch_id, Child.ordinal)
+                )
+                for child in children:
+                    by_batch[child.batch_id].append(_child_status(child))
+            return ReportHistory(
+                source_binding_id=binding,
+                items=tuple(
+                    self._status_rows(row, tuple(by_batch[row.batch_id])) for row in selected
+                ),
+                next_cursor=selected[-1].batch_id if len(rows) > REPORT_PAGE_SIZE else None,
+            )
 
     def owned_child(
         self, actor: ActorContext, binding: str, batch_id: str, child_id: str
