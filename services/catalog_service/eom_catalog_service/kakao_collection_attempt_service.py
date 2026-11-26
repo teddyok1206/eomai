@@ -9,6 +9,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from eom_catalog_contracts.kakao_capture_review_photos import (
+    CAPTURE_REVIEW_PHOTOS_MEMBER,
+    CAPTURE_REVIEW_PHOTOS_REF,
+    MAX_CAPTURE_REVIEW_PHOTOS_BYTES,
+    KakaoCaptureReviewPhotos,
+)
 from eom_catalog_contracts.kakao_collection_attempt import KakaoCollectionAttempt
 from eom_catalog_contracts.kakao_room_intake import manual_room_identity_sha256
 from eom_catalog_contracts.kakao_source import (
@@ -34,7 +40,11 @@ from eom_kakao_archive_contracts.capture import (
     validate_capture_inputs,
     validate_capture_result,
 )
-from eom_kakao_archive_contracts.open_room_download import OpenRoomDownloadReceipt, RoomPhotoReceipt
+from eom_kakao_archive_contracts.open_room_download import (
+    OpenRoomDownloadReceiptV2,
+    OpenRoomReceipt,
+    RoomPhotoReceipt,
+)
 from eom_operator_identity import ActorContext, PermissionKey
 from eom_orchestrator.database import build_session_factory
 from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
@@ -66,6 +76,7 @@ from .kakao_capture_publication import (
 from .kakao_capture_result_publication import (
     find_kakao_capture_result,
     publish_kakao_capture_result,
+    validate_capture_review_context,
 )
 from .kakao_collection_attempt_models import KakaoCollectionAttemptRecord as Attempt
 from .kakao_collection_authorization import (
@@ -84,7 +95,10 @@ from .kakao_source_models import (
     KakaoSourceHeadRecord,
     KakaoSourceRevisionRecord,
 )
-from .kakao_source_pointers import validate_source_pointer_metadata_batch
+from .kakao_source_pointers import (
+    resolve_optional_kakao_json_sibling,
+    validate_source_pointer_metadata_batch,
+)
 from .kakao_source_service import (
     AcceptedKakaoSource,
     KakaoSourceService,
@@ -93,6 +107,9 @@ from .kakao_source_service import (
 
 _INVALID = "KAKAO_ARCHIVE_CAPTURE_EVIDENCE_INVALID"
 type CaptureSourcePrincipal = ActorContext | KakaoCollectionSourceAccess
+type CapturePhotoReviewPublisher = Callable[
+    [CaptureResult, CaptureRoomReport, Callable[[], None]], KakaoCaptureReviewPhotos | None
+]
 
 
 class UnusableKakaoOpenRoomOutput(KakaoArchiveError):
@@ -408,8 +425,15 @@ class KakaoCollectionAttemptService:
             inventory,
         )
 
-    def _read[T: BaseModel](self, pointer: ArtifactMemberPointer, model: type[T]) -> T:
-        if pointer.schema_ref != CAPTURE_REF or pointer.media_type != "application/json":
+    def _read[T: BaseModel](
+        self,
+        pointer: ArtifactMemberPointer,
+        model: type[T],
+        *,
+        schema_ref: str = CAPTURE_REF,
+        limit: int = 4 * 1024 * 1024,
+    ) -> T:
+        if pointer.schema_ref != schema_ref or pointer.media_type != "application/json":
             raise KakaoArchiveError(_INVALID)
         try:
             payload = self.artifacts.read_member(
@@ -417,9 +441,9 @@ class KakaoCollectionAttemptService:
                 revision_id=pointer.artifact_revision_id,
                 member_path=pointer.member_path,
                 sha256=pointer.sha256,
-                schema_ref=CAPTURE_REF,
+                schema_ref=schema_ref,
                 media_type="application/json",
-                max_bytes=4 * 1024 * 1024,
+                max_bytes=limit,
             )
             value = model.model_validate_json(payload)
             if sha256_bytes(canonical_json_bytes(value.model_dump(mode="json"))) != pointer.sha256:
@@ -592,7 +616,7 @@ class KakaoCollectionAttemptService:
         attempt_id: str,
         *,
         expected_room: tuple[str, str],
-        read_receipt: Callable[[], OpenRoomDownloadReceipt],
+        read_receipt: Callable[[], OpenRoomReceipt],
         read_csv: Callable[[CsvMember], bytes],
         read_photo: Callable[[RoomPhotoReceipt], bytes],
     ) -> RoomCaptureDocuments:
@@ -626,6 +650,16 @@ class KakaoCollectionAttemptService:
                     unresolved_visible_bubbles=receipt.unresolved_visible_bubbles,
                     started_at=receipt.started_at,
                     ended_at=receipt.ended_at,
+                    same_room_photos=(
+                        receipt.same_room_photos
+                        if isinstance(receipt, OpenRoomDownloadReceiptV2)
+                        else ()
+                    ),
+                    review_handoff_sha256=(
+                        sha256_bytes(receipt.encoded())
+                        if isinstance(receipt, OpenRoomDownloadReceiptV2)
+                        else None
+                    ),
                 ),
                 read_photo=read_photo,
             )
@@ -652,6 +686,7 @@ class KakaoCollectionAttemptService:
         source_commit: str,
         read_result: Callable[[], bytes],
         read_member: CaptureMemberReader,
+        publish_review_photos: CapturePhotoReviewPublisher | None = None,
     ) -> KakaoCollectionAttempt:
         """Trusted controller ingress; no public result/authority or new worker execution.
 
@@ -700,6 +735,7 @@ class KakaoCollectionAttemptService:
                     raise UnusableKakaoOpenRoomOutput(_INVALID) from None
             authorize()
             report = None
+            photo_review = None
             if result.report is not None:
                 member = result.report
                 if member.size_bytes > 4 * 1024 * 1024:
@@ -715,6 +751,15 @@ class KakaoCollectionAttemptService:
                 if canonical_json_bytes(report.model_dump(mode="json")) != report_raw:
                     raise ValueError
                 authorize()
+                if publish_review_photos is not None:
+                    validate_capture_result(
+                        command,
+                        result,
+                        report,
+                        capability=capability,
+                        current_fence=command.execution.fence,
+                    )
+                    photo_review = publish_review_photos(result, report, authorize)
             pointer = publish_kakao_capture_result(
                 publisher,
                 staging_root=self.artifacts.settings.staging_root,
@@ -724,6 +769,7 @@ class KakaoCollectionAttemptService:
                 report=report,
                 source_commit=source_commit,
                 authorize=authorize,
+                photo_review=photo_review,
             )
         except KakaoArchiveError:
             raise
@@ -741,6 +787,12 @@ class KakaoCollectionAttemptService:
             if row is None or row.state == "RESERVED" or row.capability_sha256 is None:
                 raise KakaoArchiveError(_INVALID)
             context = self._context(session, row, row.capability_sha256)
+            review_pointer = resolve_optional_kakao_json_sibling(
+                session,
+                pointer,
+                member_path=CAPTURE_REVIEW_PHOTOS_MEMBER,
+                schema_ref=CAPTURE_REVIEW_PHOTOS_REF,
+            )
         assert context.command is not None
         command = self._read(context.command, CaptureCommand)
         capability = self._read(context.capability, CaptureCapability)
@@ -756,11 +808,23 @@ class KakaoCollectionAttemptService:
             )
         )
         report = None if report_pointer is None else self._read(report_pointer, CaptureRoomReport)
+        review = (
+            None
+            if review_pointer is None
+            else self._read(
+                review_pointer,
+                KakaoCaptureReviewPhotos,
+                schema_ref=CAPTURE_REVIEW_PHOTOS_REF,
+                limit=MAX_CAPTURE_REVIEW_PHOTOS_BYTES,
+            )
+        )
         self._match(command, context.attempt)
         try:
             validate_capture_result(
                 command, result, report, capability=capability, current_fence=context.attempt.fence
             )
+            if review is not None:
+                validate_capture_review_context(review, result, report)
         except ValueError:
             raise KakaoArchiveError(_INVALID) from None
         with self._sessions.begin() as session:
@@ -791,6 +855,7 @@ class KakaoCollectionAttemptService:
                     context.command,
                     context.capability,
                     *((report_pointer,) if report_pointer else ()),
+                    *((review_pointer, *review.references()) if review_pointer and review else ()),
                 ),
             )
             if row.state == "RESULT_ACCEPTED":

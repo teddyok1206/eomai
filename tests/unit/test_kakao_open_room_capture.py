@@ -9,7 +9,6 @@ from eom_kakao_archive_collector import open_room_capture as capture
 from eom_kakao_archive_collector.manual_capture_files import DownloadedFile
 from eom_kakao_archive_collector.profile import BrowserRuntimeError
 from eom_kakao_archive_collector.room_read_transfer import (
-    CompletedUnassociatedPhoto,
     RefusedPhotoAction,
     RoomTransfer,
 )
@@ -121,16 +120,23 @@ def test_unknown_second_transfer_keeps_first_without_exporting_again(monkeypatch
     menu.assert_not_awaited()
 
 
-def test_completed_unbound_photo_preserves_verified_inputs_and_exports_csv_once(monkeypatch):
+@pytest.mark.parametrize("in_scope", [True, False])
+def test_completed_unbound_photo_preserves_verified_inputs_and_exports_csv_once(
+    monkeypatch, in_scope
+):
     third = SECOND.replace("/second/", "/third/")
     value = document([(FIRST, False), (SECOND, False), (third, False), (None, True)])
     photo = RoomTransfer(DownloadedFile(10, "sha256:" + "a" * 64), value)
     csv = RoomTransfer(DownloadedFile(20, "sha256:" + "b" * 64), value)
-    monkeypatch.setattr(capture, "observe_room_document", AsyncMock(return_value=value))
-    monkeypatch.setattr(capture, "reserve_download_payload", Mock())
-    read = AsyncMock(
-        side_effect=(photo, CompletedUnassociatedPhoto("KAKAO_ROOM_TRANSFER_UNASSOCIATED"), csv)
+    candidate = RoomTransfer(DownloadedFile(11, "sha256:" + "c" * 64), None, False)
+    after_download = (
+        value if in_scope else document([(FIRST.replace("/room/", "/another/"), False)])
     )
+    monkeypatch.setattr(
+        capture, "observe_room_document", AsyncMock(side_effect=(value, after_download))
+    )
+    monkeypatch.setattr(capture, "reserve_download_payload", Mock())
+    read = AsyncMock(side_effect=(photo, candidate, csv))
     menu = AsyncMock(return_value=True)
     monkeypatch.setattr(capture, "receive_room_transfer", read)
     monkeypatch.setattr(capture, "trigger_room_read_action", menu)
@@ -146,6 +152,17 @@ def test_completed_unbound_photo_preserves_verified_inputs_and_exports_csv_once(
     assert result.csv is csv and result.error_code is None
     assert result.unresolved_visible_bubbles == 3
     assert [stored.image_path for stored in result.photos] == [FIRST]
+    if in_scope:
+        assert len(result.same_room_photos) == 1
+        saved = result.same_room_photos[0]
+        assert (saved.relative_path, saved.sha256, saved.document) == (
+            "outputs/photo-2.bin",
+            candidate.payload.sha256,
+            value,
+        )
+        assert "target" not in saved.model_dump()
+    else:
+        assert not result.same_room_photos
     assert [call.kwargs.get("image_path") for call in read.await_args_list] == [FIRST, SECOND, None]
     assert [call.args[1] for call in read.await_args_list] == [
         capture.RoomReadAction.DOWNLOAD_IMAGE,

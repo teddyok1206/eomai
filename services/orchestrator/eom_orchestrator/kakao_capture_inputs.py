@@ -13,8 +13,9 @@ from eom_kakao_archive_contracts.open_room_download import (
     MAX_OPEN_ROOM_RECEIPT_BYTES,
     OPEN_ROOM_RECEIPT_NAME,
     InvalidOpenRoomDownloadReceipt,
-    OpenRoomDownloadReceipt,
-    RoomPhotoReceipt,
+    OpenRoomPhotoMember,
+    OpenRoomReceipt,
+    decode_open_room_download,
 )
 from eom_kakao_archive_contracts.render import LocalMember, sha256
 
@@ -84,14 +85,14 @@ class KakaoCaptureOutputReader:
         """Fixed C1 failure proposal, distinct from an ordinary staged result."""
         return self._read(f"outputs/{ROOM_AUTH_REFUSAL_NAME}", maximum=32768)
 
-    def open_room_download(self) -> OpenRoomDownloadReceipt:
+    def open_room_download(self) -> OpenRoomReceipt:
         raw = self._read(f"outputs/{OPEN_ROOM_RECEIPT_NAME}", maximum=MAX_OPEN_ROOM_RECEIPT_BYTES)
         try:
-            return OpenRoomDownloadReceipt.decode(raw)
+            return decode_open_room_download(raw)
         except InvalidOpenRoomDownloadReceipt:
             raise KakaoCaptureInputError("KAKAO_CAPTURE_RECEIPT_INVALID") from None
 
-    def read_open_room_photo(self, photo: RoomPhotoReceipt) -> bytes:
+    def read_open_room_photo(self, photo: OpenRoomPhotoMember) -> bytes:
         if (
             re.fullmatch(r"outputs/photo-[1-6]\.bin", photo.relative_path) is None
             or type(photo.size_bytes) is not int

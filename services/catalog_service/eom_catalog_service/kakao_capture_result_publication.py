@@ -5,6 +5,12 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+from eom_catalog_contracts.kakao_capture_review_photos import (
+    CAPTURE_REVIEW_PHOTOS_MEMBER,
+    CAPTURE_REVIEW_PHOTOS_REF,
+    MAX_CAPTURE_REVIEW_PHOTOS_BYTES,
+    KakaoCaptureReviewPhotos,
+)
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_kakao_archive_contracts.capture import (
@@ -54,6 +60,32 @@ def find_kakao_capture_result(
         return None
 
 
+def validate_capture_review_context(
+    review: KakaoCaptureReviewPhotos,
+    result: CaptureResult,
+    report: CaptureRoomReport | None,
+) -> None:
+    if (
+        report is None
+        or not review.matches_capture(
+            binding_id=report.source_binding_id,
+            room_id=report.room_id,
+            attempt_id=report.execution.attempt_id,
+            command_sha256=result.command_sha256,
+            csv_sha256=report.raw_csv.sha256,
+        )
+        or len(review.photos) + review.rejected_count > report.unresolved_attachment_bubbles
+    ):
+        raise ValueError("KAKAO_ARCHIVE_REVIEW_PHOTO_INVALID")
+    assigned = {
+        attachment.member.relative_path
+        for attachment in report.attachments
+        if attachment.member is not None
+    }
+    if any(f"outputs/photo-{photo.ordinal}.bin" in assigned for photo in review.photos):
+        raise ValueError("KAKAO_ARCHIVE_REVIEW_PHOTO_INVALID")
+
+
 def publish_kakao_capture_result(
     publisher: ControlFileSetPublisher,
     *,
@@ -64,6 +96,7 @@ def publish_kakao_capture_result(
     report: CaptureRoomReport | None,
     source_commit: str,
     authorize: Callable[[], None],
+    photo_review: KakaoCaptureReviewPhotos | None = None,
 ) -> ArtifactMemberPointer:
     authorize()
     validate_capture_result(
@@ -76,16 +109,29 @@ def publish_kakao_capture_result(
         files["room-report.json"] = canonical_json_bytes(report.model_dump(mode="json"))
         if len(files["room-report.json"]) > 4 * 1024 * 1024:
             raise ValueError("KAKAO_CAPTURE_REPORT_SIZE_INVALID")
+    if photo_review is not None:
+        validate_capture_review_context(photo_review, result, report)
+        review_bytes = canonical_json_bytes(photo_review.model_dump(mode="json"))
+        if len(review_bytes) > MAX_CAPTURE_REVIEW_PHOTOS_BYTES:
+            raise ValueError("KAKAO_CAPTURE_REPORT_SIZE_INVALID")
+        files[CAPTURE_REVIEW_PHOTOS_MEMBER] = review_bytes
     with tempfile.TemporaryDirectory(prefix="kakao-result.", dir=staging_root) as temporary:
         root = Path(temporary)
         members = []
-        for name, raw in files.items():
+        for name, raw in sorted(files.items()):
             path = root / name
             with path.open("xb") as stream:
                 stream.write(raw)
             members.append(
                 ControlFileSetMember(
-                    name, path, sha256_bytes(raw), len(raw), CAPTURE_REF, "application/json"
+                    name,
+                    path,
+                    sha256_bytes(raw),
+                    len(raw),
+                    CAPTURE_REVIEW_PHOTOS_REF
+                    if name == CAPTURE_REVIEW_PHOTOS_MEMBER
+                    else CAPTURE_REF,
+                    "application/json",
                 )
             )
         authorize()

@@ -530,7 +530,9 @@ from eom_kakao_archive_contracts.capture import validate_capture_contract
 from eom_kakao_archive_contracts.kakao_remote import ProfileFence
 from eom_kakao_archive_contracts.manual_download import ManualDownloadResult
 from eom_kakao_archive_contracts.manual_observation import ManualPageObservation
-from eom_kakao_archive_contracts.open_room_download import OpenRoomDownloadReceipt
+from eom_kakao_archive_contracts.open_room_download import (
+    OpenRoomDownloadReceiptV2, decode_open_room_download,
+)
 from eom_kakao_archive_contracts.render import canonical_bytes, sha256
 from eom_kakao_archive_contracts.supervised_room import (
     SupervisedRoomResult,SupervisedRoomStart,SupervisedRoomStop)
@@ -975,7 +977,7 @@ async def persistent_auto(command, root, incoming, outputs):
    return
   await manual_driver.run_auto(config,asyncio.Event())
  evidence=(outputs/'open-room.json').read_bytes()
- proof=OpenRoomDownloadReceipt.decode(evidence)
+ proof=decode_open_room_download(evidence)
  assert proof.command_sha256==sha256(canonical_bytes(command.model_dump(mode='json')))
  assert proof.raw_csv.sha256==sha256((outputs/'source.csv').read_bytes())
  assert len(proof.photos)==1 and proof.unresolved_visible_bubbles==0
@@ -1061,7 +1063,8 @@ async def main():
     capture=await capture_open_room_attempt(
       page,command,channel_key='p',room_key='r',incoming=incoming,outputs=outputs)
     assert capture.error_code is None and capture.csv is not None, capture.error_code
-    proof=OpenRoomDownloadReceipt.decode((outputs/'open-room.json').read_bytes())
+    proof=decode_open_room_download((outputs/'open-room.json').read_bytes())
+    assert isinstance(proof,OpenRoomDownloadReceiptV2)
     accepted=sys.argv[2] in {'room-direct-link','room-direct-preview'}
     if accepted:
      assert len(capture.photos)==len(proof.photos)==1
@@ -1074,7 +1077,12 @@ async def main():
      missing=2 if sys.argv[2]=='room-direct-duplicate' else 1
      assert not capture.photos and not proof.photos
      assert capture.unresolved_visible_bubbles==proof.unresolved_visible_bubbles==missing
-     assert not (outputs/'photo-1.bin').exists()
+     assert len(proof.same_room_photos)==1
+     unassigned=proof.same_room_photos[0]
+     assert unassigned.relative_path=='outputs/photo-1.bin'
+     assert (outputs/'photo-1.bin').read_bytes()==b'synthetic download bytes'
+     assert unassigned.sha256==sha256((outputs/'photo-1.bin').read_bytes())
+     assert 'target' not in unassigned.model_dump() and not (outputs/'photo-2.bin').exists()
     assert b'NEVER_PERSIST_QUERY' not in (outputs/'open-room.json').read_bytes()
     assert (outputs/'source.csv').read_bytes()==b'DATE,USER,MESSAGE'+bytes([10])
     assert proof.raw_csv.sha256==sha256((outputs/'source.csv').read_bytes())
@@ -1133,7 +1141,7 @@ async def main():
      assert capture.error_code is None and capture.csv and len(capture.photos)==1
      assert capture.unresolved_visible_bubbles==int(sys.argv[2]=='room-photo-refused')
     evidence=(outputs/'open-room.json').read_bytes()
-    proof=OpenRoomDownloadReceipt.decode(evidence)
+    proof=decode_open_room_download(evidence)
     assert (outputs/'source.csv').read_bytes()==b'DATE,USER,MESSAGE'+bytes([10])
     if sys.argv[2]=='room-photo-refused':
      assert proof.unresolved_visible_bubbles==1

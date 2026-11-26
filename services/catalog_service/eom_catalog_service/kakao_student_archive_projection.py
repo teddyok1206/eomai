@@ -97,9 +97,7 @@ class KakaoStudentArchiveProjection:
                 )
                 value = read_current_archive_label(session, room, update)
                 if material is not None:
-                    self._sources.validate_accepted_source_metadata(
-                        session, access, (material.accepted,)
-                    )
+                    self._sources.validate_archive_material_metadata(session, access, material)
                 return value
 
         display = label()

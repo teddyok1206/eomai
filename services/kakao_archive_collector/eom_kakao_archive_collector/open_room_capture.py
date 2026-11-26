@@ -12,8 +12,10 @@ from eom_kakao_archive_contracts.capture import CaptureCommand, CsvMember
 from eom_kakao_archive_contracts.manual_observation import ManualDocument
 from eom_kakao_archive_contracts.open_room_download import (
     OPEN_ROOM_RECEIPT_NAME,
-    OpenRoomDownloadReceipt,
+    OpenRoomDownloadReceiptV2,
     RoomPhotoReceipt,
+    SameRoomPhotoReceipt,
+    observes_only_room,
 )
 from eom_kakao_archive_contracts.render import canonical_bytes, sha256
 
@@ -21,7 +23,6 @@ from .manual_capture_files import reserve_download_payload, write_capture_receip
 from .profile import BrowserRuntimeError
 from .room_read_actions import RoomReadAction, trigger_room_read_action
 from .room_read_transfer import (
-    CompletedUnassociatedPhoto,
     RefusedPhotoAction,
     RoomTransfer,
     RoomTransferPage,
@@ -50,6 +51,7 @@ class OpenRoomCapture:
     photos: tuple[OpenRoomPhoto, ...] = field(repr=False)
     unresolved_visible_bubbles: int
     error_code: str | None
+    same_room_photos: tuple[SameRoomPhotoReceipt, ...] = field(default=(), repr=False)
 
 
 @dataclass(slots=True)
@@ -125,7 +127,8 @@ async def capture_open_room(
         raise BrowserRuntimeError("KAKAO_OPEN_ROOM_EVIDENCE_UNAVAILABLE")
     targets, unresolved = visible_photo_plan(document, channel_key=channel_key, room_key=room_key)
     reserve_download_payload(incoming, outputs / "room.capture")
-    photos = []
+    photos: list[OpenRoomPhoto] = []
+    same_room_photo: SameRoomPhotoReceipt | None = None
     try:
         for ordinal, target in enumerate(targets, 1):
             name = f"photo-{ordinal}.bin"  # Decoder verifies media type downstream.
@@ -138,12 +141,22 @@ async def capture_open_room(
                     incoming=incoming,
                     destination=outputs / name,
                     image_path=target,
+                    expected_path=document.path,
+                    retain_unassociated_photo=True,
                 )
             except RefusedPhotoAction:
                 # The fixed read guard did not click; a fresh guard may read the next photo.
                 continue
-            except CompletedUnassociatedPhoto:
-                # Do not collect more ambiguous photos; the independent CSV can still be read.
+            if not received.photo_target_verified:
+                observed = await observe_room_document(page, expected_path=document.path)
+                if observed is not None and observes_only_room(observed, (channel_key, room_key)):
+                    same_room_photo = SameRoomPhotoReceipt(
+                        relative_path=f"outputs/{name}",
+                        sha256=received.payload.sha256,
+                        size_bytes=received.payload.size_bytes,
+                        document=observed,
+                    )
+                # The local file has room evidence at most. Do not try more weak actions.
                 break
             photos.append(OpenRoomPhoto(name, target, received))
         if not await trigger_room_read_action(
@@ -157,13 +170,24 @@ async def capture_open_room(
             room_key=room_key,
             incoming=incoming,
             destination=outputs / "source.csv",
+            expected_path=document.path,
         )
     except BrowserRuntimeError as error:
         # Keep known files. Unknown action outcome may not start another transfer.
         return OpenRoomCapture(
             None, tuple(photos), unresolved + len(targets) - len(photos), error.code
         )
-    return OpenRoomCapture(csv, tuple(photos), unresolved + len(targets) - len(photos), None)
+    same_room_photos: tuple[SameRoomPhotoReceipt, ...] = ()
+    if (
+        same_room_photo is not None
+        and csv.document is not None
+        and csv.document.path == same_room_photo.document.path
+        and observes_only_room(csv.document, (channel_key, room_key))
+    ):
+        same_room_photos = (same_room_photo,)
+    return OpenRoomCapture(
+        csv, tuple(photos), unresolved + len(targets) - len(photos), None, same_room_photos
+    )
 
 
 async def capture_open_room_attempt(
@@ -189,7 +213,7 @@ async def capture_open_room_attempt(
     )
     if capture.error_code is not None or capture.csv is None:
         return capture
-    receipt = OpenRoomDownloadReceipt(
+    receipt = OpenRoomDownloadReceiptV2(
         command_sha256=sha256(canonical_bytes(command.model_dump(mode="json"))),
         started_at=started_at,
         ended_at=datetime.now(UTC),
@@ -209,6 +233,7 @@ async def capture_open_room_attempt(
             )
             for photo in capture.photos
         ),
+        same_room_photos=capture.same_room_photos,
         unresolved_visible_bubbles=capture.unresolved_visible_bubbles,
     )
     write_capture_receipt(outputs / OPEN_ROOM_RECEIPT_NAME, receipt.encoded())

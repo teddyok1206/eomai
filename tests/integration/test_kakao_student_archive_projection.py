@@ -1,5 +1,6 @@
 """Accepted local capture → durable source obligation → private derived files, no live NAS."""
 
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from eom_catalog_contracts.kakao_students import KakaoStudentRename
 from eom_catalog_service import kakao_student_archive_composition
 from eom_catalog_service.kakao_collection_attempt_service import KakaoCollectionAttemptService
 from eom_catalog_service.kakao_collection_models import KakaoCollectionRunRecord
+from eom_catalog_service.kakao_collection_source_composition import admit_staged_kakao_open_room
 from eom_catalog_service.kakao_room_service import KakaoRoomService
 from eom_catalog_service.kakao_source_models import KakaoStudentArchiveUpdateRecord
 from eom_catalog_service.kakao_source_service import KakaoSourceService
@@ -19,6 +21,13 @@ from eom_catalog_service.kakao_student_archive_updates import (
     record_student_archive_update,
 )
 from eom_catalog_service.kakao_student_service import KakaoStudentService
+from eom_kakao_archive_contracts.capture import CsvMember
+from eom_kakao_archive_contracts.manual_observation import ManualDocument
+from eom_kakao_archive_contracts.open_room_download import (
+    OpenRoomDownloadReceiptV2,
+    SameRoomPhotoReceipt,
+)
+from eom_kakao_archive_contracts.render import sha256
 from eom_orchestrator import kakao_student_archive
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -28,13 +37,15 @@ from tests.integration.test_kakao_collection_source_access import attempt as att
 from tests.integration.test_kakao_collection_source_access import browser as browser
 from tests.integration.test_kakao_collection_source_access import cap as cap
 from tests.integration.test_kakao_collection_source_access import collection as collection
-from tests.integration.test_kakao_collection_source_access import expire_session
+from tests.integration.test_kakao_collection_source_access import expire_session, photo
 from tests.integration.test_kakao_collection_source_access import h as h
 from tests.integration.test_kakao_collection_source_access import intake as intake
 from tests.integration.test_kakao_room_storage import student_and_map
 from tests.integration.test_kakao_source_storage import source_store as source_store
 from tests.integration.test_kakao_staged_source_admission import admit
 from tests.integration.test_kakao_staged_source_admission import staged as staged
+from tests.unit.test_kakao_archive_rules import csv_bytes
+from tests.unit.test_kakao_photo_alignment import document
 
 pytestmark = [pytest.mark.integration, pytest.mark.api_integration]
 
@@ -69,6 +80,135 @@ def _read_archive(root: Path, student):
     )
     assert view is not None
     return view
+
+
+@pytest.mark.parametrize("capture", ["same_room", "other_room", "not_an_image"])
+def test_room_only_photo_survives_replay_and_stays_out_of_questions(
+    staged, tmp_path, monkeypatch, capture
+):
+    attempt, data = staged.attempt, staged.data
+    command = data.command
+    service = _enabled_attempt(staged)
+    student, _ = _student_for(
+        attempt.engine, attempt.actor, command.source_binding_id, command.room_id
+    )
+    room = ("channel-one", "room-one")
+    service.prepare_auto_room(data.reserved.attempt_id, space_key="scope", expected_room=room)
+
+    def observation(room_key):
+        return ManualDocument.model_validate(
+            document(
+                [
+                    ("text", "고유 질문"),
+                    ("photo", f"/api/profiles/{room[0]}/chats/{room_key}/a/b/image"),
+                ],
+                path=f"/space/scope/channel/{room[0]}/chats",
+            )
+        )
+
+    source_raw = csv_bytes(
+        [
+            ["2026-11-16 12:00:00", "anonymous", "고유 질문"],
+            ["2026-11-16 12:00:01", "anonymous", "사진"],
+        ]
+    )
+    image = b"not an image" if capture == "not_an_image" else photo()
+    receipt = OpenRoomDownloadReceiptV2(
+        command_sha256=data.command_pointer.sha256,
+        started_at=data.report.observed_start_at,
+        ended_at=data.report.observed_end_at,
+        raw_csv=CsvMember(
+            relative_path="outputs/source.csv",
+            sha256=sha256(source_raw),
+            size_bytes=len(source_raw),
+        ),
+        csv_document=observation(room[1]),
+        photos=(),
+        same_room_photos=(
+            SameRoomPhotoReceipt(
+                relative_path="outputs/photo-1.bin",
+                document=observation("other-room" if capture == "other_room" else room[1]),
+                sha256=sha256(image),
+                size_bytes=len(image),
+            ),
+        ),
+        unresolved_visible_bubbles=1,
+    )
+    staged_files = {
+        "outputs/source.csv": source_raw,
+        "outputs/photo-1.bin": image,
+        "outputs/open-room.json": receipt.encoded(),
+    }
+    for name, raw in staged_files.items():
+        path = staged.workspace / name
+        path.write_bytes(raw)
+        path.chmod(0o640)
+    browser = attempt.browser
+    browser.h.now = max(browser.h.now, datetime.now(UTC))
+    browser.service.request_stop(attempt.active.browser_run_id)
+    browser.service.accept_closed(
+        attempt.active.browser_run_id, observe_stopped=lambda intent: closed(browser, intent)
+    )
+
+    def adopt():
+        return admit_staged_kakao_open_room(
+            service,
+            data.reserved.attempt_id,
+            output_root=staged.root,
+            worker_uid=os.getuid(),
+            control_gid=os.getgid(),
+            expected_room=room,
+            result_publisher=staged.publisher,
+            source_commit="b" * 40,
+            idempotency_key=staged.key,
+            expected_source_revision_id=None,
+            expected_resource_version=0,
+        )
+
+    accepted = adopt()
+    for name in staged_files:
+        (staged.workspace / name).unlink()
+    assert not accepted.resolution.admission.attachments
+    assert adopt().replayed
+    access = service.accepted_source_access(data.reserved.attempt_id)
+    material = service.sources.resolve_archive_material(
+        access,
+        command.source_binding_id,
+        command.room_id,
+        source_revision_id=accepted.resolution.source_revision_id,
+    )
+    assert not any(row.attachments for row in material.normalization.messages)
+    if capture == "other_room":
+        assert material.photo_review is None
+    else:
+        review = material.photo_review
+        assert review is not None
+        assert review.pointer.artifact_revision_id == (
+            accepted.resolution.admission.authority.capture_result.artifact_revision_id
+        )
+        assert review.evidence.handoff_sha256 == sha256(receipt.encoded())
+        assert review.evidence.rejected_count == int(capture == "not_an_image")
+        if capture == "same_room":
+            assert len(review.evidence.photos) == 1
+            candidate = review.evidence.photos[0]
+            assert candidate.disposition == "UNASSIGNED" and candidate.reason == "DIRECT_SAME_ROOM"
+            assert candidate.original.sha256 == sha256(image)
+            assert "row_ordinal" not in candidate.model_dump()
+    root = tmp_path / "unassigned"
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(kakao_student_archive_composition, "_PRIVATE_ROOT", root)
+    coordinator = kakao_student_archive_composition.build_student_archive_projection(
+        attempt.engine, service
+    )
+    assert coordinator.advance_once() == "PUBLISHED"
+    view = _read_archive(root, student)
+    assert view.manifest.csv.row_count == 2
+    assert len(view.manifest.photos) == int(capture == "same_room")
+    if capture == "same_room":
+        (folder,) = root.iterdir()
+        (stored,) = (folder / "사진").iterdir()
+        assert stored.read_bytes() == image
+    assert coordinator.advance_once() == "IDLE"
 
 
 def test_actual_source_archive_recovers_after_collection_closes_and_session_ends(

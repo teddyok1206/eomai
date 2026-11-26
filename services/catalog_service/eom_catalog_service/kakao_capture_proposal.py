@@ -3,7 +3,7 @@
 import re
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from uuid import NAMESPACE_URL, uuid5
 
@@ -11,6 +11,7 @@ from eom_catalog_contracts.kakao_archive import (
     KakaoAttachmentObservation,
     KakaoMessageObservation,
 )
+from eom_catalog_contracts.kakao_capture_review_photos import ReviewPhotoReason
 from eom_catalog_contracts.kakao_media import MAX_MEDIA_BYTES
 from eom_kakao_archive_contracts.capture import (
     CaptureAttachment,
@@ -28,7 +29,12 @@ from eom_kakao_archive_contracts.capture import (
     validate_capture_result,
 )
 from eom_kakao_archive_contracts.manual_observation import ManualDocument
-from eom_kakao_archive_contracts.open_room_download import RoomPhotoReceipt
+from eom_kakao_archive_contracts.open_room_download import (
+    OpenRoomPhotoMember,
+    RoomPhotoReceipt,
+    SameRoomPhotoReceipt,
+    observes_only_room,
+)
 from eom_kakao_archive_contracts.render import LocalMember, canonical_bytes, sha256
 
 from .kakao_csv_parser import parse_kakao_csv, read_kakao_csv_messages
@@ -53,6 +59,8 @@ class OpenRoomDownloadEvidence:
     csv_document: ManualDocument | None = field(repr=False)
     photos: tuple[RoomPhotoReceipt, ...] = field(default=(), repr=False)
     unresolved_visible_bubbles: int = 0
+    same_room_photos: tuple[SameRoomPhotoReceipt, ...] = field(default=(), repr=False)
+    review_handoff_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +79,18 @@ class PartialRoomEvidence:
 
 
 @dataclass(frozen=True, slots=True)
+class CaptureReviewDownload:
+    member: OpenRoomPhotoMember = field(repr=False)
+    reason: ReviewPhotoReason
+
+
+@dataclass(frozen=True, slots=True)
+class CaptureReviewDownloads:
+    handoff_sha256: str
+    downloads: tuple[CaptureReviewDownload, ...] = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class RoomCaptureDocuments:
     """Local documents that accompany the already captured CSV and image members."""
 
@@ -79,6 +99,7 @@ class RoomCaptureDocuments:
     normalization_bytes: bytes = field(repr=False)
     report_bytes: bytes = field(repr=False)
     result_bytes: bytes = field(repr=False)
+    photo_review: CaptureReviewDownloads | None = field(default=None, repr=False)
 
 
 def _attachment(
@@ -134,14 +155,18 @@ def build_open_room_proposal(
     """Validate and join bounded downloads; this never admits or publishes a source."""
     validate_capture_inputs(command, capability, inventory)
     photos = evidence.photos
+    all_photos: tuple[OpenRoomPhotoMember, ...] = (*photos, *evidence.same_room_photos)
     if (
-        len(photos) > 6
-        or len({photo.relative_path for photo in photos}) != len(photos)
+        len(all_photos) > 6
+        or len({photo.relative_path for photo in all_photos}) != len(all_photos)
+        or len(evidence.same_room_photos) > 1
+        or len(evidence.same_room_photos) > evidence.unresolved_visible_bubbles
+        or (evidence.same_room_photos and evidence.review_handoff_sha256 is None)
         or not 0 <= evidence.unresolved_visible_bubbles <= 100000
         or any(
             not _PHOTO_MEMBER.fullmatch(photo.relative_path)
             or not 0 < photo.size_bytes <= MAX_MEDIA_BYTES
-            for photo in photos
+            for photo in all_photos
         )
     ):
         raise InvalidKakaoCaptureBytes("KAKAO_ARCHIVE_CAPTURE_DOWNLOAD_INVALID")
@@ -171,12 +196,9 @@ def build_open_room_proposal(
             if occurrence is not None:
                 matches.append((occurrence.row_ordinal, photo))
     row_counts = Counter(row for row, _ in matches)
-    attachments = tuple(
-        _attachment(command, row, photo, read_photo)
-        for row, photo in matches
-        if row_counts[row] == 1
-    )
-    return build_partial_room_capture(
+    unique = tuple((row, photo) for row, photo in matches if row_counts[row] == 1)
+    attachments = tuple(_attachment(command, row, photo, read_photo) for row, photo in unique)
+    documents = build_partial_room_capture(
         command,
         capability,
         inventory,
@@ -193,6 +215,33 @@ def build_open_room_proposal(
                 evidence.unresolved_visible_bubbles + len(photos) - len(attachments)
             ),
         ),
+    )
+    if (
+        evidence.review_handoff_sha256 is None
+        or csv_doc is None
+        or not observes_only_room(csv_doc, evidence.expected_room)
+    ):
+        return documents
+    attached_paths = {photo.relative_path for _, photo in unique}
+    candidates = tuple(
+        CaptureReviewDownload(
+            photo,
+            "DIRECT_SAME_ROOM" if isinstance(photo, SameRoomPhotoReceipt) else "ROW_NOT_UNIQUE",
+        )
+        for photo in all_photos
+        if photo.relative_path not in attached_paths
+        and (document := photo.document) is not None
+        and document.path == csv_doc.path
+        and observes_only_room(
+            document,
+            evidence.expected_room,
+            photo_target=photo.target if isinstance(photo, RoomPhotoReceipt) else None,
+        )
+    )
+    if not candidates:
+        return documents
+    return replace(
+        documents, photo_review=CaptureReviewDownloads(evidence.review_handoff_sha256, candidates)
     )
 
 

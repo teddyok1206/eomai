@@ -307,3 +307,13 @@ I/O 전후 확인해 두 exact capture에서 이를 호출한다. CSV parser의 
 예약·늦은 권한 철회·관측 불일치·종료 실패·terminal 불변·원래 이력/다른 binding 보존을
 검사한다. 기존 worker ProfileFence와 hash parity, closed owner metadata와 schema mirror도
 검사한다. 실제 UI selector/수집/PDF와 protected 설치 검증은 별도로 기록한다.
+
+### AUTO의 방 단위 사진 후보
+
+`open_room_download.py`는 새 `2.0` handoff와 기존 `1.0`을 구별한다. 같은 방의
+사진·CSV 관측이 모두 있어도, 표준 C1과 정규화에는 유일하게 해석된 위치만 들어간다.
+`kakao_capture_review_publication.py`는 직접 수신만 확인했거나 CSV 행이 유일하지 않은
+사진의 원본·검증 포인터를 같은 결과 revision의 `review-photos.json`에 별도로 기록한다.
+`resolve_archive_material`은 현재 권한과 그 capture pin을 검사한 뒤 학생 보관용 사진에
+합친다. 이 사진은 C1 첨부나 PDF 입력으로 승격하지 않는다. 기존 MANUAL 영수증은 별도이며
+이 변경만으로 MANUAL 수신물을 새로 채택하지 않는다.

@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/capture-review-photos-v1/1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "source_binding_id", "room_id", "attempt_id", "command_sha256", "csv_sha256", "handoff_sha256", "photos", "rejected_count"],
+  "properties": {
+    "schema_version": {"const": "kakao-capture-review-photos/1.0"},
+    "source_binding_id": {"type": "string", "pattern": "^kakaobinding_[0-9a-f]{32}$"},
+    "room_id": {"type": "string", "pattern": "^kakaoroom_[0-9a-f]{32}$"},
+    "attempt_id": {"type": "string", "pattern": "^kakaoattempt_[0-9a-f]{32}$"},
+    "command_sha256": {"$ref": "#/$defs/Sha256"},
+    "csv_sha256": {"$ref": "#/$defs/Sha256"},
+    "handoff_sha256": {"$ref": "#/$defs/Sha256"},
+    "photos": {"type": "array", "maxItems": 6, "items": {"$ref": "#/$defs/Photo"}},
+    "rejected_count": {"type": "integer", "minimum": 0, "maximum": 6}
+  },
+  "$defs": {
+    "Sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "Photo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ordinal", "disposition", "reason", "original", "media_receipt", "byte_count"],
+      "properties": {
+        "ordinal": {"type": "integer", "minimum": 1, "maximum": 6},
+        "disposition": {"const": "UNASSIGNED"},
+        "reason": {"enum": ["DIRECT_SAME_ROOM", "ROW_NOT_UNIQUE"]},
+        "original": {"$ref": "eom://schemas/kakao-archive/source-admission-v1/1.0#/$defs/Pointer"},
+        "media_receipt": {"$ref": "eom://schemas/kakao-archive/source-admission-v1/1.0#/$defs/Pointer"},
+        "byte_count": {"type": "integer", "minimum": 1, "maximum": 33554432}
+      }
+    }
+  }
+}

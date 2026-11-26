@@ -63,6 +63,51 @@ def resolve_pinned_kakao_json_member(
     return pointer
 
 
+def resolve_optional_kakao_json_sibling(
+    session: Session,
+    primary: ArtifactMemberPointer,
+    *,
+    member_path: str,
+    schema_ref: str,
+) -> ArtifactMemberPointer | None:
+    """An absent versioned sibling is valid; a malformed sibling is not absence."""
+    row = session.execute(
+        _artifact_state_query().where(
+            ArtifactRecord.logical_artifact_id == primary.artifact_id,
+            ArtifactRevisionRecord.revision_id == primary.artifact_revision_id,
+        )
+    ).one_or_none()
+    if row is None:
+        raise KakaoArchiveError("KAKAO_ARCHIVE_ADMISSION_EVIDENCE_INVALID")
+    logical, revision, status = row
+    entries = revision.manifest.get("files") if isinstance(revision.manifest, dict) else None
+    if not isinstance(entries, list):
+        raise KakaoArchiveError("KAKAO_ARCHIVE_ADMISSION_EVIDENCE_INVALID")
+    matches = [
+        entry
+        for entry in entries
+        if isinstance(entry, dict) and entry.get("file_name") == member_path
+    ]
+    if not matches:
+        _validate_metadata(logical, revision, status, [primary])
+        return None
+    if len(matches) != 1 or not isinstance(digest := matches[0].get("sha256"), str):
+        raise KakaoArchiveError("KAKAO_ARCHIVE_ADMISSION_EVIDENCE_INVALID")
+    try:
+        pointer = ArtifactMemberPointer(
+            artifact_id=primary.artifact_id,
+            artifact_revision_id=primary.artifact_revision_id,
+            member_path=member_path,
+            schema_ref=schema_ref,
+            media_type="application/json",
+            sha256=digest,
+        )
+    except ValueError:
+        raise KakaoArchiveError("KAKAO_ARCHIVE_ADMISSION_EVIDENCE_INVALID") from None
+    _validate_metadata(logical, revision, status, [primary, pointer])
+    return pointer
+
+
 def _artifact_state_query() -> Select[tuple[ArtifactRecord, ArtifactRevisionRecord, str]]:
     return (
         select(ArtifactRecord, ArtifactRevisionRecord, JobRecord.status)

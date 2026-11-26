@@ -14,6 +14,12 @@ from pathlib import Path
 from uuid import uuid4
 
 from eom_catalog_contracts.kakao_archive import KakaoMessageNormalization
+from eom_catalog_contracts.kakao_capture_review_photos import (
+    CAPTURE_REVIEW_PHOTOS_MEMBER,
+    CAPTURE_REVIEW_PHOTOS_REF,
+    MAX_CAPTURE_REVIEW_PHOTOS_BYTES,
+    KakaoCaptureReviewPhotos,
+)
 from eom_catalog_contracts.kakao_media import KakaoMediaBlobReceipt
 from eom_catalog_contracts.kakao_snapshot import KakaoRoomSnapshot
 from eom_catalog_contracts.kakao_source import (
@@ -57,6 +63,7 @@ from eom_catalog_service.kakao_source_models import (
     KakaoSourceRevisionRecord,
 )
 from eom_catalog_service.kakao_source_pointers import (
+    resolve_optional_kakao_json_sibling,
     validate_source_pointer_metadata,
     validate_source_pointer_metadata_batch,
 )
@@ -86,11 +93,18 @@ class AcceptedKakaoQuestionSource:
 
 
 @dataclass(frozen=True, slots=True)
+class AcceptedKakaoCapturePhotoReview:
+    pointer: ArtifactMemberPointer
+    evidence: KakaoCaptureReviewPhotos
+
+
+@dataclass(frozen=True, slots=True)
 class AcceptedKakaoArchiveMaterial:
     accepted: AcceptedKakaoSource
     normalization: KakaoMessageNormalization
     snapshot: KakaoRoomSnapshot
     photos: tuple[KakaoStudentArchivePhoto, ...]
+    photo_review: AcceptedKakaoCapturePhotoReview | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -652,6 +666,28 @@ class KakaoSourceService:
         )
         admission = accepted.resolution.admission
         try:
+            with self._sessions.begin() as session:
+                review_pointer = resolve_optional_kakao_json_sibling(
+                    session,
+                    admission.authority.capture_result,
+                    member_path=CAPTURE_REVIEW_PHOTOS_MEMBER,
+                    schema_ref=CAPTURE_REVIEW_PHOTOS_REF,
+                )
+            photo_review = None
+            if review_pointer is not None:
+                raw_review = self._read(review_pointer, limit=MAX_CAPTURE_REVIEW_PHOTOS_BYTES)
+                review = KakaoCaptureReviewPhotos.model_validate_json(raw_review)
+                if raw_review != canonical_json_bytes(review.model_dump(mode="json")) or (
+                    not review.matches_capture(
+                        binding_id=source_binding_id,
+                        room_id=room_id,
+                        attempt_id=admission.authority.attempt_id,
+                        command_sha256=admission.authority.command_sha256,
+                        csv_sha256=admission.source.sha256,
+                    )
+                ):
+                    raise ValueError("accepted photo review identity mismatch")
+                photo_review = AcceptedKakaoCapturePhotoReview(review_pointer, review)
             normalization = KakaoMessageNormalization.model_validate_json(
                 self._read(admission.normalization, limit=128 * 1024 * 1024)
             )
@@ -674,8 +710,17 @@ class KakaoSourceService:
                 raise ValueError("accepted snapshot identity mismatch")
             photos: dict[str, KakaoStudentArchivePhoto] = {}
             receipts: dict[tuple[str, str, str], KakaoMediaBlobReceipt] = {}
-            for attachment in admission.attachments:
-                original, manifest = attachment.original, attachment.media_receipt
+            photo_pairs = (
+                *(
+                    (attachment.original, attachment.media_receipt, None)
+                    for attachment in admission.attachments
+                ),
+                *(
+                    (candidate.original, candidate.media_receipt, candidate.byte_count)
+                    for candidate in (photo_review.evidence.photos if photo_review else ())
+                ),
+            )
+            for original, manifest, expected_size in photo_pairs:
                 if original is None or manifest is None:
                     continue
                 member = manifest.artifact_revision_id, manifest.member_path, manifest.sha256
@@ -689,7 +734,7 @@ class KakaoSourceService:
                     source_binding_id,
                     original.sha256,
                     original.media_type,
-                ):
+                ) or (expected_size is not None and receipt.source_bytes != expected_size):
                     raise ValueError("accepted photo receipt mismatch")
                 prior = photos.get(original.sha256)
                 if prior is None:
@@ -705,11 +750,22 @@ class KakaoSourceService:
             raise
         except (ValueError, AttributeError):
             raise KakaoArchiveError("KAKAO_ARCHIVE_STORED_SOURCE_INVALID") from None
-        with self._sessions.begin() as session:
-            self.validate_accepted_source_metadata(session, actor, (accepted,))
-        return AcceptedKakaoArchiveMaterial(
-            accepted, normalization, snapshot, tuple(photos.values())
+        material = AcceptedKakaoArchiveMaterial(
+            accepted, normalization, snapshot, tuple(photos.values()), photo_review
         )
+        with self._sessions.begin() as session:
+            self.validate_archive_material_metadata(session, actor, material)
+        return material
+
+    def validate_archive_material_metadata(
+        self, session: Session, actor: KakaoSourcePrincipal, material: AcceptedKakaoArchiveMaterial
+    ) -> None:
+        self.validate_accepted_source_metadata(session, actor, (material.accepted,))
+        if material.photo_review is not None:
+            review = material.photo_review
+            validate_source_pointer_metadata_batch(
+                session, (review.pointer, *review.evidence.references())
+            )
 
     def resolve_question_source(
         self,

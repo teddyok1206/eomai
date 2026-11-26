@@ -11,14 +11,18 @@ from typing import TYPE_CHECKING
 from sqlalchemy import Engine
 
 if TYPE_CHECKING:
+    from eom_catalog_contracts.kakao_capture_review_photos import KakaoCaptureReviewPhotos
     from eom_kakao_archive_contracts.auto_room_command import RoomNavigation
-    from eom_kakao_archive_contracts.capture import CsvMember
+    from eom_kakao_archive_contracts.capture import CaptureResult, CaptureRoomReport, CsvMember
     from eom_kakao_archive_contracts.render import LocalMember
     from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
     from eom_orchestrator.kakao_browser_runtime import BrowserRunHandle, FixedKakaoBrowserRuntime
 
     from .kakao_capture_proposal import RoomCaptureDocuments
-    from .kakao_collection_attempt_service import KakaoCollectionAttemptService
+    from .kakao_collection_attempt_service import (
+        CapturePhotoReviewPublisher,
+        KakaoCollectionAttemptService,
+    )
     from .kakao_source_service import AcceptedKakaoSource, StudentArchiveUpdateRecorder
 
 
@@ -130,6 +134,8 @@ def admit_staged_kakao_open_room(
     """Compose C1 from the fixed worker receipt without rewriting worker-owned files."""
     from eom_orchestrator.kakao_capture_inputs import KakaoCaptureOutputReader
 
+    from .kakao_capture_review_publication import publish_capture_review_photos
+
     reader = KakaoCaptureOutputReader(output_root, attempt_id, worker_uid, control_gid)
 
     @cache
@@ -149,6 +155,21 @@ def admit_staged_kakao_open_room(
             return proposal().normalization_bytes
         return reader(member)
 
+    def publish_review(
+        result: CaptureResult, report: CaptureRoomReport, authorize: Callable[[], None]
+    ) -> KakaoCaptureReviewPhotos | None:
+        review = proposal().photo_review
+        if review is None:
+            return None
+        return publish_capture_review_photos(
+            attempts.artifacts,
+            downloads=review,
+            report=report,
+            command_sha256=result.command_sha256,
+            read_photo=reader.read_open_room_photo,
+            authorize=authorize,
+        )
+
     return _admit_staged(
         attempts,
         attempt_id,
@@ -159,6 +180,7 @@ def admit_staged_kakao_open_room(
         idempotency_key=idempotency_key,
         expected_source_revision_id=expected_source_revision_id,
         expected_resource_version=expected_resource_version,
+        publish_review_photos=publish_review,
     )
 
 
@@ -173,6 +195,7 @@ def _admit_staged(
     idempotency_key: str,
     expected_source_revision_id: str | None,
     expected_resource_version: int,
+    publish_review_photos: CapturePhotoReviewPublisher | None = None,
 ) -> AcceptedKakaoSource:
     attempts.publish_and_accept_result(
         attempt_id,
@@ -180,6 +203,7 @@ def _admit_staged(
         source_commit=source_commit,
         read_result=read_result,
         read_member=read_member,
+        publish_review_photos=publish_review_photos,
     )
     access = attempts.accepted_source_access(attempt_id)
     return attempts.publish_and_admit_capture_source(
