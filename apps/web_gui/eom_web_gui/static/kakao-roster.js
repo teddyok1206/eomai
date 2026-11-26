@@ -92,7 +92,8 @@ export function createKakaoRoster({document, api, explainError}) {
     ui.staffRows = el("div", "", "control-list"); ui.staff.append(ui.staffRows);
     ui.staff.addEventListener("toggle", () => { if (ui.staff.open) void staff(); });
     ui.work.append(schoolSearch, form, ui.schoolDetails, studentsArea, ui.staff);
-    root.replaceChildren(header, chooser, ui.note, ui.work);
+    const access = el("p", "‘Q&A’ 역할을 받은 조교는 배정된 채널에서만 학생을 등록하고 학교 목록을 관리할 수 있습니다.", "field-help");
+    root.replaceChildren(header, access, chooser, ui.note, ui.work);
   }
 
   function syncEnroll() {

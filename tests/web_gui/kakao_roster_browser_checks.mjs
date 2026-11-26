@@ -52,7 +52,8 @@ try {
   await page.waitForFunction(() => Boolean(window.fixture));
   const heading = page.getByRole("heading", {name:"학생 관리",exact:true});
   await heading.waitFor();
-  assert.equal(await page.getByRole("tab", {name:"대화 수집"}).count(), 0);
+  assert.ok(await page.getByText("‘Q&A’ 역할을 받은 조교", {exact:false}).isVisible());
+  assert.equal(await page.getByRole("tab").count(), 0, "Q&A alone shows no private archive tabs");
   assert.equal(await page.getByText("채널 담당자 배정").isVisible(), false);
   await page.getByText("목록에 없는 학교 추가").click();
   await page.getByLabel("학교 이름", {exact:true}).fill("합성고등학교");

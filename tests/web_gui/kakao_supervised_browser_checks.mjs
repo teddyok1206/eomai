@@ -12,9 +12,10 @@ import {createKakaoSupervisedRoom} from './kakao-supervised-room.js';
 const id=(prefix,digit='1')=>prefix+'_'+digit.repeat(32);
 const binding={source_binding_id:id('kakaobinding'),state:'DRAFT',resource_version:1};
 const room={source_binding_id:binding.source_binding_id,room_id:id('kakaoroom'),display_name:'시험 방',state:'ACTIVE',identity_level:'MANUAL_CONFIRMED'};
+const issuedAt=Date.now()-300;
 const lease={schema_version:'kakao-manual-session/1.0',lease_id:id('kakaoremotelease'),source_binding_id:binding.source_binding_id,
-  phase:'ACTIVE',grant_revision:1,resource_version:3,created_at:new Date(Date.now()-300).toISOString(),
-  expires_at:new Date(Date.now()+30000).toISOString(),absolute_expires_at:new Date(Date.now()+1200000-300).toISOString(),
+  phase:'ACTIVE',grant_revision:1,resource_version:3,created_at:new Date(issuedAt).toISOString(),
+  expires_at:new Date(issuedAt+30300).toISOString(),absolute_expires_at:new Date(issuedAt+1200000).toISOString(),
   ready:true,last_error:null,ended_reason:null,closed_at:null};
 const f=window.fixture={calls:[],attempts:new Map(),phase:'IDLE',loseReply:true,received:0,timers:new Map(),serial:0};
 const schedule=(fn,ms)=>{const key=++f.serial; f.timers.set(key,{ms,fn}); return key;};

@@ -93,7 +93,23 @@ def test_roster_role_and_channel_scope_across_actual_wires(question_store, tmp_p
         )
 
         use(assistant, RoleKey.QNA)
-        assert api.get("/api/v1/kakao-archive/source-bindings").status_code == 403
+        archive = "/api/v1/kakao-archive"
+        for path, params in (
+            ("/source-bindings", {}),
+            ("/manual-sessions/kakaoremotelease_" + "1" * 32, {}),
+            ("/manual-captures", {"source_binding_id": selected}),
+            (
+                "/exports/kakaoexport_" + "1" * 32 + "/file",
+                {"source_binding_id": selected, "revision_id": "kakaoexportrev_" + "1" * 32},
+            ),
+        ):
+            assert api.get(archive + path, params=params).status_code == 403, path
+        assert (
+            api.post(
+                archive + "/reports/query", json={"action": "LIST", "source_binding_id": selected}
+            ).status_code
+            == 403
+        )
         assert (
             api.post(
                 API + "/query", json={"action": "STAFF", "source_binding_id": selected}
