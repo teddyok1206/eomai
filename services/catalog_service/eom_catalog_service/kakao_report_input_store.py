@@ -19,7 +19,6 @@ from eom_kakao_archive_contracts.report_coupling import (
     MAX_REPORT_INPUT_BYTES,
     KakaoReportCouplingInput,
 )
-from eom_operator_identity import ActorContext
 from eom_orchestrator.control_service import ControlPlaneError
 from eom_orchestrator.file_set_control_artifacts import (
     ControlFileSetMember,
@@ -31,7 +30,7 @@ from eom_protocol.artifact_members import ArtifactMemberPointer
 from .artifacts import CatalogArtifactService
 from .kakao_archive_authorization import KakaoArchiveError
 from .kakao_report_evidence import KakaoReportEvidencePreparer
-from .kakao_report_sources import KakaoReportSources
+from .kakao_report_sources import KakaoReportPrincipal, KakaoReportSources
 from .kakao_source_pointers import resolve_optional_kakao_json_sibling
 from .kakao_source_service import KakaoSourceService, source_admission_pointers
 
@@ -86,9 +85,9 @@ class KakaoReportInputStore:
                 raise
             return None
 
-    def _authorize_inputs(
+    def reauthorize_exact(
         self,
-        actor: ActorContext,
+        actor: KakaoReportPrincipal,
         index: KakaoReportEvidenceIndex,
         publication: tuple[ArtifactMemberPointer, ...] = (),
     ) -> None:
@@ -109,7 +108,7 @@ class KakaoReportInputStore:
         self._scopes.reauthorize(actor, index.selection, artifact_references=tuple(references))
 
     def publish_one(
-        self, actor: ActorContext, child_id: str, selection: KakaoReportStudentSources
+        self, actor: KakaoReportPrincipal, child_id: str, selection: KakaoReportStudentSources
     ) -> StoredKakaoReportInput:
         key = _publication_key(child_id)
         self._scopes.reauthorize(actor, selection)
@@ -146,7 +145,7 @@ class KakaoReportInputStore:
                 member(REPORT_EVIDENCE_MEMBER, receipt, REPORT_EVIDENCE_REF),
                 member(REPORT_INPUT_MEMBER, body, REPORT_INPUT_REF),
             )
-            self._authorize_inputs(actor, index)
+            self.reauthorize_exact(actor, index)
             published = self._publisher.publish_first_observation(
                 members=members,
                 primary_file=REPORT_EVIDENCE_MEMBER,
@@ -192,7 +191,7 @@ class KakaoReportInputStore:
 
     def open_exact(
         self,
-        actor: ActorContext,
+        actor: KakaoReportPrincipal,
         child_id: str,
         selection: KakaoReportStudentSources,
         pointer: ArtifactMemberPointer,
@@ -221,7 +220,7 @@ class KakaoReportInputStore:
             if worker is None or worker.sha256 != index.input_sha256:
                 raise KakaoArchiveError(_INVALID)
             work = index.verify_input(self._read(worker, MAX_REPORT_INPUT_BYTES))
-            self._authorize_inputs(actor, index, (pointer, worker))
+            self.reauthorize_exact(actor, index, (pointer, worker))
             return StoredKakaoReportInput(pointer, worker, index, work)
         except KakaoArchiveError:
             raise

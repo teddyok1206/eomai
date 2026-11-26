@@ -29,10 +29,9 @@ from eom_kakao_archive_contracts.report_coupling import (
     KakaoReportWindow,
     TimeBasis,
 )
-from eom_operator_identity import ActorContext
 
 from .kakao_archive_authorization import KakaoArchiveError
-from .kakao_report_sources import KakaoReportSources
+from .kakao_report_sources import KakaoReportPrincipal, KakaoReportSources
 from .kakao_source_service import AcceptedKakaoArchiveMaterial, KakaoSourceService
 
 _CONTEXT_ROWS = 24
@@ -348,7 +347,7 @@ class KakaoReportEvidencePreparer:
         self._scopes, self._sources = scopes, sources
 
     def prepare(
-        self, actor: ActorContext, selection: KakaoReportStudentSources
+        self, actor: KakaoReportPrincipal, selection: KakaoReportStudentSources
     ) -> PreparedKakaoReportEvidence:
         name = self._scopes.reauthorize(actor, selection)
         if selection.limit_exceeded:

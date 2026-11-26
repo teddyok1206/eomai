@@ -1,6 +1,7 @@
 """Select and reauthorize one learner's exact, currently mapped source revisions."""
 
-from typing import cast
+from contextlib import nullcontext
+from typing import Protocol, cast
 
 from eom_catalog_contracts.kakao_report_requests import (
     KakaoReportBatchCreate,
@@ -19,6 +20,7 @@ from sqlalchemy.orm import Session
 from .kakao_archive_authorization import KakaoArchiveError, authorize_kakao_binding_scope
 from .kakao_room_models import KakaoRoomMappingRevisionRecord as Mapping
 from .kakao_room_models import KakaoRoomRecord as Room
+from .kakao_source_access import KakaoSourceAuthorization
 from .kakao_source_models import KakaoSourceRevisionRecord as Source
 from .kakao_source_models import KakaoStudentArchiveUpdateRecord as ArchiveScope
 from .kakao_source_pointers import validate_source_pointer_metadata_batch
@@ -27,6 +29,17 @@ from .kakao_student_models import KakaoStudentRecord as Student
 
 _STALE = "KAKAO_REPORT_SOURCE_SCOPE_CHANGED"
 type SourceColumns = tuple[str, str, str, str, int, str, str, str]
+
+
+class AcceptedReportSourceReader(KakaoSourceAuthorization, Protocol):
+    """A read port from a persisted child; never a browser/worker actor."""
+
+    def authorize_selection(
+        self, session: Session, selection: KakaoReportStudentSources
+    ) -> str: ...
+
+
+type KakaoReportPrincipal = ActorContext | AcceptedReportSourceReader
 
 
 def _eligible(owner: str, binding: str, students: tuple[str, ...]) -> Select[SourceColumns]:
@@ -102,7 +115,7 @@ class KakaoReportSources:
         self.sessions = build_session_factory(engine)
 
     @staticmethod
-    def _owner(session: Session, actor: ActorContext, binding: str) -> str:
+    def authorize_request(session: Session, actor: ActorContext, binding: str) -> str:
         owner, _ = authorize_kakao_binding_scope(
             session, actor, binding, PermissionKey.KAKAO_ARCHIVE_EDIT, lock=False
         )
@@ -112,11 +125,19 @@ class KakaoReportSources:
         return owner
 
     def select_for_request(
-        self, actor: ActorContext, command: KakaoReportBatchCreate
+        self,
+        actor: ActorContext,
+        command: KakaoReportBatchCreate,
+        *,
+        in_transaction: Session | None = None,
     ) -> tuple[KakaoReportStudentSources, ...]:
         """Preserve requested order, including no-data and over-budget students."""
-        with self.sessions.begin() as session:
-            owner = self._owner(session, actor, command.source_binding_id)
+        if in_transaction is not None and not in_transaction.in_transaction():
+            raise ValueError("KAKAO_REPORT_REQUEST_TRANSACTION_REQUIRED")
+        with (
+            self.sessions.begin() if in_transaction is None else nullcontext(in_transaction)
+        ) as session:
+            owner = self.authorize_request(session, actor, command.source_binding_id)
             found = {
                 student_id: revision
                 for student_id, revision in session.execute(
@@ -171,14 +192,23 @@ class KakaoReportSources:
 
     def reauthorize(
         self,
-        actor: ActorContext,
+        actor: KakaoReportPrincipal,
         selection: KakaoReportStudentSources,
         *,
         artifact_references: tuple[ArtifactMemberPointer, ...] = (),
+        in_transaction: Session | None = None,
     ) -> str:
         """Check the same links before/after I/O; later captures never replace a pin."""
-        with self.sessions.begin() as session:
-            owner = self._owner(session, actor, selection.source_binding_id)
+        if in_transaction is not None and not in_transaction.in_transaction():
+            raise ValueError("KAKAO_REPORT_REQUEST_TRANSACTION_REQUIRED")
+        with (
+            self.sessions.begin() if in_transaction is None else nullcontext(in_transaction)
+        ) as session:
+            owner = (
+                self.authorize_request(session, actor, selection.source_binding_id)
+                if isinstance(actor, ActorContext)
+                else actor.authorize_selection(session, selection)
+            )
             display = (
                 session.execute(
                     select(Display.display_name, Display.sha256)

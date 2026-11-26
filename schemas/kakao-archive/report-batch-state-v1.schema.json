@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/report-batch-state-v1/1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "batch_id",
+    "source_binding_id",
+    "period",
+    "created_at",
+    "children"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "kakao-report-batch-state/1.0"
+    },
+    "batch_id": {
+      "type": "string",
+      "pattern": "^kakaoreportbatch_[0-9a-f]{32}$"
+    },
+    "source_binding_id": {
+      "type": "string",
+      "pattern": "^kakaobinding_[0-9a-f]{32}$"
+    },
+    "period": {
+      "$ref": "eom://schemas/kakao-archive/report-batch-create-v1/1.0#/$defs/Period"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "children": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "$ref": "#/$defs/Child"
+      }
+    }
+  },
+  "$defs": {
+    "Child": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "child_id",
+        "student_id",
+        "ordinal",
+        "state",
+        "error_code"
+      ],
+      "properties": {
+        "child_id": {
+          "type": "string",
+          "pattern": "^kakaoreportchild_[0-9a-f]{32}$"
+        },
+        "student_id": {
+          "type": "string",
+          "pattern": "^kakaostudent_[0-9a-f]{32}$"
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "state": {
+          "enum": [
+            "WAITING",
+            "PREPARED",
+            "SUBMITTED",
+            "DRAFT_READY",
+            "FAILED"
+          ]
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^KAKAO_REPORT_[A-Z0-9_]{2,80}$"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

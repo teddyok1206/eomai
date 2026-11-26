@@ -16,4 +16,11 @@
 `kakao_report_input_store.py`는 기존 file-set owner로 private index와 슬롯용 입력을
 같은 revision에 저장한다. 같은 child를 다시 열 때는 원본 권한을 재검사하고, 이전 파일을
 읽으며 입력을 다시 만들지 않는다. `report_coupling.py`는 모델의 유효 키·역할·사진 후보와
-기간을 검사한다. 아직 실제 공유-slot 제출, 배치 순차 전이, 초안 채택, Studio 화면은 별도다.
+기간을 검사한다.
+
+`kakao_report_batch_service.py`와 migration 0103은 배치 순번·진행 중인 한 학생·
+원래 입력 및 Workflow pin의 owner다. `kakao_report_batch_authority.py`는 최초 HTTP
+세션을 다시 만들지 않고 승인된 현재 child의 읽기만 재인가한다.
+`kakao_report_batch_execution.py`는 공식 Workflow 인계 포트를 호출해 실패/기존 결과를
+해석하고, 완료 후보를 현재 권한으로 다시 연다. 임시 DB에서는 합성 adapter를 쓴다.
+실제 보고서 Workflow role/preset/Runner 물질화, Studio 및 운영 활성화는 별도다.

@@ -286,6 +286,12 @@ CATALOG_SCHEMA_RESOURCES: Mapping[str, CatalogSchemaResource] = MappingProxyType
             "1.0",
             "sha256:2f050c86bd5a76c3944d496d6c1ee604730d7d63b3f036555c6794b7db8ab26a",
         ),
+        "kakao-report-batch-state-v1": CatalogSchemaResource(
+            "schemas/kakao-archive/report-batch-state-v1.schema.json",
+            "resources/kakao-archive/report-batch-state-v1.schema.json",
+            "1.0",
+            "sha256:f36f82f8a795f1b8380a79ff617a8c481bdf481cf84ce805732ccf094896cc8d",
+        ),
         "kakao-report-evidence-index-v1": CatalogSchemaResource(
             "schemas/kakao-archive/report-evidence-index-v1.schema.json",
             "resources/kakao-archive/report-evidence-index-v1.schema.json",
