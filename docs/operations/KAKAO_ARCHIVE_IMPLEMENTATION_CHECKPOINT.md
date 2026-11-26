@@ -196,6 +196,11 @@
   정식 기존 CLI로 정의→preset을 발행한 뒤에만 보고서 drop-in을 적용한다. 명부 보호 키와
   private NAS는 각 모드의 별도 설치/확인 대상이다. 운영 수집·실제 공유 Codex 실행·실자료
   초안 확인은 아직 하지 않았다.
+- 동결 후보 `9f9abfe38039afb8db4980b9d9f428c4899490c8`의 API 네 wheel·Studio closure와
+  123개 설치 파일을 다시 확인했다. checkout 없이 wheel에서 두 Kakao bootstrap 명령을
+  로드했고, 동결 소스의 암호화/제한 역할/발행 경계는 15건을 다시 통과했다. 실제 운영 DB의
+  다음 변경 전 보호된 release context 1.35를 준비해야 한다. 임시 PostgreSQL만 종료·정리했고
+  운영 API는 `READY` 상태를 유지했다.
 
 ## 원래 주소로 한 장 실방 수집 — 2026-11-26 11:03 UTC
 
