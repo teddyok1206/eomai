@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from eom_catalog_contracts.kakao_supervised import KakaoSupervisedReply, KakaoSupervisedRequest
+from eom_kakao_archive_collector.manual_capture_files import create_capture_directory
 from eom_kakao_archive_contracts.kakao_remote import ProfileFence
 from eom_kakao_archive_contracts.manual_download import (
     ManualDownloadMember,
@@ -310,7 +311,7 @@ def test_retained_group_matches_exact_closed_run_room_and_receipts(transport, fa
             error_code=None,
         )
         folder = run / received.capture_id
-        folder.mkdir(mode=0o750)
+        create_capture_directory(folder)
         put(folder / "started.json", canonical_bytes(sent.model_dump(mode="json")))
         result_bytes = canonical_bytes(received.model_dump(mode="json"))
         observation_bytes = canonical_bytes(seen.model_dump(mode="json", by_alias=True))

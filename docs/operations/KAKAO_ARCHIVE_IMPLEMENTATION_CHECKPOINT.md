@@ -202,6 +202,32 @@
   다음 변경 전 보호된 release context 1.35를 준비해야 한다. 임시 PostgreSQL만 종료·정리했고
   운영 API는 `READY` 상태를 유지했다.
 
+## 운영 배포 인계 묶음 — 2026-11-26 UTC, `PENDING_ROOT`
+
+- 운영 unit의 effective overlay를 대조했다. API와 Studio는 `f7e70d71`이며 활성 API wheel은
+  `20261123_0099`를 요구한다. Catalog는 사전 설치 기록 `452e32d8`이 아닌 뒤의 62번
+  override `7e3e6fdf`, Workflow/HWPX는 `d5b9ebfc`를 읽는다. 기본 Conda 설치본만
+  갱신해서는 이 프로세스들이 전환되지 않는다. 운영의 별도 분기에 있던 수동 방 상태 표시
+  `7691c450`은 후보의 파일과 바이트가 같음을 확인했다. 실제 DB head와 작업·lease·후속
+  provider pin 상태는 권한을 갖춘 보호 단계에서 별도로 다시 검사한다.
+- 후보는 `9f9abfe38039afb8db4980b9d9f428c4899490c8` 그대로다. 소스·네 wheel·고정
+  launcher/helper/1.35 schema의 해시를 확인하여 다음 인계 묶음을 준비했다.
+  `/tmp/eom-kakao-0105-capsule.GF8BQv/kakao-0105-stage.tar`의 SHA-256은
+  `38603beb30b5518c2857b9b02baa76621801a35a385a3f423b4acf1dd789a156`, 내부 context SHA-256은
+  `c4a866eb613c8dcec67a52b05b45c665e3bd905b2e04a692c74a1d391ba636b5`다. 보호 런타임
+  44,515개 파일의 독립 지문이 이전 pin과 일치했고, 묶음의 14,491개 항목 및 실제 보호
+  interpreter의 후보 모듈 import를 확인했다. 그 자체는 보호 receipt나 DB 전환이 아니다.
+- 같은 후보의 새 수집기 wheel은 `/tmp/eom-kakao-0105-collector.A7gbzn/wheels/`에 있다.
+  SHA-256은 `45fc41f4b3a5648b63a71b53b29bb9ecca5c8039edbfd7829969a4529863c1e6`이다.
+  기존 브라우저 prefix를 바꾸지 않는 위치에 새 수집기와 같은 후보의 contracts를 설치하여
+  새 handoff import와 수신·방·사진 근거 검사 **60 PASS**를 확인했다. 최초 회귀의 권한 모드
+  오류는 시험 폴더 생성이 `0077`에 따라 `0750` 대신 `0700`을 만든 것이었다. 수집기 정본
+  생성 함수를 fixture에서 사용해 수정했으며 운영 reader의 권한 검사는 완화하지 않았다.
+- 다음 권한 작업은 새 root-private 경로에 **해시 일치한 인계 파일만** 복사·검증하고 기존
+  `ADMIT` receipt를 생성하는 것이다. 이것은 서비스 재시작이나 DDL이 아니다. DDL 전에는
+  실행 중 작업·브라우저 lease와 해당 release overlay를 다시 확인하고, 운영 전환 뒤에만
+  롤아웃과 별개인 보호 키/private NAS/정식 preset/1회 실증을 수행한다. 운영 서비스는 그대로다.
+
 ## 원래 주소로 한 장 실방 수집 — 2026-11-26 11:03 UTC
 
 - `4177b614`에서 관리자와 같은 등록 방·새 MANUAL 연결의 첫 수집을 한 번 검증했다.
