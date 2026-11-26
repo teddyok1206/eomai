@@ -21,8 +21,6 @@ from eom_catalog_service.kakao_report_batch_models import (
     KakaoReportChildRecord,
 )
 from eom_catalog_service.kakao_report_batch_service import (
-    RESULT_MEMBER,
-    RESULT_REF,
     KakaoReportBatchService,
     ReportWorkflowLink,
     _child_pin,
@@ -42,6 +40,7 @@ from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
 from eom_protocol.artifact_members import ArtifactMemberPointer
 from eom_workflow.compiler import compile_definition
 from eom_workflow.kakao_concept_request import KakaoConceptWorkflowRequest
+from eom_workflow.kakao_report_request import REPORT_RESULT_MEMBER, REPORT_RESULT_REF
 from eom_workflow_runner.models import WorkflowCommandRecord, WorkflowInstanceRecord
 from eom_workflow_runner.repository import (
     CommandType,
@@ -206,24 +205,29 @@ def _result_artifact(tmp_path, artifacts, input_sha256):
         photo_candidates=(),
     )
     payload = canonical_bytes(result.model_dump(mode="json"))
-    local = tmp_path / RESULT_MEMBER
+    local = tmp_path / REPORT_RESULT_MEMBER
     local.write_bytes(payload)
     publication = artifacts.commit_file_set(
-        files={RESULT_MEMBER: local},
-        primary_file=RESULT_MEMBER,
+        files={REPORT_RESULT_MEMBER: local},
+        primary_file=REPORT_RESULT_MEMBER,
         artifact_type="synthetic-report",
         idempotency_key="test-kakao-draft-" + uuid4().hex,
         request={"synthetic": True},
         result={},
-        file_metadata={RESULT_MEMBER: {"schema_ref": RESULT_REF, "media_type": "application/json"}},
-        expected_file_sha256={RESULT_MEMBER: sha256(payload)},
+        file_metadata={
+            REPORT_RESULT_MEMBER: {
+                "schema_ref": REPORT_RESULT_REF,
+                "media_type": "application/json",
+            }
+        },
+        expected_file_sha256={REPORT_RESULT_MEMBER: sha256(payload)},
     )
     return ArtifactMemberPointer(
         artifact_id=publication.artifact_id,
         artifact_revision_id=publication.revision_id,
-        schema_ref=RESULT_REF,
+        schema_ref=REPORT_RESULT_REF,
         media_type="application/json",
-        member_path=RESULT_MEMBER,
+        member_path=REPORT_RESULT_MEMBER,
         sha256=publication.content_hash,
     )
 

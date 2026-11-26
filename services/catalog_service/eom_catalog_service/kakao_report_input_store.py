@@ -53,6 +53,7 @@ class StoredKakaoReportInput:
     input_pointer: ArtifactMemberPointer
     index: KakaoReportEvidenceIndex
     work: KakaoReportCouplingInput = field(repr=False)
+    input_bytes: int
 
 
 class KakaoReportInputStore:
@@ -219,9 +220,10 @@ class KakaoReportInputStore:
                 )
             if worker is None or worker.sha256 != index.input_sha256:
                 raise KakaoArchiveError(_INVALID)
-            work = index.verify_input(self._read(worker, MAX_REPORT_INPUT_BYTES))
+            encoded = self._read(worker, MAX_REPORT_INPUT_BYTES)
+            work = index.verify_input(encoded)
             self.reauthorize_exact(actor, index, (pointer, worker))
-            return StoredKakaoReportInput(pointer, worker, index, work)
+            return StoredKakaoReportInput(pointer, worker, index, work, len(encoded))
         except KakaoArchiveError:
             raise
         except (ValueError, OSError):

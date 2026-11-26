@@ -18,6 +18,7 @@ from eom_catalog_contracts.kakao_report_requests import KakaoReportBatchCreate
 from eom_kakao_archive_contracts.report_coupling import KakaoReportPeriod
 from eom_operator_identity import ActorContext
 from eom_protocol.artifact_members import ArtifactMemberPointer
+from eom_workflow.kakao_report_request import REPORT_RESULT_MEMBER, REPORT_RESULT_REF
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
@@ -32,8 +33,6 @@ from .kakao_report_batch_models import KakaoReportBatchRecord as Batch
 from .kakao_report_batch_models import KakaoReportChildRecord as Child
 from .kakao_report_sources import KakaoReportSources
 
-RESULT_MEMBER = "report-result.json"
-RESULT_REF = "eom://schemas/kakao-archive/report-coupling-result-v1/1.0"
 _STATE_ERROR = "KAKAO_REPORT_STORED_STATE_INVALID"
 
 
@@ -107,8 +106,8 @@ def _child_pin(batch: Batch, row: Child) -> ReportChildPin:
             row.result_artifact_id,
             row.result_artifact_revision_id,
             row.result_sha256,
-            name=RESULT_MEMBER,
-            schema=RESULT_REF,
+            name=REPORT_RESULT_MEMBER,
+            schema=REPORT_RESULT_REF,
         ),
     )
 
@@ -327,8 +326,8 @@ class KakaoReportBatchService:
         self, expected: ReportChildPin, pointer: ArtifactMemberPointer, now: datetime
     ) -> bool:
         if (pointer.member_path, pointer.schema_ref, pointer.media_type) != (
-            RESULT_MEMBER,
-            RESULT_REF,
+            REPORT_RESULT_MEMBER,
+            REPORT_RESULT_REF,
             "application/json",
         ):
             raise KakaoArchiveError(_STATE_ERROR)

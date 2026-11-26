@@ -38,6 +38,7 @@ from eom_workflow.inference_transfer import TRANSFER_PAIR_WORKFLOW_KEY
 from eom_workflow.inference_transfer_workflow import InferenceTransferWorkflowRequest
 from eom_workflow.item_production_settings import SETTINGS_DEFINITION_KEY, SETTINGS_ROLE_PROTOCOL
 from eom_workflow.kakao_concept_request import KakaoConceptWorkflowRequest
+from eom_workflow.kakao_report_request import REPORT_DEFINITION_KEY, KakaoReportWorkflowRequest
 from eom_workflow.local_embedding_request_v2 import (
     LOCAL_EMBEDDING_REQUEST_TYPES,
     SupportedLocalEmbeddingRequest,
@@ -117,6 +118,12 @@ from eom_workflow_runner.kakao_concept_admission import (
     kakao_concept_fingerprint,
     reauthorize_kakao_concept_submission,
     validate_kakao_concept_submission,
+)
+from eom_workflow_runner.kakao_report_admission import (
+    KakaoReportSourceAuthorizer,
+    kakao_report_fingerprint,
+    reauthorize_kakao_report_submission,
+    validate_kakao_report_definition,
 )
 from eom_workflow_runner.local_embedding_admission import (
     LocalEmbeddingOwnerAdmission,
@@ -741,6 +748,7 @@ def workflow_request_storage_document(
         WorkflowRequest
         | MaterialLearningWorkflowRequestFamily
         | KakaoConceptWorkflowRequest
+        | KakaoReportWorkflowRequest
         | InferenceTransferWorkflowRequest
         | SupportedLocalEmbeddingRequest
         | SupportedReferenceQueryWorkflowRequest
@@ -748,7 +756,7 @@ def workflow_request_storage_document(
     ),
 ) -> dict[str, Any]:
     """Serialize a request without dropping schema-required nullable values."""
-    if isinstance(request, KakaoConceptWorkflowRequest):
+    if isinstance(request, (KakaoConceptWorkflowRequest, KakaoReportWorkflowRequest)):
         return request.model_dump(mode="json")
     if isinstance(request, (MaterialLearningWorkflowRequest, MaterialLearningWorkflowRequestV2)):
         return request.model_dump(mode="json")
@@ -1140,6 +1148,13 @@ def create_workflow_instance(
     material_learning_authorizer: MaterialLearningSourceAuthorizer | None = None,
     kakao_concept_authorizer: KakaoConceptSourceAuthorizer | None = None,
 ) -> tuple[WorkflowInstanceRecord, bool]:
+    if definition.definition_key == REPORT_DEFINITION_KEY or isinstance(
+        request, KakaoReportWorkflowRequest
+    ):
+        raise WorkflowError(
+            WorkflowErrorCode.WORKFLOW_REQUEST_INVALID,
+            "Kakao reports require a Catalog-accepted child",
+        )
     settings = request.item_production_settings if isinstance(request, WorkflowRequest) else None
     if (settings is not None or definition.definition_key == SETTINGS_DEFINITION_KEY) and (
         settings is None
@@ -1631,6 +1646,44 @@ def create_workflow_instance(
     )
 
 
+def create_kakao_report_workflow_instance(
+    session: Session,
+    *,
+    definition: WorkflowDefinitionRecord,
+    request: KakaoReportWorkflowRequest,
+    operator_id: str,
+    source_authorizer: KakaoReportSourceAuthorizer,
+) -> tuple[WorkflowInstanceRecord, bool]:
+    """For the report application only; a generic Workflow request cannot admit this purpose."""
+    validate_kakao_report_definition(definition)
+    reauthorize_kakao_report_submission(
+        session,
+        operator_id=operator_id,
+        work=request.work_input,
+        source_authorizer=source_authorizer,
+    )
+    workflow, created = _persist_workflow_instance(
+        session,
+        definition=definition,
+        request=request,
+        idempotency_key="kakao-report-child:" + request.work_input.child_id,
+        actor_type="human",
+        actor_id=operator_id,
+    )
+    if (
+        workflow.created_actor_type != "human"
+        or workflow.created_actor_id != operator_id
+        or workflow.definition_id != definition.definition_id
+        or workflow.definition_hash != definition.definition_hash
+        or workflow.initial_request != workflow_request_storage_document(request)
+    ):
+        raise WorkflowError(
+            WorkflowErrorCode.WORKFLOW_REQUEST_INVALID,
+            "Kakao report replay differs from its owner or immutable input",
+        )
+    return workflow, created
+
+
 def _persist_workflow_instance(
     session: Session,
     *,
@@ -1639,6 +1692,7 @@ def _persist_workflow_instance(
         WorkflowRequest
         | MaterialLearningWorkflowRequestFamily
         | KakaoConceptWorkflowRequest
+        | KakaoReportWorkflowRequest
         | InferenceTransferWorkflowRequest
         | SupportedLocalEmbeddingRequest
         | SupportedReferenceQueryWorkflowRequest
@@ -1669,6 +1723,8 @@ def _persist_workflow_instance(
         request_hash = (
             kakao_concept_fingerprint(definition, request, operator_id=actor_id)
             if isinstance(request, KakaoConceptWorkflowRequest)
+            else kakao_report_fingerprint(definition, request, operator_id=actor_id)
+            if isinstance(request, KakaoReportWorkflowRequest)
             else material_learning_fingerprint(definition, request, operator_id=actor_id)
             if isinstance(
                 request, (MaterialLearningWorkflowRequest, MaterialLearningWorkflowRequestV2)
@@ -1778,6 +1834,7 @@ def _persist_workflow_instance(
                 "EXTERNAL_ITEM_LEARNING_REQUEST",
                 "MATERIAL_LEARNING_REQUEST",
                 "KAKAO_CONCEPT_REQUEST",
+                "KAKAO_REPORT_REQUEST",
             }
             else WorkflowStage.AUTHORING.value
         ),

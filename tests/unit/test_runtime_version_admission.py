@@ -76,6 +76,7 @@ def test_admission_matrix_matches_exact_checked_in_definition_protocols() -> Non
             "item-inference-transfer-comparison.v1_1.yaml"
         ),
         ("pdf-document-review", "1.5.0"): "pdf-document-review.v1.5.yaml",
+        ("kakao-student-report", "1.0.0"): "kakao-student-report.v1.yaml",
     }
     native_identity = ("local-embedding-index", "1.0.0")
     other_native_identities = {

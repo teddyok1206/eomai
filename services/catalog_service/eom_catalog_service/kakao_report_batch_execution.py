@@ -13,13 +13,12 @@ from eom_kakao_archive_contracts.report_coupling import (
 )
 from eom_operator_identity import ActorContext
 from eom_protocol.artifact_members import ArtifactMemberPointer
+from eom_workflow.kakao_report_request import REPORT_RESULT_MEMBER, REPORT_RESULT_REF
 from sqlalchemy.orm import Session
 
 from .artifacts import CatalogArtifactService
 from .kakao_archive_authorization import KakaoArchiveError
 from .kakao_report_batch_service import (
-    RESULT_MEMBER,
-    RESULT_REF,
     KakaoReportBatchService,
     ReportChildPin,
     ReportWorkflowLink,
@@ -176,8 +175,8 @@ class KakaoReportBatchExecution:
         self, prepared: StoredKakaoReportInput, pointer: ArtifactMemberPointer
     ) -> KakaoReportDraftEvidence:
         if (pointer.schema_ref, pointer.member_path, pointer.media_type) != (
-            RESULT_REF,
-            RESULT_MEMBER,
+            REPORT_RESULT_REF,
+            REPORT_RESULT_MEMBER,
             "application/json",
         ):
             raise KakaoArchiveError(_INVALID)

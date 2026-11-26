@@ -90,6 +90,14 @@ from eom_workflow.kakao_concept_request import (
     KakaoConceptWorkerRequest,
     load_kakao_concept_work_schema,
 )
+from eom_workflow.kakao_report_request import (
+    REPORT_RESULT_REF,
+    REPORT_ROLE_PROTOCOL,
+    REPORT_ROLE_RESULT_SCHEMA,
+    REPORT_WORK_SCHEMA_ID,
+    KakaoReportWorkerRequest,
+    load_kakao_report_work_schema,
+)
 from eom_workflow.material_learning_request import (
     MaterialLearningWorkerRequest,
     MaterialLearningWorkerRequestV2,
@@ -285,6 +293,7 @@ ROLE_ALLOWED_RESULT_SCHEMAS: dict[str, frozenset[str]] = {
             "material-learning-result@2.0",
             "material-learning-result@3.0",
             "kakao-concepts-result@1.0",
+            REPORT_ROLE_RESULT_SCHEMA,
             "legacy-item-editorial-compatibility-result@1.0",
             "customer-support-result@1.0",
             "pdf-document-review-result@1.0",
@@ -370,6 +379,7 @@ RESULT_SCHEMA_FILES = {
     "material-learning-result@2.0": "material-learning-result-v2.schema.json",
     "material-learning-result@3.0": "material-learning-result-v3.schema.json",
     "kakao-concepts-result@1.0": "kakao-concepts-result-v1.schema.json",
+    REPORT_ROLE_RESULT_SCHEMA: "kakao-report-coupling-result-v1.schema.json",
     SETTINGS_RESULT_SCHEMA: "item-production-settings-result-v1.schema.json",
     "legacy-item-editorial-compatibility-result@1.0": (
         "legacy-item-editorial-compatibility-result-v1.schema.json"
@@ -432,6 +442,7 @@ INPUT_SCHEMA_FILES_V1_39 = {"support": "material-learning-input-v2.schema.json"}
 INPUT_SCHEMA_FILES_V1_40 = {"support": "material-learning-input-v3.schema.json"}
 INPUT_SCHEMA_FILES_V1_41 = {"support": "kakao-concepts-input-v1.schema.json"}
 INPUT_SCHEMA_FILES_V1_42 = {"authoring": "item-production-settings-input-v1.schema.json"}
+INPUT_SCHEMA_FILES_V1_43 = {"support": "kakao-report-coupling-input-v1.schema.json"}
 RESULT_SCHEMA_PROTOCOLS = {
     **{schema_id: "workflow-role/1.0.1" for schema_id in ROLE_RESULT_SCHEMAS.values()},
     **{
@@ -486,6 +497,7 @@ RESULT_SCHEMA_PROTOCOLS = {
     "material-learning-result@2.0": "workflow-role/1.39.0",
     "material-learning-result@3.0": "workflow-role/1.40.0",
     "kakao-concepts-result@1.0": "workflow-role/1.41.0",
+    REPORT_ROLE_RESULT_SCHEMA: REPORT_ROLE_PROTOCOL,
     SETTINGS_RESULT_SCHEMA: SETTINGS_ROLE_PROTOCOL,
     "authoring-result@7.0": "workflow-role/1.15.0",
     "review-result@7.0": "workflow-role/1.15.0",
@@ -556,6 +568,7 @@ PROTOCOL_INPUT_SCHEMAS = {
     "workflow-role/1.40.0": INPUT_SCHEMA_FILES_V1_40,
     "workflow-role/1.41.0": INPUT_SCHEMA_FILES_V1_41,
     SETTINGS_ROLE_PROTOCOL: INPUT_SCHEMA_FILES_V1_42,
+    REPORT_ROLE_PROTOCOL: INPUT_SCHEMA_FILES_V1_43,
 }
 WorkflowProtocolVersion = Literal[
     "workflow-role/1.0.1",
@@ -601,6 +614,7 @@ WorkflowProtocolVersion = Literal[
     "workflow-role/1.40.0",
     "workflow-role/1.41.0",
     "workflow-role/1.42.0",
+    "workflow-role/1.43.0",
 ]
 ROLE_SCHEMA_FILES = tuple(
     sorted(
@@ -642,6 +656,7 @@ ROLE_SCHEMA_FILES = tuple(
             *INPUT_SCHEMA_FILES_V1_40.values(),
             *INPUT_SCHEMA_FILES_V1_41.values(),
             *INPUT_SCHEMA_FILES_V1_42.values(),
+            *INPUT_SCHEMA_FILES_V1_43.values(),
         }
     )
 )
@@ -1933,6 +1948,7 @@ def _role_input_schema(role: str, protocol_version: str = "workflow-role/1.0.1")
             "workflow-role/1.40.0",
             "workflow-role/1.41.0",
             SETTINGS_ROLE_PROTOCOL,
+            REPORT_ROLE_PROTOCOL,
         },
     )
 
@@ -1972,6 +1988,7 @@ def _role_result_schema(schema_id: str) -> dict[str, Any]:
             "material-learning-result@2.0",
             "material-learning-result@3.0",
             "kakao-concepts-result@1.0",
+            REPORT_ROLE_RESULT_SCHEMA,
             SETTINGS_RESULT_SCHEMA,
             "legacy-item-editorial-compatibility-result@1.0",
             "item-inference-transfer-pair-result@1.0",
@@ -2405,6 +2422,10 @@ def validate_role_result(value: object, role: str, schema_id: str) -> RoleResult
             from eom_workflow.kakao_concept_result import KakaoConceptRoleResult
 
             return KakaoConceptRoleResult.model_validate(canonical_value)
+        if schema_id == REPORT_ROLE_RESULT_SCHEMA and role == "support":
+            from eom_workflow.kakao_report_result import KakaoReportRoleResult
+
+            return KakaoReportRoleResult.model_validate(canonical_value)
         if schema_id == "legacy-item-editorial-compatibility-result@1.0" and role == "support":
             return LegacyItemEditorialCompatibilityRoleResult.model_validate(canonical_value)
         if schema_id == "customer-support-result@1.0" and role == "support":
@@ -3360,9 +3381,7 @@ def validate_role_result_for_request(
             result.output.require_work(worker_input.request.work)
         except ValueError as error:
             raise WorkflowSchemaError(str(error)) from error
-    if schema_id == "kakao-concepts-result@1.0":
-        if not isinstance(worker_input.request, KakaoConceptWorkerRequest):
-            raise WorkflowSchemaError("concept result requires its pointer-only request")
+    if schema_id in {"kakao-concepts-result@1.0", REPORT_ROLE_RESULT_SCHEMA}:
         validate_schema_message(
             constrained_result_schema(schema_id, worker_input),
             result.model_dump(mode="json"),
@@ -3441,6 +3460,12 @@ def constrained_result_schema(
         output["task_id"] = {"type": "string", "const": concept_work.task_id}
         output["request_sha256"] = {"type": "string", "const": concept_work.request_member.sha256}
         _prune_unreferenced_definitions(schema)
+    if schema_id == REPORT_ROLE_RESULT_SCHEMA:
+        if not isinstance(worker_input.request, KakaoReportWorkerRequest):
+            raise WorkflowSchemaError("report result requires its redacted work request")
+        output = _mapping(_mapping(definitions, "KakaoReportOutput"), "properties")
+        output["input_sha256"] = {"type": "string", "const": worker_input.request.input_sha256}
+        _mapping(output, "photo_candidates")["maxItems"] = len(worker_input.request.photo_keys)
     if schema_id in {
         "material-learning-result@1.0",
         "material-learning-result@2.0",
@@ -5799,6 +5824,21 @@ def _inline_catalog_schema(
         bundled = _inline_contract_sources(
             bundled,
             ((str(work["$id"]), "KakaoConceptWork", work),),
+        )
+    if REPORT_WORK_SCHEMA_ID in serialized:
+        bundled = _inline_contract_sources(
+            bundled,
+            ((REPORT_WORK_SCHEMA_ID, "KakaoReportWork", load_kakao_report_work_schema()),),
+        )
+    if REPORT_RESULT_REF in serialized:
+        from eom_kakao_archive_contracts.report_coupling import coupling_schema
+
+        output_schema = coupling_schema("result").schema
+        if not isinstance(output_schema, dict) or output_schema.get("$id") != REPORT_RESULT_REF:
+            raise WorkflowSchemaError("report result schema identity differs")
+        bundled = _inline_contract_sources(
+            bundled,
+            ((REPORT_RESULT_REF, "KakaoReportOutput", output_schema),),
         )
     if "eom://schemas/kakao-archive/concept-assistance/1.0" in serialized:
         # The optional pure wheel is required only by this explicit feature's result schema.

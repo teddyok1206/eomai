@@ -22,5 +22,9 @@
 원래 입력 및 Workflow pin의 owner다. `kakao_report_batch_authority.py`는 최초 HTTP
 세션을 다시 만들지 않고 승인된 현재 child의 읽기만 재인가한다.
 `kakao_report_batch_execution.py`는 공식 Workflow 인계 포트를 호출해 실패/기존 결과를
-해석하고, 완료 후보를 현재 권한으로 다시 연다. 임시 DB에서는 합성 adapter를 쓴다.
-실제 보고서 Workflow role/preset/Runner 물질화, Studio 및 운영 활성화는 별도다.
+해석하고, 완료 후보를 현재 권한으로 다시 연다. `kakao_report_workflow.py`가
+Catalog 입력을 전용 Workflow에 연결하며 `kakao_report_start.py`와
+`kakao_report_observation.py`가 같은 시작 명령·결과를 확인한다. 실행 정책 v44는
+기존 support 풀만 허용한다. `kakao_report_request.py`의 private work와 redacted
+worker request는 별도 모델이다. 임시 DB의 실제 큐 접수는 모델 실행을 뜻하지 않는다.
+Runner의 사진·입력 물질화와 결과 발행, 운영 preset 발행, Studio 및 활성화는 별도다.

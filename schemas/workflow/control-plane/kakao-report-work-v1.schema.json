@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/workflow/kakao-report-work/1.0",
+  "title": "One Kakao student report: private workflow pointers and a separate redacted role request",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/work"
+    },
+    {
+      "$ref": "#/$defs/worker"
+    },
+    {
+      "$ref": "#/$defs/request"
+    }
+  ],
+  "$defs": {
+    "pointer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact_id",
+        "artifact_revision_id",
+        "member_path",
+        "schema_ref",
+        "media_type",
+        "sha256"
+      ],
+      "properties": {
+        "artifact_id": {
+          "type": "string",
+          "pattern": "^artifact_[0-9a-f]{32}$"
+        },
+        "artifact_revision_id": {
+          "type": "string",
+          "pattern": "^rev_[0-9a-f]{32}$"
+        },
+        "member_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "schema_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "media_type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "photo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "source",
+        "byte_count"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^P[0-9]{4}$"
+        },
+        "source": {
+          "$ref": "#/$defs/pointer",
+          "properties": {
+            "schema_ref": {
+              "const": "eom://formats/kakao-archive/source-image/1.0"
+            },
+            "media_type": {
+              "enum": [
+                "image/png",
+                "image/jpeg",
+                "image/webp"
+              ]
+            }
+          }
+        },
+        "byte_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 33554432
+        }
+      }
+    },
+    "work": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "child_id",
+        "evidence_member",
+        "input_member",
+        "input_bytes",
+        "photos"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "kakao-report-work/1.0"
+        },
+        "child_id": {
+          "type": "string",
+          "pattern": "^kakaoreportchild_[0-9a-f]{32}$"
+        },
+        "evidence_member": {
+          "$ref": "#/$defs/pointer",
+          "properties": {
+            "schema_ref": {
+              "const": "eom://schemas/kakao-archive/report-evidence-index-v1/1.0"
+            },
+            "media_type": {
+              "const": "application/json"
+            },
+            "member_path": {
+              "const": "report-index.json"
+            }
+          }
+        },
+        "input_member": {
+          "$ref": "#/$defs/pointer",
+          "properties": {
+            "schema_ref": {
+              "const": "eom://schemas/kakao-archive/report-coupling-input-v1/1.0"
+            },
+            "media_type": {
+              "const": "application/json"
+            },
+            "member_path": {
+              "const": "report-input.json"
+            }
+          }
+        },
+        "input_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 524288
+        },
+        "photos": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/photo"
+          }
+        }
+      }
+    },
+    "worker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_name",
+        "input_sha256",
+        "photo_keys"
+      ],
+      "properties": {
+        "request_name": {
+          "const": "KAKAO_REPORT_REQUEST"
+        },
+        "input_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "photo_keys": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^P[0-9]{4}$"
+          }
+        }
+      }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_name",
+        "execution_preset_key",
+        "work_input"
+      ],
+      "properties": {
+        "request_name": {
+          "const": "KAKAO_REPORT_REQUEST"
+        },
+        "execution_preset_key": {
+          "const": "kakao-student-report"
+        },
+        "work_input": {
+          "$ref": "#/$defs/work"
+        }
+      }
+    }
+  }
+}

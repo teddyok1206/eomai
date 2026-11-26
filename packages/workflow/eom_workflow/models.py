@@ -112,6 +112,7 @@ from eom_workflow.item_production_settings import (
     ItemProductionSettingsWorkerRequest,
 )
 from eom_workflow.kakao_concept_request import KakaoConceptWorkerRequest
+from eom_workflow.kakao_report_request import REPORT_ROLE_PROTOCOL, KakaoReportWorkerRequest
 from eom_workflow.material_learning_request import (
     MaterialLearningWorkerRequest,
     MaterialLearningWorkerRequestV2,
@@ -1190,6 +1191,7 @@ class RoleWorkerInput(FrozenModel):
         "workflow-role/1.40.0",
         "workflow-role/1.41.0",
         "workflow-role/1.42.0",
+        "workflow-role/1.43.0",
     ] = "workflow-role/1.0.1"
     job_id: JobId
     workflow_id: WorkflowId
@@ -1206,6 +1208,7 @@ class RoleWorkerInput(FrozenModel):
         | MaterialLearningWorkerRequestV2
         | MaterialLearningWorkerRequestV3
         | KakaoConceptWorkerRequest
+        | KakaoReportWorkerRequest
         | LegacyItemEditorialCompatibilityWorkerRequest
         | CustomerSupportWorkerRequest
         | PdfDocumentReviewWorkerRequest
@@ -1233,6 +1236,7 @@ class RoleWorkerInput(FrozenModel):
         | MaterialLearningWorkerRequestV2
         | MaterialLearningWorkerRequestV3
         | KakaoConceptWorkerRequest
+        | KakaoReportWorkerRequest
         | LegacyItemEditorialCompatibilityWorkerRequest
         | CustomerSupportWorkerRequest
         | PdfDocumentReviewWorkerRequest
@@ -1259,6 +1263,8 @@ class RoleWorkerInput(FrozenModel):
             return parse_material_learning_worker_request(value)
         if value.get("request_name") == "KAKAO_CONCEPT_REQUEST":
             return KakaoConceptWorkerRequest.model_validate(value)
+        if value.get("request_name") == "KAKAO_REPORT_REQUEST":
+            return KakaoReportWorkerRequest.model_validate(value)
         if value.get("request_name") == "LEGACY_ITEM_EDITORIAL_COMPATIBILITY_REQUEST":
             return LegacyItemEditorialCompatibilityWorkerRequest.model_validate(value)
         if value.get("request_name") == "CUSTOMER_SUPPORT_REQUEST":
@@ -1286,6 +1292,11 @@ class RoleWorkerInput(FrozenModel):
 
     @model_validator(mode="after")
     def inference_transfer_purpose_matches_protocol(self) -> RoleWorkerInput:
+        is_report = isinstance(self.request, KakaoReportWorkerRequest)
+        if is_report != (self.protocol_version == REPORT_ROLE_PROTOCOL) or (
+            is_report and (self.role != "support" or self.upstream_artifacts or self.attempt != 1)
+        ):
+            raise ValueError("Kakao reports require their isolated one-attempt support protocol")
         is_material_knowledge = isinstance(
             self.request, KnowledgeAnalysisWorkerRequest
         ) and isinstance(self.request.analysis_request, KnowledgeAnalysisRequestV12)
@@ -1430,6 +1441,7 @@ class RoleResultBase(FrozenModel):
         "workflow-role/1.40.0",
         "workflow-role/1.41.0",
         "workflow-role/1.42.0",
+        "workflow-role/1.43.0",
     ] = "workflow-role/1.0.1"
     job_id: JobId
     workflow_id: WorkflowId
@@ -1449,6 +1461,13 @@ class KakaoConceptRoleResultHeader(RoleResultBase):
     """Core execution metadata; the explicit optional parser supplies the typed payload."""
 
     protocol_version: Literal["workflow-role/1.41.0"] = "workflow-role/1.41.0"
+    role: Literal["support"] = "support"
+
+
+class KakaoReportRoleResultHeader(RoleResultBase):
+    """Only execution metadata belongs in the generic job and workflow layers."""
+
+    protocol_version: Literal["workflow-role/1.43.0"] = REPORT_ROLE_PROTOCOL
     role: Literal["support"] = "support"
 
 
@@ -3314,5 +3333,6 @@ RoleResult = (
     | PairedDocumentReviewRoleResultV3
     | PairedDocumentReviewRoleResultV4
     | KakaoConceptRoleResultHeader
+    | KakaoReportRoleResultHeader
     | ItemProductionSettingsRoleResult
 )

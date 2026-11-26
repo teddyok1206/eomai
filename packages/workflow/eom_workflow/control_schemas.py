@@ -41,6 +41,18 @@ CONTROL_SCHEMA_RESOURCES: Mapping[str, ControlSchemaResource] = MappingProxyType
             "1.0",
             "sha256:1c65bc31f7ffa82ec7a0bd3230db4744e79981d098867d124cdf9dd7f9c159f4",
         ),
+        "kakao-report-work": ControlSchemaResource(
+            "schemas/workflow/control-plane/kakao-report-work-v1.schema.json",
+            "resources/control-plane/kakao-report-work-v1.schema.json",
+            "1.0",
+            "sha256:d406006bc2be99fdbc8484f1c6e4c883153ebe89f5b836ccfdbf0df43cef8856",
+        ),
+        "resolved-execution-plan-v44": ControlSchemaResource(
+            "schemas/workflow/control-plane/resolved-execution-plan-v44.schema.json",
+            "resources/control-plane/resolved-execution-plan-v44.schema.json",
+            "44.0",
+            "sha256:055c9c7aa74d278c458d8cc46ddf14ac84178f00d53ca6e759a1ae4bba27a0d5",
+        ),
         "resolved-execution-plan-v42": ControlSchemaResource(
             "schemas/workflow/control-plane/resolved-execution-plan-v42.schema.json",
             "resources/control-plane/resolved-execution-plan-v42.schema.json",
