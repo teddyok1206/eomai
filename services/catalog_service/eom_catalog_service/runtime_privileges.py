@@ -12,6 +12,11 @@ from sqlalchemy.engine import Connection
 TablePrivilege = Literal["SELECT", "INSERT", "UPDATE"]
 
 READ_TABLES: Final[tuple[str, ...]] = (
+    "kakao_report_batches",
+    "kakao_report_children",
+    "kakao_student_archive_updates",
+    "kakao_roster_schools",
+    "kakao_roster_staff_grants",
     "kakao_export_studies",
     "kakao_studies",
     "kakao_study_revisions",
@@ -198,6 +203,12 @@ READ_TABLES: Final[tuple[str, ...]] = (
 )
 
 INSERT_TABLES: Final[tuple[str, ...]] = (
+    "kakao_report_batches",
+    "kakao_report_children",
+    "kakao_student_archive_updates",
+    "kakao_roster_schools",
+    "kakao_roster_staff_grants",
+    "kakao_student_roster_profiles",
     "kakao_export_studies",
     "kakao_studies",
     "kakao_study_revisions",
@@ -398,6 +409,35 @@ TABLE_PRIVILEGES: Final[tuple[tuple[TablePrivilege, tuple[str, ...]], ...]] = (
 
 # Mutable room pointer only; session reads exclude tokens and credential material.
 COLUMN_PRIVILEGES: Final[tuple[tuple[str, str, tuple[str, ...]], ...]] = (
+    (
+        "SELECT",
+        "kakao_student_roster_profiles",
+        ("student_id", "owner_operator_id", "source_binding_id", "school_id", "phone_last4"),
+    ),
+    ("UPDATE", "kakao_roster_staff_grants", ("resource_version", "granted_at", "revoked_at")),
+    (
+        "UPDATE",
+        "kakao_student_archive_updates",
+        ("state", "attempt_count", "next_attempt_at", "completed_at", "last_error"),
+    ),
+    ("UPDATE", "kakao_report_batches", ("next_ordinal", "due_at")),
+    (
+        "UPDATE",
+        "kakao_report_children",
+        (
+            "state",
+            "input_artifact_id",
+            "input_artifact_revision_id",
+            "input_sha256",
+            "workflow_id",
+            "start_command_id",
+            "result_artifact_id",
+            "result_artifact_revision_id",
+            "result_sha256",
+            "completed_at",
+            "error_code",
+        ),
+    ),
     ("UPDATE", "kakao_exports", ("current_attempt_id", "attempt_number")),
     (
         "UPDATE",

@@ -10,6 +10,7 @@ import pytest
 from eom_catalog_service.content_planning_service import ContentPlanningService
 from eom_catalog_service.curated_document_assembly_service import CuratedDocumentAssemblyService
 from eom_catalog_service.runtime_privileges import (
+    COLUMN_PRIVILEGES,
     EXTRA_SEQUENCES,
     INSERT_TABLES,
     TABLE_PRIVILEGES,
@@ -57,6 +58,7 @@ def catalog_role(creative_engine):
     assert unquote(parsed.path.removeprefix("/")) == manifest.database
     runtime = build_engine(url)
     added = []
+    added_columns = []
     role = manifest.runtime_role
     try:
         with creative_engine.begin() as connection:
@@ -70,6 +72,16 @@ def catalog_role(creative_engine):
                             f'GRANT {privilege} ON app."{table}" TO "{role}"'
                         )
                         added.append(("TABLE", table, privilege))
+            for privilege, table, columns in COLUMN_PRIVILEGES:
+                for column in columns:
+                    if not connection.scalar(
+                        text("SELECT has_column_privilege(:r,:t,:column,:p)"),
+                        {"r": role, "t": f"app.{table}", "p": privilege, "column": column},
+                    ):
+                        connection.exec_driver_sql(
+                            f'GRANT {privilege} ("{column}") ON app."{table}" TO "{role}"'
+                        )
+                        added_columns.append((privilege, table, column))
             sequences = set(EXTRA_SEQUENCES)
             for table in INSERT_TABLES:
                 sequences.update(
@@ -93,6 +105,10 @@ def catalog_role(creative_engine):
     finally:
         runtime.dispose()
         with creative_engine.begin() as connection:
+            for privilege, table, column in reversed(added_columns):
+                connection.exec_driver_sql(
+                    f'REVOKE {privilege} ("{column}") ON app."{table}" FROM "{role}"'
+                )
             for kind, name, privilege in reversed(added):
                 connection.exec_driver_sql(
                     f'REVOKE {privilege} ON {kind} app."{name}" FROM "{role}"'

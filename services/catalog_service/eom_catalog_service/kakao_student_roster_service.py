@@ -415,17 +415,26 @@ class KakaoStudentRosterService:
                 rev = session.get(
                     KakaoStudentDisplayRevisionRecord, prior.result_display_revision_id
                 )
-                profile = session.get(KakaoStudentRosterProfileRecord, prior.student_id)
+                profiles = KakaoStudentRosterProfileRecord
+                saved_profile = session.execute(
+                    select(
+                        profiles.student_id,
+                        profiles.school_id,
+                        profiles.owner_operator_id,
+                        profiles.source_binding_id,
+                        profiles.phone_last4,
+                    ).where(profiles.student_id == prior.student_id)
+                ).one_or_none()
                 if (
                     rev is None
-                    or profile is None
-                    or rev.student_id != profile.student_id
-                    or profile.school_id != school.school_id
-                    or (profile.owner_operator_id, profile.source_binding_id)
+                    or saved_profile is None
+                    or rev.student_id != saved_profile.student_id
+                    or saved_profile.school_id != school.school_id
+                    or (saved_profile.owner_operator_id, saved_profile.source_binding_id)
                     != (scope.owner, scope.binding)
                 ):
                     raise KakaoArchiveError("KAKAO_ARCHIVE_STORED_STUDENT_INVALID")
-                return self._entry(rev, school, profile.phone_last4)
+                return self._entry(rev, school, saved_profile.phone_last4)
 
             now = datetime.now(UTC)
             student, rev = insert_initial_kakao_student(

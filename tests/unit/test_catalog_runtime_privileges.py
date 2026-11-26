@@ -64,6 +64,31 @@ def test_kakao_source_grants_only_update_current_head_and_command_state() -> Non
     assert ("UPDATE", "kakao_source_revisions") not in grants
 
 
+def test_kakao_roster_archive_and_report_runtime_grants_are_bounded() -> None:
+    profile = "kakao_student_roster_profiles"
+    changed = {
+        "kakao_report_batches",
+        "kakao_report_children",
+        "kakao_student_archive_updates",
+        "kakao_roster_staff_grants",
+    }
+    assert changed | {"kakao_roster_schools"} <= set(READ_TABLES) & set(INSERT_TABLES)
+    assert profile in INSERT_TABLES and profile not in READ_TABLES
+    assert (changed | {profile, "kakao_roster_schools"}).isdisjoint(UPDATE_TABLES)
+    grants = {(verb, table): set(columns) for verb, table, columns in COLUMN_PRIVILEGES}
+    assert grants["SELECT", profile] == {
+        "student_id",
+        "owner_operator_id",
+        "source_binding_id",
+        "school_id",
+        "phone_last4",
+    }
+    assert ("UPDATE", profile) not in grants
+    assert grants["UPDATE", "kakao_report_batches"] == {"next_ordinal", "due_at"}
+    assert "source_selection" not in grants["UPDATE", "kakao_report_children"]
+    assert "mapping_revision_id" not in grants["UPDATE", "kakao_student_archive_updates"]
+
+
 def test_concept_task_input_and_phase_links_have_column_bounded_grants() -> None:
     tables = {"kakao_concept_tasks", "kakao_concept_phases"}
     assert tables <= set(READ_TABLES) & set(INSERT_TABLES)
