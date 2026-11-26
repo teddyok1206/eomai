@@ -88,7 +88,7 @@ export function createKakaoRoster({document, api, explainError}) {
 
     ui.staff = el("details", "", "kakao-settings"); ui.staff.hidden = true;
     ui.staff.append(el("summary", "채널 담당자 배정"),
-      el("p", "관리자 설정에서 Q&A 역할을 부여한 계정만 이 채널에 배정할 수 있습니다.", "muted-label"));
+      el("p", "관리자 설정에서 계정에 ‘Q&A’ 역할을 먼저 추가한 뒤 이 채널에 배정하세요. 담당자는 배정된 채널에서만 학생과 학교를 등록할 수 있습니다.", "muted-label"));
     ui.staffRows = el("div", "", "control-list"); ui.staff.append(ui.staffRows);
     ui.staff.addEventListener("toggle", () => { if (ui.staff.open) void staff(); });
     ui.work.append(schoolSearch, form, ui.schoolDetails, studentsArea, ui.staff);

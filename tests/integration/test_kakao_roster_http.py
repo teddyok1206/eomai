@@ -50,10 +50,6 @@ def test_roster_role_and_channel_scope_across_actual_wires(question_store, tmp_p
                 password_changed_at=assistant.authentication_time,
             )
         )
-    assigned = accounts.assign_role(assistant.operator_id, RoleKey.QNA, admin)
-    assert RoleKey.QNA in assigned.roles
-    assert PermissionKey.KAKAO_ARCHIVE_QA in assigned.effective_permissions
-    assert PermissionKey.KAKAO_ARCHIVE_REMOTE not in assigned.effective_permissions
     with question_api(question_store, tmp_path, roster=roster) as (api, state, _):
         admin_auth = state.authentication
 
@@ -78,6 +74,12 @@ def test_roster_role_and_channel_scope_across_actual_wires(question_store, tmp_p
         key = {"Idempotency-Key": "roster-staff-test-" + uuid4().hex}
         use(reviewer, RoleKey.REVIEWER)
         assert api.post(API + "/query", json={"action": "CHANNELS"}).status_code == 403
+        state.authentication = admin_auth
+        assert api.post(API + "/commands", json=staff_intent, headers=key).status_code == 403
+        assigned = accounts.assign_role(assistant.operator_id, RoleKey.QNA, admin)
+        assert RoleKey.QNA in assigned.roles
+        assert PermissionKey.KAKAO_ARCHIVE_QA in assigned.effective_permissions
+        assert PermissionKey.KAKAO_ARCHIVE_REMOTE not in assigned.effective_permissions
         use(assistant, RoleKey.QNA)
         assert api.post(API + "/query", json={"action": "CHANNELS"}).json()["data"]["items"] == []
         assert api.post(API + "/commands", json=staff_intent, headers=key).status_code == 403
