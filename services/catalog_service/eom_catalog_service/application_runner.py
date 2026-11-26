@@ -53,6 +53,7 @@ from eom_catalog_service.inference_transfer_workflow_read import (
     CatalogInferenceTransferWorkflowReadService,
 )
 from eom_catalog_service.item_content_import import StructuredItemContentImportService
+from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_archive_service import KakaoArchiveService
 from eom_catalog_service.kakao_capture_composition import build_kakao_capture_intake
 from eom_catalog_service.kakao_collection_composition import build_kakao_collection_continuation
@@ -64,6 +65,7 @@ from eom_catalog_service.kakao_delivery_composition import build_kakao_delivery_
 from eom_catalog_service.kakao_manual_composition import build_kakao_manual_runtime
 from eom_catalog_service.kakao_question_composition import build_kakao_question_application
 from eom_catalog_service.kakao_room_service import KakaoRoomService
+from eom_catalog_service.kakao_roster_composition import build_configured_kakao_roster
 from eom_catalog_service.kakao_student_service import KakaoStudentService
 from eom_catalog_service.kakao_supervised_service import build_kakao_supervised_service
 from eom_catalog_service.knowledge_analysis_batch_models import (
@@ -356,6 +358,14 @@ def serve() -> int:
         delivery = build_kakao_delivery_application(
             engine, questions.questions, os.environ, concepts=questions.concepts
         )
+        try:
+            roster = build_configured_kakao_roster(
+                engine, credentials_directory=os.environ.get("CREDENTIALS_DIRECTORY")
+            )
+        except KakaoArchiveError:
+            # Other Kakao or Catalog features must not depend on the optional phone vault.
+            print("KAKAO_ROSTER_PHONE_PROTECTION_UNAVAILABLE", flush=True)
+            roster = None
         server = CatalogApplicationServer(
             StructuredItemContentImportService(engine),
             RegistryService(engine),
@@ -417,6 +427,7 @@ def serve() -> int:
             content_workbook_import=ContentWorkbookImportService(engine),
             kakao_archive=KakaoArchiveService(engine),
             kakao_students=KakaoStudentService(engine),
+            kakao_roster=roster,
             kakao_rooms=KakaoRoomService(engine),
             kakao_questions=questions,
             kakao_delivery=delivery.application,

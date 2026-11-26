@@ -136,6 +136,7 @@ from eom_catalog_contracts.kakao_question_edit_context import READ_KAKAO_QUESTIO
 from eom_catalog_contracts.kakao_question_refresh import REFRESH_KAKAO_QUESTION_SOURCE
 from eom_catalog_contracts.kakao_question_rpc import KAKAO_QUESTION_OPERATIONS
 from eom_catalog_contracts.kakao_room_rpc import KAKAO_ROOM_OPERATIONS
+from eom_catalog_contracts.kakao_roster_rpc import KAKAO_ROSTER_OPERATION
 from eom_catalog_contracts.kakao_student_rpc import KAKAO_STUDENT_OPERATIONS
 from eom_catalog_contracts.kakao_supervised import OPERATION as KAKAO_SUPERVISED_ROOM_OPERATION
 from eom_identifiers import canonical_json_bytes
@@ -264,7 +265,9 @@ from eom_catalog_service.kakao_question_composition import KakaoQuestionApplicat
 from eom_catalog_service.kakao_question_dispatch import dispatch_kakao_question
 from eom_catalog_service.kakao_room_dispatch import dispatch_kakao_room
 from eom_catalog_service.kakao_room_service import KakaoRoomService
+from eom_catalog_service.kakao_roster_dispatch import dispatch_kakao_roster
 from eom_catalog_service.kakao_student_dispatch import dispatch_kakao_student
+from eom_catalog_service.kakao_student_roster_service import KakaoStudentRosterService
 from eom_catalog_service.kakao_student_service import KakaoStudentService
 from eom_catalog_service.knowledge_analysis_batch_service import (
     KnowledgeAnalysisBatchService,
@@ -380,6 +383,10 @@ class _CatalogApplicationHandler(socketserver.StreamRequestHandler):
                 return
             if isinstance(raw_operation, str) and raw_operation in KAKAO_STUDENT_OPERATIONS:
                 self.wfile.write(dispatch_kakao_student(self.server.kakao_students, value))
+                self.wfile.flush()
+                return
+            if raw_operation == KAKAO_ROSTER_OPERATION:
+                self.wfile.write(dispatch_kakao_roster(self.server.kakao_roster, value))
                 self.wfile.flush()
                 return
             if isinstance(raw_operation, str) and raw_operation in KAKAO_ROOM_OPERATIONS:
@@ -2172,6 +2179,7 @@ class CatalogApplicationServer(_ThreadingUnixServer):
         content_workbook_import: ContentWorkbookImportService | None = None,
         kakao_archive: KakaoArchiveService | None = None,
         kakao_students: KakaoStudentService | None = None,
+        kakao_roster: KakaoStudentRosterService | None = None,
         kakao_rooms: KakaoRoomService | None = None,
         kakao_questions: KakaoQuestionApplication | None = None,
         kakao_concept_authorizations: CatalogKakaoConceptAuthorizationService | None = None,
@@ -2224,6 +2232,7 @@ class CatalogApplicationServer(_ThreadingUnixServer):
         self.content_workbook_import = content_workbook_import
         self.kakao_archive = kakao_archive
         self.kakao_students = kakao_students
+        self.kakao_roster = kakao_roster
         self.kakao_rooms = kakao_rooms
         self.kakao_questions = kakao_questions
         self.kakao_concept_authorizations = kakao_concept_authorizations

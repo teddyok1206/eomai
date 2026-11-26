@@ -341,6 +341,15 @@ from eom_catalog_contracts.kakao_rooms import (
     KakaoRoomMutation,
     KakaoRoomPage,
 )
+from eom_catalog_contracts.kakao_roster_rpc import (
+    KakaoRosterFailure,
+    KakaoRosterIntent,
+    KakaoRosterOutcome,
+    KakaoRosterRequest,
+    parse_roster_reply,
+    validate_roster_outcome,
+    validate_roster_wire,
+)
 from eom_catalog_contracts.kakao_student_rpc import (
     CommandKakaoStudentRequest,
     CreateKakaoStudentRequest,
@@ -718,6 +727,27 @@ class CatalogApplicationClient:
             {**self._kakao_identity(actor), "limit": limit, "cursor": cursor}
         )
         return cast(KakaoStudentPage, self._request_kakao_student(request))
+
+    def kakao_roster(self, intent: KakaoRosterIntent, *, actor: ActorContext) -> KakaoRosterOutcome:
+        try:
+            request = KakaoRosterRequest.model_validate(
+                {**self._kakao_identity(actor), "intent": intent}
+            )
+            payload = request.model_dump(mode="json")
+            validate_roster_wire(payload)
+            reply = parse_roster_reply(
+                self._raw_request(payload, timeout_seconds=RESPONSE_TIMEOUT_SECONDS)
+            )
+            if reply.request_id != request.request_id:
+                raise ValueError("KAKAO_ARCHIVE_RESULT_INVALID")
+            if not isinstance(reply, KakaoRosterFailure):
+                validate_roster_outcome(intent, reply.outcome)
+                return reply.outcome
+        except (OSError, ValueError, JsonSchemaValidationError) as error:
+            raise CatalogApplicationClientError(
+                "KAKAO_ARCHIVE_UNAVAILABLE", "Private roster response invalid or unavailable"
+            ) from error
+        raise CatalogApplicationClientError(reply.error_code, "Private roster request failed")
 
     def _request_kakao_student(
         self, request: KakaoStudentRequest

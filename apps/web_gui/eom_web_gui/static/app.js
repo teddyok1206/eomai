@@ -467,7 +467,7 @@ function showView(name, {history = true, replace = false, route = null} = {}) {
   if (!UI_MODE_BY_VIEW[name]) name = "dashboard";
   if (state.operator?.password_change_required && name !== "account") name = "account";
   if (ADMIN_VIEW_NAMES.has(name) && state.operator && !hasAdminRole()) name = "dashboard";
-  if (name === "kakao-archive" && !hasPermission(state.operator, "kakao_archive:read")) name = "dashboard";
+  if (name === "kakao-archive" && !canUseKakao()) name = "dashboard";
   if (name === "multi-generate" && !canUseVariationLists()) name = "dashboard";
   let historyRoute = route || (name === "excel" ? contentPlanning.locationRoute() : {view: name});
   if (state.currentView !== "support" && name === "support") {
@@ -601,9 +601,14 @@ async function initializeSession() {
   $("#current-role").textContent = roles.map(roleLabel).join(" · ") || "운영 사용자";
   $$(".admin-only").forEach((element) => { element.hidden = !roles.includes("ADMIN"); });
   applyPermissionVisibility(document, state.operator);
+  $('[data-view-target="kakao-archive"]').hidden = !canUseKakao();
   $('[data-view-target="multi-generate"]').hidden = !canUseVariationLists();
   syncDraftControls();
   renderOwnAccount();
+}
+
+function canUseKakao() {
+  return hasPermission(state.operator, "kakao_archive:read") || hasPermission(state.operator, "kakao_archive:qa");
 }
 
 async function openStudioWorkbenchItem(item) {

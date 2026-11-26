@@ -90,6 +90,7 @@ from eom_web_gui.kakao_delivery_routes import install_kakao_delivery_routes
 from eom_web_gui.kakao_manual_routes import install_kakao_manual_routes
 from eom_web_gui.kakao_question_routes import install_kakao_question_routes
 from eom_web_gui.kakao_room_routes import install_kakao_room_routes
+from eom_web_gui.kakao_roster_routes import install_kakao_roster_routes
 from eom_web_gui.kakao_student_routes import install_kakao_student_routes
 from eom_web_gui.knowledge_map_contracts import EdgeId as MapEdgeId
 from eom_web_gui.knowledge_map_contracts import MapHash, MapLayer
@@ -298,6 +299,7 @@ def create_app(
     install_kakao_capture_routes(app, actual.gateway, require_admin_session, require_admin_csrf)
     install_kakao_collection_routes(app, actual.gateway, require_session, require_admin_csrf)
     install_kakao_student_routes(app, actual.gateway, require_session, require_csrf)
+    install_kakao_roster_routes(app, actual.gateway, require_csrf)
     install_kakao_room_routes(app, actual.gateway, require_session, require_csrf)
     install_kakao_question_routes(app, actual.gateway, require_session, require_csrf)
     install_kakao_delivery_routes(app, actual.gateway, require_session, require_csrf)

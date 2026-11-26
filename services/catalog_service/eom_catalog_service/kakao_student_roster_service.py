@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 from uuid import uuid4
 
+from eom_catalog_contracts.kakao_roster_rpc import RosterChannel, RosterStaffEntry
 from eom_catalog_contracts.kakao_student_roster import (
     KakaoRosterRegisterStudent,
     KakaoRosterSchool,
@@ -14,10 +15,11 @@ from eom_catalog_contracts.kakao_student_roster import (
     kakao_roster_school_key,
 )
 from eom_identifiers import canonical_json_bytes
+from eom_identity_service.models import OperatorRecord, OperatorRoleAssignmentRecord, RoleRecord
 from eom_identity_service.repository import active_role_assignments
 from eom_operator_identity.contracts import ActorContext, PermissionKey, RoleKey
 from eom_orchestrator.database import build_session_factory
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, and_, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -89,6 +91,59 @@ class KakaoStudentRosterService:
         ):
             raise KakaoArchiveError(_DENIED)
 
+    def list_channels(self, actor: ActorContext) -> tuple[RosterChannel, ...]:
+        with self._sessions.begin() as session:
+            principal = authorize_kakao_actor(
+                session, actor, PermissionKey.KAKAO_ARCHIVE_QA, now=datetime.now(UTC)
+            )
+            roles = {role.role_key for _, role in active_role_assignments(session, principal)}
+            binding = KakaoChannelBindingRecord
+            grant = KakaoRosterStaffGrantRecord
+            # Project the union of owned and currently assigned channels, never the archive list.
+            allowed = []
+            if RoleKey.ADMIN in roles:
+                allowed.append(binding.owner_operator_id == principal)
+            if RoleKey.QNA in roles:
+                allowed.append(
+                    binding.source_binding_id.in_(
+                        select(grant.source_binding_id).where(
+                            grant.staff_operator_id == principal, grant.revoked_at.is_(None)
+                        )
+                    )
+                )
+            if not allowed:
+                raise KakaoArchiveError(_DENIED)
+            rows = session.execute(
+                select(binding.source_binding_id, binding.display_name, binding.owner_operator_id)
+                .where(binding.state != "RETIRED", or_(*allowed))
+                .order_by(binding.source_binding_id)
+                .limit(100)
+            ).all()
+            owners = {principal: True} if RoleKey.ADMIN in roles else {}
+            result = []
+            for binding_id, name, owner in rows:
+                if owner not in owners:
+                    try:
+                        authorize_kakao_current_operator(
+                            session,
+                            operator_id=owner,
+                            permission=PermissionKey.KAKAO_ARCHIVE_EDIT,
+                            admin_only=True,
+                        )
+                    except KakaoArchiveError:
+                        owners[owner] = False
+                    else:
+                        owners[owner] = True
+                if owners[owner]:
+                    result.append(
+                        RosterChannel(
+                            source_binding_id=binding_id,
+                            display_name=name,
+                            can_manage_staff=owner == principal,
+                        )
+                    )
+            return tuple(result)
+
     @staticmethod
     def _scope(
         session: Session, actor: ActorContext, binding_id: str, *, lock: bool, owner_only: bool
@@ -96,7 +151,7 @@ class KakaoStudentRosterService:
         if _BINDING.fullmatch(binding_id) is None:
             raise KakaoArchiveError("KAKAO_ARCHIVE_REQUEST_INVALID")
         principal = authorize_kakao_actor(
-            session, actor, PermissionKey.SYSTEM_READ, now=datetime.now(UTC)
+            session, actor, PermissionKey.KAKAO_ARCHIVE_QA, now=datetime.now(UTC)
         )
         statement = (
             select(KakaoChannelBindingRecord)
@@ -128,7 +183,69 @@ class KakaoStudentRosterService:
         authorize_kakao_current_operator(
             session, operator_id=owner, permission=PermissionKey.KAKAO_ARCHIVE_EDIT, admin_only=True
         )
+        if lock:
+            # A request waiting for a binding lock must still have its own valid session.
+            authorize_kakao_actor(
+                session, actor, PermissionKey.KAKAO_ARCHIVE_QA, now=datetime.now(UTC)
+            )
         return _Scope(principal, owner, binding_id)
+
+    def list_staff(self, actor: ActorContext, binding_id: str) -> tuple[RosterStaffEntry, ...]:
+        with self._sessions.begin() as session:
+            scope = self._scope(session, actor, binding_id, lock=False, owner_only=True)
+            operator = OperatorRecord
+            grant = KakaoRosterStaffGrantRecord
+            assignment = OperatorRoleAssignmentRecord
+            currently_eligible = and_(
+                operator.status == "ACTIVE",
+                operator.deleted_at.is_(None),
+                operator.must_change_password.is_(False),
+                select(assignment.role_id)
+                .join(RoleRecord, RoleRecord.role_id == assignment.role_id)
+                .where(
+                    assignment.operator_id == operator.operator_id,
+                    assignment.revoked_at.is_(None),
+                    RoleRecord.role_key == RoleKey.QNA,
+                )
+                .exists(),
+            )
+            rows = session.execute(
+                select(
+                    operator.operator_id,
+                    operator.username,
+                    operator.display_name,
+                    currently_eligible,
+                    grant.resource_version,
+                    grant.revoked_at,
+                )
+                .outerjoin(
+                    grant,
+                    and_(
+                        grant.staff_operator_id == operator.operator_id,
+                        grant.source_binding_id == binding_id,
+                    ),
+                )
+                .where(
+                    operator.operator_id != scope.owner,
+                    or_(
+                        currently_eligible,
+                        and_(grant.resource_version.is_not(None), grant.revoked_at.is_(None)),
+                    ),
+                )
+                .order_by(operator.username, operator.operator_id)
+                .limit(100)
+            ).all()
+            return tuple(
+                RosterStaffEntry(
+                    operator_id=operator_id,
+                    username=username,
+                    display_name=name,
+                    has_qna_role=eligible,
+                    granted=version is not None and revoked is None,
+                    resource_version=version or 0,
+                )
+                for operator_id, username, name, eligible, version, revoked in rows
+            )
 
     def manage_staff(
         self,
@@ -147,11 +264,19 @@ class KakaoStudentRosterService:
                 raise KakaoArchiveError("KAKAO_ARCHIVE_REQUEST_INVALID")
             row = session.get(KakaoRosterStaffGrantRecord, (binding_id, staff_operator_id))
             current = 0 if row is None else row.resource_version
+            if grant_access:
+                self._require_qna(session, staff_operator_id)
             if current != expected_resource_version:
+                # The exact completed change may be re-read, but not reapplied.
+                if (
+                    row is not None
+                    and current == expected_resource_version + 1
+                    and (row.revoked_at is None) == grant_access
+                ):
+                    return current
                 raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
             now = datetime.now(UTC)
             if grant_access:
-                self._require_qna(session, staff_operator_id)
                 if row is None:
                     session.add(
                         KakaoRosterStaffGrantRecord(
@@ -353,10 +478,12 @@ class KakaoStudentRosterService:
             )
             return self._entry(rev, school, profile.phone_last4)
 
-    def list_students(self, actor: ActorContext, binding_id: str) -> tuple[KakaoRosterStudent, ...]:
+    def list_students(
+        self, actor: ActorContext, binding_id: str, *, cursor: str | None = None
+    ) -> tuple[tuple[KakaoRosterStudent, ...], str | None]:
         with self._sessions.begin() as session:
             scope = self._scope(session, actor, binding_id, lock=False, owner_only=False)
-            rows = session.execute(
+            statement = (
                 select(
                     KakaoStudentDisplayRevisionRecord,
                     KakaoRosterSchoolRecord,
@@ -381,12 +508,15 @@ class KakaoStudentRosterService:
                     KakaoStudentRosterProfileRecord.source_binding_id == scope.binding,
                     KakaoStudentRecord.state == "ACTIVE",
                 )
-                .order_by(KakaoStudentRosterProfileRecord.student_id)
-                .limit(100)
             )
+            if cursor is not None:
+                statement = statement.where(KakaoStudentRosterProfileRecord.student_id > cursor)
+            rows = session.execute(
+                statement.order_by(KakaoStudentRosterProfileRecord.student_id).limit(101)
+            ).all()
             result = tuple(
-                self._entry(revision, school, masked) for revision, school, masked in rows
+                self._entry(revision, school, masked) for revision, school, masked in rows[:100]
             )
             if self._scope(session, actor, binding_id, lock=False, owner_only=False) != scope:
                 raise KakaoArchiveError(_DENIED)
-            return result
+            return result, result[-1].student_id if len(rows) > 100 else None

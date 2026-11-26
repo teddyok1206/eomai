@@ -1,5 +1,6 @@
 // Presentation only: original messages, revisions and source authority belong to Catalog.
 import {createKakaoStudents} from "./kakao-students.js";
+import {createKakaoRoster} from "./kakao-roster.js";
 import {createKakaoRooms} from "./kakao-rooms.js";
 import {createKakaoRoomCollection} from "./kakao-room-collection.js";
 import {createKakaoManual} from "./kakao-manual.js";
@@ -60,10 +61,11 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
   let permissions = new Set(), roles = new Set(), binding = null, run = null, currentRoom = null;
   let collectionIntent = null, collectionPending = false, bindingRows = new Map();
   let bindingIntent = null, bindingPending = false;
-  let selectedArea = "collection", openedQuestion = null;
+  let selectedArea = "collection", openedQuestion = null, rosterRequested = false;
   const questionRows = new Map(), questionButtons = new Map(), areas = new Map();
   const nodes = {};
   const students = createKakaoStudents({document, api, explainError});
+  const roster = createKakaoRoster({document, api, explainError});
   const supervised = createKakaoSupervisedRoom({document, api, explainError, schedule, unschedule,
     onReceived: () => captures.refresh()});
   const manual = createKakaoManual({document, api, explainError, schedule, unschedule, onViewerChange: lease => {
@@ -134,6 +136,18 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     return badge;
   }
   function allowed(key) { return permissions.has(`kakao_archive:${key}`); }
+  function rosterVisible() { return allowed("qa") && (!allowed("read") || rosterRequested); }
+  function syncMode() {
+    if (!installed) return;
+    const showingRoster = rosterVisible();
+    nodes.archiveWorkspace.hidden = !allowed("read") || showingRoster;
+    nodes.refresh.hidden = nodes.archiveWorkspace.hidden;
+    nodes.roster.hidden = !showingRoster;
+    nodes.rosterToggle.hidden = !allowed("read") || !allowed("qa");
+    nodes.rosterToggle.textContent = showingRoster ? "대화·질문 보관으로" : "학생 관리";
+    if (active && showingRoster) void roster.open();
+    else roster.close({clear: !allowed("qa")});
+  }
   function mayManage() { return owner !== null && roles.has("ADMIN") && allowed("collect"); }
   // Capture/export controls still require verified capabilities; accepted question
   // history uses its separate current-authorized read path below.
@@ -236,7 +250,12 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     nodes.refresh = button("새로고침", () => void Promise.all([refresh(), students.refresh()]));
     nodes.refresh.dataset.guideKey = "kakao:refresh";
     const heading = node("h1", "KakaoTalk"); heading.id = "kakao-archive-title";
-    toolbar.append(heading, nodes.refresh);
+    const actions = node("div", undefined, "kakao-toolbar-actions");
+    nodes.rosterToggle = button("학생 관리", () => {
+      rosterRequested = !rosterRequested; syncMode();
+      if (!rosterVisible() && allowed("read")) void refresh();
+    });
+    actions.append(nodes.rosterToggle, nodes.refresh); toolbar.append(heading, actions);
     nodes.message = node("p", "로그인 후 학생 질문을 열어 주세요.", "form-message");
     nodes.message.id = "kakao-channel-status";
     nodes.message.setAttribute("role", "status"); nodes.message.setAttribute("aria-live", "polite");
@@ -268,7 +287,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     nodes.bindingSettings.append(bindingSummary, nodes.bootstrap, nodes.bindingRetirement, nodes.retiredBindings, nodes.bindingTechnical);
     nodes.students = node("section"); students.install(nodes.students);
     nodes.studentSettings = node("details", undefined, "kakao-settings");
-    const studentSummary = node("summary", "학생 관리"); studentSummary.id = "kakao-student-settings";
+    const studentSummary = node("summary", "기존 학생 이름·상태"); studentSummary.id = "kakao-student-settings";
     studentSummary.dataset.guideKey = "kakao:students";
     nodes.studentSettings.append(studentSummary, nodes.students);
     const context = node("section", undefined, "panel kakao-context"); context.setAttribute("aria-label", "채널 선택과 관리");
@@ -309,8 +328,12 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
 
     const pdf = areas.get("pdf").panel;
     publications.install(pdf);
-    root.replaceChildren(toolbar, context, nodes.workflow);
-    clearDetails(); syncBootstrapControls();
+    nodes.archiveWorkspace = node("div");
+    nodes.archiveWorkspace.append(context, nodes.workflow);
+    nodes.roster = node("section", undefined, "panel kakao-panel kakao-roster");
+    roster.install(nodes.roster);
+    root.replaceChildren(toolbar, nodes.archiveWorkspace, nodes.roster);
+    clearDetails(); syncBootstrapControls(); syncMode();
   }
 
   function syncBootstrapControls() {
@@ -745,6 +768,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
 
   function setOwner(next) {
     if (next === owner) return;
+    roster.setOwner(next);
     students.setOwner(next);
     rooms.setOwner(next);
     manual.setOwner(next);
@@ -752,11 +776,11 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     publications.setOwner(next);
     composer.setOwner(next);
     candidates.setOwner(next);
-    owner = next || null; permissions = new Set(); roles = new Set();
+    owner = next || null; permissions = new Set(); roles = new Set(); rosterRequested = false;
     generation++; listGeneration++; collectionIntent = null; collectionPending = false; bindingIntent = null; bindingPending = false;
     if (installed) {
       clearPrivateView(); nodes.refresh.disabled = false; nodes.bindingSettings.open = false; nodes.studentSettings.open = false;
-      showArea("collection");
+      showArea("collection"); syncMode();
     }
   }
   function setPermissions(values) {
@@ -769,17 +793,22 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     candidates.setPermissions(values);
     permissions = new Set(values);
     generation++; listGeneration++; stopTimer();
-    if (installed) clearPrivateView();
-    if (active && owner) void refresh();
+    if (installed) { clearPrivateView(); syncMode(); }
+    if (active && owner && allowed("read") && !rosterVisible()) void refresh();
   }
   function setRoles(values) {
     manual.setRoles(values);
     captures.setRoles(values);
     roles = new Set(values); generation++; listGeneration++; stopTimer();
     if (installed) clearPrivateView();
-    if (active && owner && allowed("read")) void refresh();
+    if (active && owner && allowed("read") && !rosterVisible()) void refresh();
   }
-  async function open() { install(); active = true; generation++; rooms.open(); manual.open(); captures.open(); publications.open(); composer.open(); candidates.open(); await Promise.all([refresh(), students.open()]); }
+  async function open() {
+    install(); active = true; generation++; syncMode();
+    if (!allowed("read")) return;
+    rooms.open(); manual.open(); captures.open(); publications.open(); composer.open(); candidates.open();
+    if (!rosterVisible()) await Promise.all([refresh(), students.open()]);
+  }
   function close() {
     students.close();
     rooms.close();
@@ -788,13 +817,14 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     publications.close();
     composer.close();
     candidates.close();
+    roster.close();
     active = false; generation++; listGeneration++; stopTimer();
     if (installed) clearPrivateView();
     // A pending request keeps its key while the same owner navigates away and back.
     // Closing a view never cancels its durable collection run.
   }
   async function restoreLocation(route) {
-    if (!active || !owner || !allowed("read")) return;
+    if (!active || !owner || !allowed("read") || rosterVisible()) return;
     const capturedOwner = owner, token = generation;
     if (route.source_binding_id && !bindingRows.has(route.source_binding_id)) {
       await refresh();

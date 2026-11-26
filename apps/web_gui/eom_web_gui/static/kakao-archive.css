@@ -2,6 +2,17 @@
 .kakao-toolbar, .kakao-context-bar, .kakao-panel-header, .kakao-question-context { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
 .kakao-toolbar h1, .kakao-panel-header h2, .kakao-question-context p { margin: 0; }
 .kakao-toolbar { margin-bottom: 16px; }
+.kakao-toolbar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.kakao-roster-work > :is(form, details, section) { margin-block: 16px; }
+.kakao-roster-list { list-style: none; padding: 0; }
+.kakao-roster-list li {
+  display: grid; grid-template-columns: minmax(8ch, 1fr) minmax(14ch, 2fr) minmax(10ch, auto);
+  gap: 8px 16px; padding: 8px 0; border-block-end: 1px solid var(--eom-divider);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .kakao-roster-list li { grid-template-columns: 1fr; }
+}
 .kakao-context, .kakao-panel { padding: clamp(14px, 2vw, 20px); min-width: 0; overflow-wrap: anywhere; }
 .kakao-context > .form-message { margin-top: 8px; }
 .kakao-context > .form-message:empty { display: none; }

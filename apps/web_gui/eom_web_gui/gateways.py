@@ -229,6 +229,7 @@ from eom_web_gui.kakao_question_contracts import (
     QuestionView,
 )
 from eom_web_gui.kakao_room_contracts import Room, RoomCommand, RoomMap, RoomMutation, RoomPage
+from eom_web_gui.kakao_roster_contracts import RosterIntent, RosterOutcome, roster_outcome
 from eom_web_gui.kakao_student_contracts import (
     Student,
     StudentCommand,
@@ -809,6 +810,10 @@ class ApplicationGateway(Protocol):
     async def kakao_study_export_read(
         self, session: WebSession, binding: str, export: str
     ) -> StudyExport: ...
+
+    async def kakao_roster(
+        self, session: WebSession, intent: RosterIntent, *, idempotency_key: str | None = None
+    ) -> RosterOutcome: ...
 
     async def kakao_student_list(
         self, session: WebSession, *, limit: int = 50, cursor: str | None = None
@@ -2025,6 +2030,22 @@ class HttpApplicationGateway:
             ):
                 raise ValueError("different unmapped room")
             return result
+        except ValueError as error:
+            raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
+
+    async def kakao_roster(
+        self, session: WebSession, intent: RosterIntent, *, idempotency_key: str | None = None
+    ) -> RosterOutcome:
+        path = "/commands" if idempotency_key is not None else "/query"
+        response = await self._authorized(
+            session,
+            "POST",
+            "/api/v1/kakao-archive/roster" + path,
+            json=intent.model_dump(mode="json"),
+            headers={"Idempotency-Key": idempotency_key} if idempotency_key is not None else None,
+        )
+        try:
+            return roster_outcome(intent, self._data(response))
         except ValueError as error:
             raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
 

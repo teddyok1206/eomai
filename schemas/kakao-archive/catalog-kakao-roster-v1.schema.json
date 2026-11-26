@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/catalog-kakao-roster-v1/1.0",
+  "oneOf": [{"$ref":"#/$defs/Request"},{"$ref":"#/$defs/Reply"},{"$ref":"#/$defs/Intent"},{"$ref":"#/$defs/Outcome"}],
+  "$defs": {
+    "Binding": {"type":"string","pattern":"^kakaobinding_[0-9a-f]{32}$"},
+    "Operator": {"type":"string","pattern":"^operator_[0-9a-f]{32}$"},
+    "StudentId": {"type":"string","pattern":"^kakaostudent_[0-9a-f]{32}$"},
+    "RequestId": {"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{2,127}$"},
+    "Channel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_binding_id","display_name","can_manage_staff"],
+      "properties": {
+        "source_binding_id": {"$ref":"#/$defs/Binding"},
+        "display_name": {"type":"string","minLength":1,"maxLength":128},
+        "can_manage_staff": {"type":"boolean"}
+      }
+    },
+    "Staff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operator_id","username","display_name","has_qna_role","granted","resource_version"],
+      "properties": {
+        "operator_id": {"$ref":"#/$defs/Operator"},
+        "username": {"type":"string","minLength":1,"maxLength":64},
+        "display_name": {"type":"string","minLength":1,"maxLength":128},
+        "has_qna_role": {"type":"boolean"},
+        "granted": {"type":"boolean"},
+        "resource_version": {"type":"integer","minimum":0,"maximum":2147483647}
+      }
+    },
+    "CHANNELSIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action"],
+      "properties": {
+        "action": {"const":"CHANNELS"}
+      }
+    },
+    "CHANNELSOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action","items"],
+      "properties": {
+        "action": {"const":"CHANNELS"},
+        "items": {"type":"array","maxItems":100,"items":{"$ref":"#/$defs/Channel"}}
+      }
+    },
+    "FIND_SCHOOLSIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action","source_binding_id"],
+      "properties": {
+        "action": {"const":"FIND_SCHOOLS"},
+        "source_binding_id": {"$ref":"#/$defs/Binding"},
+        "search": {"anyOf":[{"type":"string","minLength":1,"maxLength":128},{"type":"null"}]}
+      }
+    },
+    "FIND_SCHOOLSOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action","source_binding_id","items"],
+      "properties": {
+        "action": {"const":"FIND_SCHOOLS"},
+        "source_binding_id": {"$ref":"#/$defs/Binding"},
+        "items": {"type":"array","maxItems":100,"items":{"$ref":"eom://schemas/kakao-archive/student-roster-v1/1.0#/$defs/SchoolView"}}
+      }
+    },
+    "ADD_SCHOOLIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action","command"],
+      "properties": {
+        "action": {"const":"ADD_SCHOOL"},
+        "command": {"$ref":"eom://schemas/kakao-archive/student-roster-v1/1.0#/$defs/SchoolCreate"}
+      }
+    },
+    "ADD_SCHOOLOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action","source_binding_id","school"],
+      "properties": {
+        "action": {"const":"ADD_SCHOOL"},
+        "source_binding_id": {"$ref":"#/$defs/Binding"},
+        "school": {"$ref":"eom://schemas/kakao-archive/student-roster-v1/1.0#/$defs/SchoolView"}
+      }
+    },
+    "STUDENTSIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action","source_binding_id"],
+      "properties": {
+        "action": {"const":"STUDENTS"},
+        "source_binding_id": {"$ref":"#/$defs/Binding"},
+        "cursor": {"anyOf":[{"$ref":"#/$defs/StudentId"},{"type":"null"}]}
+      }
+    },
+    "STUDENTSOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action","source_binding_id","items","next_cursor"],
+      "properties": {
+        "action": {"const":"STUDENTS"},
+        "source_binding_id": {"$ref":"#/$defs/Binding"},
+        "items": {"type":"array","maxItems":100,"items":{"$ref":"eom://schemas/kakao-archive/student-roster-v1/1.0#/$defs/StudentView"}},
+        "next_cursor": {"anyOf":[{"$ref":"#/$defs/StudentId"},{"type":"null"}]}
+      }
+    },
+    "ENROLLIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action","command","idempotency_key"],
+      "properties": {
+        "action": {"const":"ENROLL"},
+        "command": {"$ref":"eom://schemas/kakao-archive/student-roster-v1/1.0#/$defs/StudentRegister"},
+        "idempotency_key": {"type":"string","pattern":"^[!-~]{16,128}$"}
+      }
+    },
+    "ENROLLOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action","source_binding_id","student"],
+      "properties": {
+        "action": {"const":"ENROLL"},
+        "source_binding_id": {"$ref":"#/$defs/Binding"},
+        "student": {"$ref":"eom://schemas/kakao-archive/student-roster-v1/1.0#/$defs/StudentView"}
+      }
+    },
+    "STAFFIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action","source_binding_id"],
+      "properties": {
+        "action": {"const":"STAFF"},
+        "source_binding_id": {"$ref":"#/$defs/Binding"}
+      }
+    },
+    "STAFFOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action","source_binding_id","items"],
+      "properties": {
+        "action": {"const":"STAFF"},
+        "source_binding_id": {"$ref":"#/$defs/Binding"},
+        "items": {"type":"array","maxItems":100,"items":{"$ref":"#/$defs/Staff"}}
+      }
+    },
+    "SET_STAFFIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action","source_binding_id","operator_id","grant","expected_resource_version"],
+      "properties": {
+        "action": {"const":"SET_STAFF"},
+        "source_binding_id": {"$ref":"#/$defs/Binding"},
+        "operator_id": {"$ref":"#/$defs/Operator"},
+        "grant": {"type":"boolean"},
+        "expected_resource_version": {"type":"integer","minimum":0,"maximum":2147483647}
+      }
+    },
+    "SET_STAFFOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action","source_binding_id","operator_id","granted","resource_version"],
+      "properties": {
+        "action": {"const":"SET_STAFF"},
+        "source_binding_id": {"$ref":"#/$defs/Binding"},
+        "operator_id": {"$ref":"#/$defs/Operator"},
+        "granted": {"type":"boolean"},
+        "resource_version": {"type":"integer","minimum":0,"maximum":2147483647}
+      }
+    },
+    "Intent": {"oneOf":[{"$ref":"#/$defs/CHANNELSIntent"},{"$ref":"#/$defs/FIND_SCHOOLSIntent"},{"$ref":"#/$defs/ADD_SCHOOLIntent"},{"$ref":"#/$defs/STUDENTSIntent"},{"$ref":"#/$defs/ENROLLIntent"},{"$ref":"#/$defs/STAFFIntent"},{"$ref":"#/$defs/SET_STAFFIntent"}]},
+    "Outcome": {"oneOf":[{"$ref":"#/$defs/CHANNELSOutcome"},{"$ref":"#/$defs/FIND_SCHOOLSOutcome"},{"$ref":"#/$defs/ADD_SCHOOLOutcome"},{"$ref":"#/$defs/STUDENTSOutcome"},{"$ref":"#/$defs/ENROLLOutcome"},{"$ref":"#/$defs/STAFFOutcome"},{"$ref":"#/$defs/SET_STAFFOutcome"}]},
+    "Request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation","request_id","actor_id","session_id","authentication_time","intent"],
+      "properties": {
+        "operation": {"const":"KAKAO_ROSTER"},
+        "request_id": {"$ref":"#/$defs/RequestId"},
+        "actor_id": {"$ref":"#/$defs/Operator"},
+        "session_id": {"type":"string","pattern":"^apisession_[0-9a-f]{32}$"},
+        "authentication_time": {"type":"string","format":"date-time","pattern":"(?:Z|[+]00:00)$"},
+        "intent": {"$ref":"#/$defs/Intent"}
+      }
+    },
+    "Success": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation","request_id","status","outcome"],
+      "properties": {
+        "operation": {"const":"KAKAO_ROSTER"},
+        "request_id": {"$ref":"#/$defs/RequestId"},
+        "status": {"const":"OK"},
+        "outcome": {"$ref":"#/$defs/Outcome"}
+      }
+    },
+    "Failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation","request_id","status","error_code"],
+      "properties": {
+        "operation": {"const":"KAKAO_ROSTER"},
+        "request_id": {"$ref":"#/$defs/RequestId"},
+        "status": {"const":"ERROR"},
+        "error_code": {"enum":["KAKAO_ARCHIVE_REQUEST_INVALID","KAKAO_ARCHIVE_PERMISSION_DENIED","KAKAO_ARCHIVE_PRECONDITION_FAILED","KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT","KAKAO_ARCHIVE_RESOURCE_NOT_FOUND","KAKAO_ARCHIVE_STORED_STUDENT_INVALID","KAKAO_ARCHIVE_RESULT_INVALID","KAKAO_ARCHIVE_RESULT_TOO_LARGE","KAKAO_ROSTER_PHONE_PROTECTION_UNAVAILABLE","CATALOG_APPLICATION_UNAVAILABLE","CATALOG_APPLICATION_INTERNAL_ERROR"]}
+      }
+    },
+    "Reply": {"oneOf":[{"$ref":"#/$defs/Success"},{"$ref":"#/$defs/Failure"}]}
+  }
+}

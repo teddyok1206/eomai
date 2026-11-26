@@ -148,6 +148,7 @@ def test_delegated_staff_can_enroll_student_without_receiving_archive_authority(
     roster = KakaoStudentRosterService(creative_engine, protector)
     with pytest.raises(KakaoArchiveError, match="PERMISSION_DENIED"):
         roster.list_schools(assistant, binding)
+    assert roster.list_channels(assistant) == ()
     with pytest.raises(KakaoArchiveError, match="PERMISSION_DENIED"):
         roster.manage_staff(
             admin, binding, ordinary.operator_id, grant_access=True, expected_resource_version=0
@@ -158,6 +159,16 @@ def test_delegated_staff_can_enroll_student_without_receiving_archive_authority(
         )
         == 1
     )
+    assert tuple(channel.source_binding_id for channel in roster.list_channels(assistant)) == (
+        binding,
+    )
+    assert not roster.list_channels(assistant)[0].can_manage_staff
+    assert roster.list_channels(admin)[0].can_manage_staff
+    assert next(
+        row for row in roster.list_staff(admin, binding) if row.operator_id == assistant.operator_id
+    ).granted
+    with pytest.raises(KakaoArchiveError, match="PERMISSION_DENIED"):
+        roster.list_staff(assistant, binding)
     command = KakaoRosterSchoolCreate(source_binding_id=binding, display_name="합성   고등학교")
     school = roster.create_school(assistant, command)
     normal = KakaoRosterSchoolCreate(source_binding_id=binding, display_name="합성 고등학교")
@@ -172,8 +183,9 @@ def test_delegated_staff_can_enroll_student_without_receiving_archive_authority(
     key = "roster-enroll-test-" + uuid4().hex
     student = roster.register_student(assistant, register, idempotency_key=key)
     assert roster.register_student(assistant, register, idempotency_key=key) == student
-    assert roster.list_students(assistant, binding) == (student,)
-    assert roster.list_students(admin, binding) == (student,)
+    assert roster.list_students(assistant, binding) == ((student,), None)
+    assert roster.list_students(admin, binding) == ((student,), None)
+    assert roster.list_students(assistant, binding, cursor=student.student_id) == ((), None)
     assert protector.calls == 1 and register.phone not in student.model_dump_json()
     with pytest.raises(KakaoArchiveError, match="IDEMPOTENCY_CONFLICT"):
         roster.register_student(
@@ -210,4 +222,6 @@ def test_delegated_staff_can_enroll_student_without_receiving_archive_authority(
     )
     with pytest.raises(KakaoArchiveError, match="PERMISSION_DENIED"):
         roster.register_student(assistant, register, idempotency_key=key)
-    assert roster.list_students(admin, binding) == (student,)
+    with pytest.raises(KakaoArchiveError, match="PERMISSION_DENIED"):
+        roster.list_channels(assistant)
+    assert roster.list_students(admin, binding) == ((student,), None)

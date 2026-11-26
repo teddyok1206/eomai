@@ -26,6 +26,10 @@ Studio에서 편집 후 PDF를 받으며 질문1쪽 뒤에 필요한 개념 쪽�
 `KakaoStudentRosterService`는 실제 `Q&A` 역할과 채널 배정을 함께 검사한다. 해당 계정의
 현재 역할이 회수되면 등록 재전송도 허용하지 않는다. 역할 자체는 기존 카카오 원문·원격
 로그인·수집·내보내기 권한을 포함하지 않는다. 기존 채널 소유자의 관리자 경계는 유지한다.
+공개 학생 관리는 `kakao_roster_rpc.py` → 기존 API 전용 Catalog socket →
+API `routers/kakao_roster.py` → Studio BFF `kakao_roster_routes.py` →
+`static/kakao-roster.js`다. 연락처 보관은 Catalog에 설치된 선택 credential이 있을 때만
+활성화하며, 그 유무를 기존 수집 및 PDF 실행의 필수 조건으로 쓰지 않는다.
 
 ## 책임과 원문
 

@@ -1,11 +1,19 @@
 """Exercise the actual optional crypto wheel with synthetic values only."""
 
+import base64
+import json
+from pathlib import Path
 from secrets import token_bytes
 
 import pytest
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
+from eom_catalog_service.kakao_roster_composition import build_configured_kakao_roster
 from eom_catalog_service.kakao_roster_phone_protection import EncryptedKakaoRosterPhoneProtector
-from eom_catalog_service.kakao_student_roster_service import SealedKakaoRosterPhone
+from eom_catalog_service.kakao_student_roster_service import (
+    KakaoStudentRosterService,
+    SealedKakaoRosterPhone,
+)
+from sqlalchemy import create_engine
 
 pytest.importorskip("cryptography")
 
@@ -48,3 +56,35 @@ def test_rotation_preserves_old_receipts_and_the_separate_replay_key() -> None:
         EncryptedKakaoRosterPhoneProtector(
             encryption_keys={"current": current}, active_key_id="current", replay_key=current
         )
+
+
+def test_roster_requires_a_private_catalog_runtime_credential(tmp_path: Path) -> None:
+    vault = tmp_path / "kakao-roster-keys.json"
+    engine = create_engine("sqlite://")
+    try:
+        assert build_configured_kakao_roster(engine, credentials_directory=None) is None
+        assert build_configured_kakao_roster(engine, credentials_directory=str(tmp_path)) is None
+        vault.write_text(
+            json.dumps(
+                {
+                    "active": "test",
+                    "keys": {"test": base64.b64encode(token_bytes(32)).decode()},
+                    "replay": base64.b64encode(token_bytes(32)).decode(),
+                }
+            )
+        )
+        vault.chmod(0o640)
+        with pytest.raises(KakaoArchiveError, match="PHONE_PROTECTION_UNAVAILABLE"):
+            build_configured_kakao_roster(engine, credentials_directory=str(tmp_path))
+        vault.chmod(0o400)
+        assert isinstance(
+            build_configured_kakao_roster(engine, credentials_directory=str(tmp_path)),
+            KakaoStudentRosterService,
+        )
+        source = tmp_path / "same-material"
+        vault.rename(source)
+        vault.symlink_to(source)
+        with pytest.raises(KakaoArchiveError, match="PHONE_PROTECTION_UNAVAILABLE"):
+            build_configured_kakao_roster(engine, credentials_directory=str(tmp_path))
+    finally:
+        engine.dispose()

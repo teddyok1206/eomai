@@ -15,6 +15,7 @@ import pytest
         ("kakao_archive_browser_checks.mjs", "KAKAO_ARCHIVE_BROWSER=PASS"),
         ("kakao_archive_bootstrap_browser_checks.mjs", "KAKAO_ARCHIVE_BOOTSTRAP_BROWSER=PASS"),
         ("kakao_students_browser_checks.mjs", "KAKAO_STUDENTS_BROWSER=PASS"),
+        ("kakao_roster_browser_checks.mjs", "KAKAO_ROSTER_BROWSER=PASS"),
         ("kakao_rooms_browser_checks.mjs", "KAKAO_ROOMS_BROWSER=PASS"),
         ("kakao_room_collection_browser_checks.mjs", "KAKAO_ROOM_COLLECTION_BROWSER=PASS"),
         ("kakao_manual_browser_checks.mjs", "KAKAO_MANUAL_BROWSER=PASS"),
@@ -53,7 +54,7 @@ def test_kakao_shell_navigation_and_actual_session_lifecycle() -> None:
     general = html[html.index(">일반</p>") : html.index(">문항 제작</p>")]
     assert general.count('data-view-target="kakao-archive"') == 1
     assert "KakaoTalk" in general
-    assert 'data-required-permission="kakao_archive:read" hidden' in general
+    assert 'data-view-target="kakao-archive" hidden' in general
     assert len(re.findall(r'id="kakao-archive-root"', html)) == 1
     program = r"""
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
@@ -86,6 +87,8 @@ vm.createContext(context);vm.runInContext(initialize+'\n'+show+'\n'+logout+'\nth
  assert.equal(state.currentView,'dashboard');assert.equal(calls.filter(call=>call[0]==='open').length,0);
  operator.effective_permissions=['kakao_archive:read'];context.show('kakao-archive',{history:false});
  assert.equal(state.currentView,'kakao-archive');assert.equal(calls.filter(call=>call[0]==='open').length,1);
+ operator.effective_permissions=['kakao_archive:qa'];context.show('kakao-archive',{history:false});
+ assert.equal(state.currentView,'kakao-archive');assert.equal(calls.filter(call=>call[0]==='open').length,2);
  context.show('chat',{history:false});assert.equal(calls.at(-1)[0],'close');
  await context.logout();assert.ok(calls.some(call=>call[0]==='owner'&&call[1]===null));
  assert.deepEqual(calls.at(-1),['redirect','/studio/login']);

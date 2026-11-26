@@ -56,6 +56,7 @@ def question_api(
     captures=None,
     concepts=None,
     concept_coordinator=None,
+    roster=None,
 ):
     engine, original_actor, _questions, _command, sources, artifacts, _binding = store
     actor = original_actor if actor is None else actor
@@ -77,6 +78,7 @@ def question_api(
         ),
         kakao_delivery=delivery,
         kakao_captures=captures,
+        kakao_roster=roster,
         socket_path=runtime / "manager.sock",
         allowed_uid=os.getuid(),
         expected_uid=os.getuid(),
