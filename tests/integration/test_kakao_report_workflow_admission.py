@@ -56,7 +56,7 @@ ROOT = Path(__file__).resolve().parents[2]
 pytestmark = [pytest.mark.integration, pytest.mark.api_integration]
 
 
-def _publish_test_preset(engine):
+def _publish_test_preset(engine, *, instruction=None):
     identity = uuid4().hex
     compiled = compile_definition(
         ROOT / "config/workflows/kakao-student-report.v1.yaml", {"support"}
@@ -96,6 +96,8 @@ def _publish_test_preset(engine):
         )
         support = next(entry for entry in preset["role_policies"] if entry["role"] == "support")
         support["reference_bundle"] = None
+        if instruction is not None:
+            support["instruction_bundle"] = instruction.model_dump(mode="json")
         preset.pop("content_sha256")
         preset.update(
             preset_id=previous.preset_id if previous is not None else "execpreset_" + identity,

@@ -205,6 +205,20 @@ JSON과 정해진 이름의 로컬 사진만 materialize한다. index, 원본 �
 보고서 실행 권한은 기존 원본·검토 권한 경계를 따르며, 학생 명부를 관리하는 `Q&A` 역할만
 받은 계정에는 원본 수집·열람이나 보고서 실행 권한을 부여하지 않는다.
 
+Runner는 기존 Catalog 소켓의 전용 read operation으로 현재 workflow/step/plan과 work
+해시를 보낸다. 해당 단계가 수락된 현재 child에 정확히 연결됐는지 Catalog가 확인한다.
+요청으로 owner, binding, 파일 경로, 권한을 선택할 수 없으며 응답에는 해시와 판정만
+포함된다. 정본 입력을 읽기 전과 역할 실행 직전·결과 발행 때 같은 pin으로 검사한다.
+이는 indexed metadata 조회다. 원본 본문·이미지 복사는 현재 실행의 workspace 준비
+경계에만 있다. 일반 API나 슬롯 사용자는 이 승인 operation을 호출할 수 없다.
+
+사진은 동일 child의 manifest와 검증된 바이트만 작은 로컬 별칭으로 전달한다. 사진의
+입력 순서와 hash·형식·크기를 확인한 뒤 기존 Codex 이미지 전달 경로가 받는다. 모델은
+등록 명부나 archive directory를 받지 않는다. 보고서의 검증 결과는 기존 Orchestrator
+발행 경계에서 file-set의 단일 결과 항목으로 저장하고, Workflow DB에는 header와
+Artifact pointer만 남긴다. 학생 자료는 사람 확인 전 배치 초안이며 원본·답변을 갱신하지
+않는다. 단순 실행 문자열이나 기존 개념 보강의 결과 봉투로 운반하지 않는다.
+
 ## 학생 첫 등록: 기존 학생 DB에 학교·전화번호 보강
 
 학원이 첫 문의 때 필요한 정보를 안내하고 담당 조교가 Studio에서 등록한다. 이 기능은

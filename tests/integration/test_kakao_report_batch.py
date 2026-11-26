@@ -128,11 +128,11 @@ class SyntheticWorkflow:
 
 
 @pytest.fixture
-def batch_case(source_store, report_source_writer):
+def batch_case(source_store, report_source_writer, request):
     engine, actor, binding, _, artifacts, _, _, prepare = source_store
     binding_id, rooms = binding.source_binding_id, KakaoRoomService(engine)
     people = []
-    for text in ("개별 질문 하나", "다른 학생 질문"):
+    for index, text in enumerate(("개별 질문 하나", "다른 학생 질문")):
         room, _ = admit(engine, (actor, binding, rooms))
         student, mapping = student_and_map(engine, actor, room.room)
         rooms.command_room(
@@ -142,10 +142,16 @@ def batch_case(source_store, report_source_writer):
             mapping,
             idempotency_key="report-batch-mapping-" + uuid4().hex,
         )
+        photos = None
+        if index == 0 and getattr(request, "param", False):
+            from tests.unit.test_kakao_concept_materialization import image_bytes
+
+            photos = {1: (image_bytes(size=(64, 48)), 64, 48)}
         value, _ = prepare(
             room_id=room.room.room_id,
             texts=(text, "합성 답변"),
             roles=("student", "staff"),
+            photos=photos,
         )
         report_source_writer.admit_source(
             actor, value, idempotency_key="report-batch-source-" + uuid4().hex

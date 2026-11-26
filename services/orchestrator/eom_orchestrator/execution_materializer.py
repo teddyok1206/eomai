@@ -119,6 +119,13 @@ from eom_workflow.kakao_concept_request import (
     KakaoConceptWork,
     validate_kakao_concept_request_bytes,
 )
+from eom_workflow.kakao_report_images import (
+    ReportCodexImageInput,
+    report_photo_image,
+    report_photo_manifest,
+)
+from eom_workflow.kakao_report_plan import KakaoReportExecutionPlan
+from eom_workflow.kakao_report_request import REPORT_WORKER_INPUT_PATH
 from eom_workflow.material_learning_images import material_image_manifest, material_page_path
 from eom_workflow.models import RoleWorkerInput
 from eom_workflow.public_similarity_control import (
@@ -157,6 +164,7 @@ from eom_orchestrator.external_item_learning_page_publication import (
     read_external_item_learning_page_artifact,
 )
 from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
+from eom_orchestrator.kakao_report_execution import KakaoReportExecutionContext
 from eom_orchestrator.models import ArtifactRecord, ArtifactRevisionRecord
 from eom_orchestrator.office_picture_use_publication import read_office_picture_catalog
 from eom_orchestrator.public_similarity_materialization import (
@@ -269,6 +277,7 @@ def materialize_execution_step(
     | None = None,
     creative_page_publisher: ControlFileSetPublisher | None = None,
     kakao_concept_authorize: Callable[[KakaoConceptWork], None] | None = None,
+    kakao_report: KakaoReportExecutionContext | None = None,
     registered_variation_reader: RegisteredVariationWorkspaceReader | None = None,
     item_settings: ItemProductionSettingsWork | None = None,
 ) -> MaterializedExecution:
@@ -301,6 +310,7 @@ def materialize_execution_step(
         "resolved-execution-plan/40.0",
         "resolved-execution-plan/41.0",
         "resolved-execution-plan/42.0",
+        "resolved-execution-plan/44.0",
         "resolved-execution-plan/34.0",
         "resolved-execution-plan/14.0",
         "resolved-execution-plan/15.0",
@@ -337,6 +347,7 @@ def materialize_execution_step(
         | ResolvedExecutionPlanV21
         | SupportedSimilarityExecutionPlan
         | KakaoConceptExecutionPlan
+        | KakaoReportExecutionPlan
     )
     if plan_schema_version == "resolved-execution-plan/2.0":
         plan = ResolvedExecutionPlanV2.model_validate(plan_record.canonical_document)
@@ -376,6 +387,8 @@ def materialize_execution_step(
         plan = ResolvedExecutionPlanV26.model_validate(plan_record.canonical_document)
     elif plan_schema_version == "resolved-execution-plan/42.0":
         plan = KakaoConceptExecutionPlan.model_validate(plan_record.canonical_document)
+    elif plan_schema_version == "resolved-execution-plan/44.0":
+        plan = KakaoReportExecutionPlan.model_validate(plan_record.canonical_document)
     elif plan_schema_version == "resolved-execution-plan/41.0":
         plan = ResolvedExecutionPlanV41.model_validate(plan_record.canonical_document)
     elif plan_schema_version == "resolved-execution-plan/40.0":
@@ -426,6 +439,9 @@ def materialize_execution_step(
                 "CONTROL_KAKAO_CONCEPT_AUTHORITY_REQUIRED", "concept source owner is unavailable"
             )
         kakao_concept_authorize(plan.work_input)
+    if isinstance(plan, KakaoReportExecutionPlan) != (kakao_report is not None):
+        raise ControlPlaneError("CONTROL_KAKAO_REPORT_AUTHORITY_REQUIRED", "report context differs")
+    report_images: tuple[ReportCodexImageInput, ...] = ()
     if (
         isinstance(
             plan, (ResolvedExecutionPlanV27, ResolvedExecutionPlanV28, ResolvedExecutionPlanV32)
@@ -802,6 +818,22 @@ def materialize_execution_step(
         _require_total_size(total_bytes, analysis=True)
         source_artifact_revision_id = plan.work_input.request_member.artifact_revision_id
         source_sha256 = plan.work_input.request_member.sha256
+    elif isinstance(plan, KakaoReportExecutionPlan):
+        assert kakao_report is not None
+        source_bytes, report_images = _materialize_kakao_report_sources(
+            session,
+            plan=plan,
+            context=kakao_report,
+            workspace=workspace,
+            artifact_root=artifact_root,
+            worker_group_id=worker_group_id,
+            authorized_artifact_revision_ids=authorized_artifact_revision_ids,
+        )
+        total_bytes += source_bytes
+        member_count += 1 + len(report_images)
+        _require_total_size(total_bytes, analysis=True)
+        source_artifact_revision_id = plan.work_input.input_member.artifact_revision_id
+        source_sha256 = plan.work_input.input_member.sha256
     elif isinstance(plan, ResolvedExecutionPlanV33):
         source_bytes, source_members = materialize_material_learning_sources(
             session,
@@ -1027,6 +1059,16 @@ def materialize_execution_step(
                 group_id=worker_group_id,
             )
             image_input_manifest_sha256 = concept_images.manifest_sha256
+    elif isinstance(plan, KakaoReportExecutionPlan) and report_images:
+        photo_manifest = report_photo_manifest(plan.plan_id, report_images)
+        image_manifest_bytes = canonical_json_bytes(photo_manifest) + b"\n"
+        total_bytes += len(image_manifest_bytes)
+        member_count += 1
+        _require_total_size(total_bytes, analysis=True)
+        _write_exclusive(
+            workspace / "codex-image-inputs.json", image_manifest_bytes, group_id=worker_group_id
+        )
+        image_input_manifest_sha256 = photo_manifest.manifest_sha256
     elif isinstance(plan, ResolvedExecutionPlanV33):
         material_images = material_image_manifest(plan.plan_id, plan.work_input)
         image_manifest_bytes = canonical_json_bytes(material_images) + b"\n"
@@ -1242,6 +1284,9 @@ def materialize_execution_step(
     if isinstance(plan, KakaoConceptExecutionPlan):
         assert kakao_concept_authorize is not None
         kakao_concept_authorize(plan.work_input)
+    if isinstance(plan, KakaoReportExecutionPlan):
+        assert kakao_report is not None
+        kakao_report.authorize_work(plan.work_input)
     return MaterializedExecution(
         plan_id=plan.plan_id,
         plan_sha256=plan.plan_sha256,
@@ -1280,6 +1325,7 @@ def authorized_execution_artifact_revisions(
     | PublicSimilarityMaterializationContext
     | None = None,
     kakao_concept_authorize: Callable[[KakaoConceptWork], None] | None = None,
+    kakao_report: KakaoReportExecutionContext | None = None,
 ) -> frozenset[str]:
     """Derive the exact materialization allowlist from one immutable plan and its manifests."""
 
@@ -1319,6 +1365,7 @@ def authorized_execution_artifact_revisions(
             | ResolvedExecutionPlanV21
             | SupportedSimilarityExecutionPlan
             | KakaoConceptExecutionPlan
+            | KakaoReportExecutionPlan
         ) = ResolvedExecutionPlanV2.model_validate(plan_record.canonical_document)
     elif plan_record.canonical_document.get("schema_version") == "resolved-execution-plan/3.0":
         plan = ResolvedExecutionPlanV3.model_validate(plan_record.canonical_document)
@@ -1356,6 +1403,8 @@ def authorized_execution_artifact_revisions(
         plan = ResolvedExecutionPlanV26.model_validate(plan_record.canonical_document)
     elif plan_record.canonical_document.get("schema_version") == "resolved-execution-plan/42.0":
         plan = KakaoConceptExecutionPlan.model_validate(plan_record.canonical_document)
+    elif plan_record.canonical_document.get("schema_version") == "resolved-execution-plan/44.0":
+        plan = KakaoReportExecutionPlan.model_validate(plan_record.canonical_document)
     elif plan_record.canonical_document.get("schema_version") == "resolved-execution-plan/41.0":
         plan = ResolvedExecutionPlanV41.model_validate(plan_record.canonical_document)
     elif plan_record.canonical_document.get("schema_version") == "resolved-execution-plan/40.0":
@@ -1540,6 +1589,20 @@ def authorized_execution_artifact_revisions(
             }
         )
         revision_ids.update(file.source.artifact_revision_id for file in plan.work_input.files)
+    elif isinstance(plan, KakaoReportExecutionPlan):
+        if kakao_report is None:
+            raise ControlPlaneError(
+                "CONTROL_KAKAO_REPORT_AUTHORITY_REQUIRED", "report source owner is unavailable"
+            )
+        work = plan.work_input
+        kakao_report.authorize_work(work)
+        revision_ids.update(
+            (
+                work.evidence_member.artifact_revision_id,
+                work.input_member.artifact_revision_id,
+                *(photo.source.artifact_revision_id for photo in work.photos),
+            )
+        )
     elif isinstance(plan, ResolvedExecutionPlanV33):
         revision_ids.update(page.image.artifact_revision_id for page in plan.work_input.pages)
         revision_ids.update(
@@ -2277,10 +2340,81 @@ def materialize_kakao_concept_sources(
     return total, 1 + len(work.files)
 
 
+def _materialize_kakao_report_sources(
+    session: Session,
+    *,
+    plan: KakaoReportExecutionPlan,
+    context: KakaoReportExecutionContext,
+    workspace: Path,
+    artifact_root: Path,
+    worker_group_id: int,
+    authorized_artifact_revision_ids: frozenset[str],
+) -> tuple[int, tuple[ReportCodexImageInput, ...]]:
+    work = plan.work_input
+    context.authorize_work(work)
+    for pointer in (work.evidence_member, work.input_member):
+        _validate_assessment_member_pointer(
+            session,
+            pointer=pointer,
+            artifact_root=artifact_root,
+            authorized_artifact_revision_ids=authorized_artifact_revision_ids,
+        )
+    if _assessment_member_expected_bytes(
+        session,
+        pointer=work.input_member,
+        authorized_artifact_revision_ids=authorized_artifact_revision_ids,
+    ) != len(context.payload):
+        raise ControlPlaneError("CONTROL_KAKAO_REPORT_INPUT_CHANGED", "report input size differs")
+    destination = workspace / REPORT_WORKER_INPUT_PATH
+    _ensure_parent(destination.parent, workspace=workspace, group_id=worker_group_id)
+    _write_exclusive(destination, context.payload, group_id=worker_group_id)
+    total = len(context.payload)
+    total_pixels = 0
+    photos: list[ReportCodexImageInput] = []
+    for index, photo in enumerate(work.photos, 1):
+        payload = _materialize_assessment_member(
+            session,
+            pointer=photo.source,
+            relative_path=photo.local_path,
+            workspace=workspace,
+            artifact_root=artifact_root,
+            worker_group_id=worker_group_id,
+            authorized_artifact_revision_ids=authorized_artifact_revision_ids,
+            maximum_bytes=photo.byte_count,
+        )
+        if len(payload) != photo.byte_count:
+            raise ControlPlaneError(
+                "CONTROL_POINTER_MANIFEST_MISMATCH", "report photo size differs"
+            )
+        width, height = _static_kakao_image_dimensions(
+            payload,
+            media_type=photo.source.media_type,
+            pixel_limit=50_000_000,
+        )
+        total_pixels += width * height
+        if total_pixels > 256_000_000:
+            raise ControlPlaneError("CONTROL_POINTER_SIZE_INVALID", "report photo pixel limit")
+        photos.append(report_photo_image(photo, index=index, width=width, height=height))
+        total += len(payload)
+    return total, tuple(photos)
+
+
 def _validate_concept_image_payload(
     payload: bytes, *, media_type: str, width: int, height: int
 ) -> None:
-    """Optional full decoder stays in core, never in the standalone root worker helper."""
+    _static_kakao_image_dimensions(
+        payload, media_type=media_type, pixel_limit=64_000_000, concept_size=(width, height)
+    )
+
+
+def _static_kakao_image_dimensions(
+    payload: bytes,
+    *,
+    media_type: str,
+    pixel_limit: int,
+    concept_size: tuple[int, int] | None = None,
+) -> tuple[int, int]:
+    """Bound pixels before full decoding; standalone root code needs only header verification."""
     import io
     import warnings
 
@@ -2290,28 +2424,34 @@ def _validate_concept_image_payload(
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(payload)) as image:
+            with Image.open(io.BytesIO(payload), formats=(expected_format,)) as image:
+                width, height = image.size
                 if (
                     image.format != expected_format
-                    or image.size != (width, height)
+                    or (concept_size is not None and image.size != concept_size)
+                    or not 0 < width <= 30_000
+                    or not 0 < height <= 30_000
+                    or width * height > pixel_limit
                     or getattr(image, "n_frames", 1) != 1
                 ):
                     raise ValueError("image format, dimensions or frames differ")
                 image.verify()
             # verify must precede getexif/load on a fresh PNG handle.
-            with Image.open(io.BytesIO(payload)) as image:
-                if image.getexif().get(274, 1) != 1:
+            with Image.open(io.BytesIO(payload), formats=(expected_format,)) as image:
+                if concept_size is not None and image.getexif().get(274, 1) != 1:
                     raise ValueError("oriented image requires explicit source handling")
                 image.load()
     except (
         OSError,
         ValueError,
+        SyntaxError,
         Image.DecompressionBombError,
         Image.DecompressionBombWarning,
     ) as exc:
         raise ControlPlaneError(
-            "CONTROL_POINTER_MEDIA_MISMATCH", "concept image is not the validated static original"
+            "CONTROL_POINTER_MEDIA_MISMATCH", "Kakao image is not a validated static original"
         ) from exc
+    return width, height
 
 
 def materialize_material_learning_sources(

@@ -35,6 +35,12 @@ CONTROL_SCHEMA_RESOURCES: Mapping[str, ControlSchemaResource] = MappingProxyType
             "6.0",
             "sha256:db624a3f031646a78c22b01e84e9824d2544ba036f24b66905da0abce16930df",
         ),
+        "codex-image-input-manifest-v7": ControlSchemaResource(
+            "schemas/workflow/control-plane/codex-image-input-manifest-v7.schema.json",
+            "resources/control-plane/codex-image-input-manifest-v7.schema.json",
+            "7.0",
+            "sha256:54055ab65b1bdb939271c37e925bbd5a2bbc72d3eed6acedc9903c5873c7f818",
+        ),
         "kakao-concept-work": ControlSchemaResource(
             "schemas/workflow/control-plane/kakao-concept-work-v1.schema.json",
             "resources/control-plane/kakao-concept-work-v1.schema.json",

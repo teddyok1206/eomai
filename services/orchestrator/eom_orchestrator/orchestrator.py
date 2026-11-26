@@ -97,6 +97,8 @@ from eom_workflow.kakao_concept_request import (
     CONCEPT_RESULT_SCHEMA,
     KakaoConceptWorkerRequest,
 )
+from eom_workflow.kakao_report_plan import KakaoReportExecutionPlan
+from eom_workflow.kakao_report_request import REPORT_ROLE_RESULT_SCHEMA, KakaoReportWorkerRequest
 from eom_workflow.material_learning_request import (
     MaterialLearningWorkerRequest,
     MaterialLearningWorkerRequestFamily,
@@ -116,6 +118,7 @@ from eom_workflow.models import (
     InferenceTransferPairRoleResult,
     InferenceTransferPairRoleResultV11,
     KakaoConceptRoleResultHeader,
+    KakaoReportRoleResultHeader,
     KnowledgeAnalysisProposalRoleResult,
     KnowledgeAnalysisProposalRoleResultV2,
     KnowledgeAnalysisProposalRoleResultV3,
@@ -198,6 +201,11 @@ from eom_orchestrator.external_item_learning_execution import (
 from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
 from eom_orchestrator.kakao_concept_execution import KakaoConceptExecutionContext
 from eom_orchestrator.kakao_concept_plan_resolution import validate_kakao_concept_execution_plan
+from eom_orchestrator.kakao_report_execution import (
+    KakaoReportExecutionContext,
+    stage_kakao_report_result,
+)
+from eom_orchestrator.kakao_report_plan_resolution import validate_kakao_report_execution_plan
 from eom_orchestrator.knowledge_analysis_artifact import stage_knowledge_analysis_proposal
 from eom_orchestrator.legacy_item_editorial_compatibility_artifact import (
     stage_legacy_item_editorial_compatibility_proposal,
@@ -277,6 +285,7 @@ WorkflowRoleRequest = (
     | ExternalItemLearningWorkerRequest
     | MaterialLearningWorkerRequestFamily
     | KakaoConceptWorkerRequest
+    | KakaoReportWorkerRequest
     | LegacyItemEditorialCompatibilityWorkerRequest
     | CustomerSupportWorkerRequest
     | PairedDocumentReviewWorkerRequest
@@ -758,6 +767,7 @@ class Orchestrator:
         external_item_learning: ExternalItemLearningExecutionContext | None = None,
         material_learning: MaterialLearningExecutionContext | None = None,
         kakao_concepts: KakaoConceptExecutionContext | None = None,
+        kakao_report: KakaoReportExecutionContext | None = None,
         reauthorize_knowledge_source: Callable[[KnowledgeAnalysisWorkerRequest], None]
         | None = None,
     ) -> JobRecord:
@@ -802,14 +812,21 @@ class Orchestrator:
 
         reauthorize_settings()
         is_concept = isinstance(request, KakaoConceptWorkerRequest)
+        is_report = isinstance(request, KakaoReportWorkerRequest)
 
-        def reauthorize_concepts() -> None:
+        def reauthorize_kakao_sources() -> None:
             if is_concept:
                 if kakao_concepts is None or not isinstance(request, KakaoConceptWorkerRequest):
                     raise ControlPlaneError(
                         "CONTROL_KAKAO_CONCEPT_NOT_ACTIVATED", "concept source owner required"
                     )
                 kakao_concepts.reauthorize(request)
+            if isinstance(request, KakaoReportWorkerRequest):
+                if kakao_report is None:
+                    raise ControlPlaneError(
+                        "CONTROL_KAKAO_REPORT_NOT_ACTIVATED", "report source owner required"
+                    )
+                kakao_report.reauthorize(request)
 
         concept_plan: KakaoConceptExecutionPlan | None = None
         if is_concept or kakao_concepts is not None:
@@ -835,7 +852,7 @@ class Orchestrator:
                     "CONTROL_KAKAO_CONCEPT_CONTEXT_INVALID", "concept context differs"
                 )
             request = KakaoConceptWorkerRequest.model_validate(request.model_dump(mode="json"))
-            reauthorize_concepts()
+            reauthorize_kakao_sources()
             with self.sessions() as session:
                 concept_plan = validate_kakao_concept_execution_plan(
                     session.scalar(
@@ -847,6 +864,47 @@ class Orchestrator:
                     step_key=step_key,
                     work=request.work_input,
                 )
+        report_plan: KakaoReportExecutionPlan | None = None
+        if is_report or kakao_report is not None or result_schema == REPORT_ROLE_RESULT_SCHEMA:
+            if (
+                not isinstance(request, KakaoReportWorkerRequest)
+                or kakao_report is None
+                or role != "support"
+                or step_key != "report"
+                or attempt != 1
+                or result_schema != REPORT_ROLE_RESULT_SCHEMA
+                or upstream_artifacts
+                or execution_tier != "PRIMARY"
+                or any(
+                    extra is not None
+                    for extra in (
+                        similarity_context,
+                        external_item_learning,
+                        material_learning,
+                        kakao_concepts,
+                        material_requirement,
+                        reauthorize_transfer_sources,
+                        transfer_workflow_request,
+                        transfer_core_prompt_sha256,
+                        reauthorize_knowledge_source,
+                    )
+                )
+            ):
+                raise ControlPlaneError(
+                    "CONTROL_KAKAO_REPORT_CONTEXT_INVALID", "report context differs"
+                )
+            reauthorize_kakao_sources()
+            with self.sessions() as session:
+                report_plan = validate_kakao_report_execution_plan(
+                    session.scalar(
+                        select(ResolvedExecutionPlanRecord).where(
+                            ResolvedExecutionPlanRecord.workflow_id == workflow_id
+                        )
+                    ),
+                    workflow_id=workflow_id,
+                )
+            if report_plan.work_input != kakao_report.work:
+                raise ControlPlaneError("CONTROL_KAKAO_REPORT_INPUT_CHANGED", "report plan differs")
         is_uploaded_knowledge = isinstance(request, KnowledgeAnalysisWorkerRequest) and isinstance(
             request.analysis_request, KnowledgeAnalysisRequestV12
         )
@@ -1053,12 +1111,14 @@ class Orchestrator:
                     request, (MaterialLearningWorkerRequest, MaterialLearningWorkerRequestV2)
                 )
                 material_learning.reauthorize(request)
-            reauthorize_concepts()
+            reauthorize_kakao_sources()
             existing_state = self._resume_pre_execution_job(job_id)
             existing = self.get_job(job_id)
             if existing_state in TERMINAL_STATES:
                 return existing
-            if existing_state in {JobState.RUNNING, JobState.VALIDATING_RESULT}:
+            if existing_state in {JobState.RUNNING, JobState.VALIDATING_RESULT} or (
+                is_report and existing_state is JobState.COMMITTING
+            ):
                 recovery_state = existing_state
             elif existing_state is not JobState.QUEUED:
                 return existing
@@ -1149,7 +1209,7 @@ class Orchestrator:
                         request, (MaterialLearningWorkerRequest, MaterialLearningWorkerRequestV2)
                     )
                     material_learning.reauthorize(request)
-                reauthorize_concepts()
+                reauthorize_kakao_sources()
                 return self.get_job(job.job_id)
             self._transition(job_id, JobState.VALIDATED, "REQUEST_VALIDATED")
             self._transition(job_id, JobState.QUEUED, "JOB_QUEUED")
@@ -1176,7 +1236,7 @@ class Orchestrator:
 
         try:
             reauthorize_uploaded_knowledge()
-            reauthorize_concepts()
+            reauthorize_kakao_sources()
             if material_learning is not None:
                 assert isinstance(
                     request, (MaterialLearningWorkerRequest, MaterialLearningWorkerRequestV2)
@@ -1194,6 +1254,9 @@ class Orchestrator:
                 if concept_plan is not None:
                     plan_document = concept_plan.model_dump(mode="json")
                     plan_id = concept_plan.plan_id
+                elif report_plan is not None:
+                    plan_document = report_plan.model_dump(mode="json")
+                    plan_id = report_plan.plan_id
                 elif transfer_plan is not None:
                     plan_document = transfer_plan.model_dump(mode="json")
                     plan_id = transfer_plan.plan_id
@@ -1257,6 +1320,7 @@ class Orchestrator:
                             in {
                                 "KNOWLEDGE_ANALYSIS_REQUEST",
                                 "KAKAO_CONCEPT_REQUEST",
+                                "KAKAO_REPORT_REQUEST",
                                 "LEGACY_ITEM_EXTRACTION_REQUEST",
                                 "LEGACY_ITEM_EDITORIAL_COMPATIBILITY_REQUEST",
                                 "EXTERNAL_ITEM_LEARNING_REQUEST",
@@ -1337,6 +1401,15 @@ class Orchestrator:
                         and plan_document.get("schema_version") == "resolved-execution-plan/43.0"
                         and role in {"authoring", "review"}
                     )
+                    prepare_before_launch = (
+                        is_transfer
+                        or is_creative
+                        or is_material
+                        or is_uploaded_knowledge
+                        or is_concept
+                        or is_report
+                        or variation_stage
+                    )
 
                     def materialize(workspace: Path) -> MaterializedExecution:
                         with self.sessions() as materialization_session:
@@ -1351,6 +1424,7 @@ class Orchestrator:
                                     if kakao_concepts is not None
                                     else None
                                 ),
+                                kakao_report=kakao_report,
                             )
                             evidence = materialize_execution_step(
                                 materialization_session,
@@ -1368,6 +1442,7 @@ class Orchestrator:
                                     if kakao_concepts is not None
                                     else None
                                 ),
+                                kakao_report=kakao_report,
                                 creative_page_publisher=(
                                     external_item_learning.page_publisher
                                     if external_item_learning is not None
@@ -1381,14 +1456,7 @@ class Orchestrator:
                                 item_settings=settings,
                             )
                         event_data: dict[str, object] = dict(evidence.event_data())
-                        if (
-                            not is_transfer
-                            and not is_creative
-                            and not is_material
-                            and not is_uploaded_knowledge
-                            and not is_concept
-                            and not variation_stage
-                        ):
+                        if not prepare_before_launch:
                             self._transition(
                                 job_id,
                                 JobState.RUNNING,
@@ -1397,14 +1465,7 @@ class Orchestrator:
                             )
                         return evidence
 
-                    if (
-                        is_transfer
-                        or is_creative
-                        or is_material
-                        or is_uploaded_knowledge
-                        or is_concept
-                        or variation_stage
-                    ):
+                    if prepare_before_launch:
                         # Preparation and materialization cannot have started a process.
                         # Only the actual launch boundary may retain an uncertain lease.
                         prepared_workspace = self.worker_adapter.prepare_structured_workspace(
@@ -1415,8 +1476,8 @@ class Orchestrator:
                             slot=slot,
                         )
                         evidence = materialize(prepared_workspace.workspace)
-                        if is_concept:
-                            reauthorize_concepts()
+                        if is_concept or is_report:
+                            reauthorize_kakao_sources()
                         elif is_uploaded_knowledge:
                             reauthorize_uploaded_knowledge()
                         elif isinstance(request, InferenceTransferPairWorkerRequest):
@@ -1474,7 +1535,7 @@ class Orchestrator:
                     ErrorCode.WORKER_EXEC_FAILED, f"worker exited with code {run.exit_code}"
                 )
 
-            if recovery_state is not JobState.VALIDATING_RESULT:
+            if recovery_state not in {JobState.VALIDATING_RESULT, JobState.COMMITTING}:
                 self._transition(job_id, JobState.VALIDATING_RESULT, "WORKER_RESULT_RECEIVED")
             reauthorize_settings()
             raw_result = load_worker_result(run.result_path, run.result_path.parent)
@@ -1504,7 +1565,7 @@ class Orchestrator:
                         ErrorCode.WORKER_RESULT_INVALID,
                         "concept result differs from its exact request",
                     ) from error
-                reauthorize_concepts()
+                reauthorize_kakao_sources()
             if isinstance(
                 result,
                 (
@@ -1799,6 +1860,35 @@ class Orchestrator:
                 content_bytes = staged_file_set.primary_bytes
                 manifest_document = staged_file_set.manifest
                 database_result = result.output.proposal.model_dump(mode="json")
+            elif isinstance(result, KakaoReportRoleResultHeader):
+                if kakao_report is None or not isinstance(
+                    worker_input.request, KakaoReportWorkerRequest
+                ):
+                    raise PlatformError(
+                        ErrorCode.WORKER_RESULT_INVALID,
+                        "report result has no pinned source context",
+                    )
+                try:
+                    report_result = kakao_report.validate_result(worker_input.request, result)
+                except ValueError as error:
+                    raise PlatformError(
+                        ErrorCode.WORKER_RESULT_INVALID,
+                        "report result differs from its exact input",
+                    ) from error
+                reauthorize_kakao_sources()
+                staged_file_set = stage_kakao_report_result(result=report_result, staging=staging)
+                if recovery_state is not JobState.COMMITTING:
+                    self._transition(job_id, JobState.COMMITTING, "ARTIFACT_COMMIT_STARTED")
+                final_path = commit_file_set_artifact(
+                    staged_file_set, self.settings.nas_artifact_root
+                )
+                content_hash = staged_file_set.primary_hash
+                manifest_hash = staged_file_set.manifest_hash
+                content_bytes = staged_file_set.primary_bytes
+                manifest_document = staged_file_set.manifest
+                database_result = KakaoReportRoleResultHeader.model_validate(
+                    result.model_dump(exclude={"output"})
+                ).model_dump(mode="json")
             else:
                 if result_schema == "kakao-concepts-result@1.0":
                     from eom_workflow.kakao_concept_result import KakaoConceptRoleResult
@@ -1946,7 +2036,7 @@ class Orchestrator:
                         revision_id=artifact.revision_id,
                         content_hash=staged.content_hash,
                     )
-                reauthorize_concepts()
+                reauthorize_kakao_sources()
                 self._transition(job_id, JobState.COMMITTING, "ARTIFACT_COMMIT_STARTED")
                 final_path = commit_artifact(staged, self.settings.nas_artifact_root)
                 content_hash = staged.content_hash
@@ -1984,7 +2074,7 @@ class Orchestrator:
                         input_sha256=worker_input.request.work_input.input_sha256,
                         result_sha256=content_sha256(result_document),
                     ).model_dump(mode="json")
-            reauthorize_concepts()
+            reauthorize_kakao_sources()
             with transaction(self.sessions) as session:
                 committing = session.execute(
                     select(JobRecord).where(JobRecord.job_id == job_id).with_for_update()

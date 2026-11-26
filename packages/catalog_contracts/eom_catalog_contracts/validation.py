@@ -76,6 +76,12 @@ CATALOG_SCHEMA_RESOURCES: Mapping[str, CatalogSchemaResource] = MappingProxyType
             "1.0",
             "sha256:9d444d554d755f98a650ad981d195218263d52894abbf626696831c077c2e94b",
         ),
+        "kakao-report-authorization-v1": CatalogSchemaResource(
+            "schemas/kakao-archive/report-authorization-v1.schema.json",
+            "resources/kakao-archive/report-authorization-v1.schema.json",
+            "1.0",
+            "sha256:8675471fa9a64590544a24c6bb12829805caf9f3bd24c9cd4ee586ef6949afff",
+        ),
         "kakao-concept-task-store-v1": CatalogSchemaResource(
             "schemas/kakao-archive/concept-task-store-v1.schema.json",
             "resources/kakao-archive/concept-task-store-v1.schema.json",

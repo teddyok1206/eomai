@@ -27,4 +27,10 @@ Catalog 입력을 전용 Workflow에 연결하며 `kakao_report_start.py`와
 `kakao_report_observation.py`가 같은 시작 명령·결과를 확인한다. 실행 정책 v44는
 기존 support 풀만 허용한다. `kakao_report_request.py`의 private work와 redacted
 worker request는 별도 모델이다. 임시 DB의 실제 큐 접수는 모델 실행을 뜻하지 않는다.
-Runner의 사진·입력 물질화와 결과 발행, 운영 preset 발행, Studio 및 활성화는 별도다.
+Runner의 `kakao_report_catalog_client.py`는 Catalog 소켓에서 acceptance pin을
+재확인한다. `kakao_report_authorization.py`가 현재 접근과 정확한 Workflow를 검증하고,
+`execution_materializer.py`가 같은 학생의 JSON·사진 별칭만 슬롯에 쓴다.
+`kakao_report_execution.py`가 결과의 날짜·근거·키를 검사하고 본문 없는
+`report-result.json`을 기존 Orchestrator Artifact로 발행한다. 다음 학생은 앞 학생의
+결과 또는 실패가 확정될 때만 시작한다. 검증 범위는 연결된 격리 실행이며 운영 preset
+발행, Studio 편집·권한 조회, 활성화 및 실자료 시험은 별도다.

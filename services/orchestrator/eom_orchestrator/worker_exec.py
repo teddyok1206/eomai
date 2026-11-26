@@ -54,6 +54,7 @@ CREATIVE_IMAGE_PATH_PATTERN = re.compile(r"\Asource/pages/page-([0-9]{4})\.png\Z
 CONCEPT_IMAGE_PATH_PATTERN = re.compile(
     r"\Asource/concepts/files/[A-Za-z0-9_-]+(?:[/.][A-Za-z0-9_-]+)*\Z", re.ASCII
 )
+REPORT_PHOTO_EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 REASONING_EFFORTS = frozenset({"minimal", "low", "medium", "high", "xhigh"})
 SLOT_USERS = {
     "01": "eom-cdx-01",
@@ -299,8 +300,8 @@ def _load_image_inputs(
     if not isinstance(document, dict) or set(document) != required:
         raise ValueError("Codex image-input manifest shape is invalid")
     schema_version = document.get("schema_version")
-    if schema_version == "codex-image-input-manifest/6.0":
-        return _load_concept_image_inputs(
+    if schema_version in {"codex-image-input-manifest/6.0", "codex-image-input-manifest/7.0"}:
+        return _load_kakao_image_inputs(
             document, workspace=workspace, group_id=group_id, expected_plan_id=expected_plan_id
         )
     if (
@@ -496,12 +497,16 @@ def _load_image_inputs(
     return tuple(paths)
 
 
-def _load_concept_image_inputs(
+def _load_kakao_image_inputs(
     document: dict[str, object], *, workspace: Path, group_id: int, expected_plan_id: str
 ) -> tuple[Path, ...]:
-    """Successor for original question photos and textbook PNGs; no invented physical pages."""
+    """Verify one purpose's exact local photo vocabulary; no invented physical pages."""
+    report = document.get("schema_version") == "codex-image-input-manifest/7.0"
+    image_limit = 32 if report else 72
+    byte_limit = (32 if report else 64) * 1024 * 1024
+    pixel_limit = 50_000_000 if report else 64_000_000
     if document.get("plan_id") != expected_plan_id:
-        raise ValueError("Codex concept image plan differs")
+        raise ValueError("Codex Kakao image plan differs")
     canonical = json.dumps(
         {key: value for key, value in document.items() if key != "manifest_sha256"},
         ensure_ascii=False,
@@ -510,10 +515,10 @@ def _load_concept_image_inputs(
         sort_keys=True,
     ).encode("utf-8")
     if "sha256:" + hashlib.sha256(canonical).hexdigest() != document["manifest_sha256"]:
-        raise ValueError("Codex concept image manifest hash differs")
+        raise ValueError("Codex Kakao image manifest hash differs")
     images = document.get("images")
-    if not isinstance(images, list) or not 1 <= len(images) <= 72:
-        raise ValueError("Codex concept image count is invalid")
+    if not isinstance(images, list) or not 1 <= len(images) <= image_limit:
+        raise ValueError("Codex Kakao image count is invalid")
     keys = {
         "input_index",
         "relative_path",
@@ -528,7 +533,7 @@ def _load_concept_image_inputs(
     total_bytes = total_pixels = 0
     for index, item in enumerate(images, 1):
         if not isinstance(item, dict) or set(item) != keys:
-            raise ValueError("Codex concept image shape is invalid")
+            raise ValueError("Codex Kakao image shape is invalid")
         relative, media, size, width, height = (
             item.get(key)
             for key in ("relative_path", "media_type", "bytes", "width_pixels", "height_pixels")
@@ -538,25 +543,29 @@ def _load_concept_image_inputs(
             or item["input_index"] != index
             or not isinstance(relative, str)
             or len(relative) > 262
-            or CONCEPT_IMAGE_PATH_PATTERN.fullmatch(relative) is None
             or any(part in {"", ".", ".."} for part in relative.split("/"))
             or relative in seen
             or not isinstance(media, str)
-            or media not in {"image/png", "image/jpeg", "image/webp"}
+            or media not in REPORT_PHOTO_EXTENSIONS
+            or (
+                relative != f"source/report/photos/P{index:04d}.{REPORT_PHOTO_EXTENSIONS[media]}"
+                if report
+                else CONCEPT_IMAGE_PATH_PATTERN.fullmatch(relative) is None
+            )
             or type(size) is not int
-            or not 1 <= size <= 64 * 1024 * 1024
+            or not 1 <= size <= byte_limit
             or type(width) is not int
             or not 1 <= width <= 30_000
             or type(height) is not int
             or not 1 <= height <= 30_000
-            or width * height > 64_000_000
+            or width * height > pixel_limit
             or SHA256_PATTERN.fullmatch(str(item.get("sha256"))) is None
         ):
-            raise ValueError("Codex concept image values are invalid")
+            raise ValueError("Codex Kakao image values are invalid")
         total_bytes += size
         total_pixels += width * height
         if total_bytes > MAX_IMAGE_TOTAL_BYTES or total_pixels > 256_000_000:
-            raise ValueError("Codex concept image total exceeds bounds")
+            raise ValueError("Codex Kakao image total exceeds bounds")
         seen.add(relative)
         image_path = workspace.joinpath(*Path(relative).parts)
         _verify_image_input(

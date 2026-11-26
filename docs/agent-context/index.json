@@ -220,6 +220,9 @@
         "services/catalog_service/eom_catalog_service/kakao_report_batch_service.py",
         "services/catalog_service/eom_catalog_service/kakao_report_batch_authority.py",
         "services/catalog_service/eom_catalog_service/kakao_report_batch_execution.py",
+        "services/catalog_service/eom_catalog_service/kakao_report_authorization.py",
+        "services/workflow_runner/eom_workflow_runner/kakao_report_catalog_client.py",
+        "services/orchestrator/eom_orchestrator/kakao_report_execution.py",
         "migrations/versions/20261126_0103_kakao_report_batches.py",
         "config/control-plane/kakao-report-coupling-v1/instructions/kakao-report-coupling.md"
       ],
@@ -227,6 +230,7 @@
         "tests/unit/test_kakao_report_coupling.py",
         "tests/integration/test_kakao_report_evidence.py",
         "tests/integration/test_kakao_report_batch.py",
+        "tests/integration/test_kakao_report_runner.py",
         "tests/integration/test_kakao_student_archive_projection.py"
       ],
       "reference_paths": [

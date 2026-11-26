@@ -64,6 +64,7 @@ from eom_catalog_service.kakao_concept_authorization import CatalogKakaoConceptA
 from eom_catalog_service.kakao_delivery_composition import build_kakao_delivery_application
 from eom_catalog_service.kakao_manual_composition import build_kakao_manual_runtime
 from eom_catalog_service.kakao_question_composition import build_kakao_question_application
+from eom_catalog_service.kakao_report_composition import build_configured_kakao_reports
 from eom_catalog_service.kakao_room_service import KakaoRoomService
 from eom_catalog_service.kakao_roster_composition import build_configured_kakao_roster
 from eom_catalog_service.kakao_student_archive_composition import (
@@ -219,6 +220,7 @@ def serve() -> int:
     student_archive_thread: threading.Thread | None = None
     pdf_thread: threading.Thread | None = None
     concept_thread: threading.Thread | None = None
+    report_thread: threading.Thread | None = None
     stopping = threading.Event()
 
     def stop(_signum: int, _frame: object) -> None:
@@ -368,6 +370,16 @@ def serve() -> int:
             concept_mode=os.environ.get("EOM_KAKAO_CONCEPT_MODE", "DISABLED"),
             collection_attempts=collection_attempts,
         )
+        try:
+            reports = build_configured_kakao_reports(
+                engine,
+                mode=os.environ.get("EOM_KAKAO_REPORT_MODE", "DISABLED"),
+                source_commit=os.environ.get("EOM_RUNTIME_SOURCE_COMMIT"),
+                collection_attempts=collection_attempts,
+            )
+        except ValueError:
+            print("KAKAO_REPORT_CONFIGURATION_INVALID", flush=True)
+            reports = None
         delivery = build_kakao_delivery_application(
             engine, questions.questions, os.environ, concepts=questions.concepts
         )
@@ -423,6 +435,7 @@ def serve() -> int:
                 if questions.concepts is not None
                 else None
             ),
+            kakao_report_authorizations=reports.authorization if reports is not None else None,
             document_review_hwpx_corrections=DocumentReviewHwpxCorrectionService(engine),
             document_review_pdf_annotations=DocumentReviewPdfAnnotationService(engine),
             external_item_documents=external_item_documents,
@@ -510,6 +523,24 @@ def serve() -> int:
                 target=advance_concepts, name="eom-kakao-concepts", daemon=True
             )
             concept_thread.start()
+        if reports is not None:
+            report_execution = reports.execution
+
+            def advance_reports() -> None:
+                error_seen = False
+                while not stopping.wait(timeout=2):
+                    try:
+                        report_execution.advance_once()
+                        error_seen = False
+                    except Exception:
+                        if not error_seen:
+                            print("KAKAO_REPORT_CONTINUATION_REQUIRES_ATTENTION", flush=True)
+                        error_seen = True
+
+            report_thread = threading.Thread(
+                target=advance_reports, name="eom-kakao-reports", daemon=True
+            )
+            report_thread.start()
         if delivery.coordinator is not None:
             pdf_coordinator = delivery.coordinator
 
@@ -583,6 +614,8 @@ def serve() -> int:
             pdf_thread.join(timeout=5)
         if concept_thread is not None:
             concept_thread.join(timeout=5)
+        if report_thread is not None:
+            report_thread.join(timeout=5)
         engine.dispose()
 
 
