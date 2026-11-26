@@ -55,7 +55,10 @@ from eom_catalog_service.inference_transfer_workflow_read import (
 from eom_catalog_service.item_content_import import StructuredItemContentImportService
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_archive_service import KakaoArchiveService
-from eom_catalog_service.kakao_capture_composition import build_kakao_capture_intake
+from eom_catalog_service.kakao_capture_composition import (
+    build_kakao_capture_intake,
+    build_kakao_supervised_source_workspace,
+)
 from eom_catalog_service.kakao_collection_composition import build_kakao_collection_continuation
 from eom_catalog_service.kakao_collection_source_composition import (
     build_configured_kakao_collection_attempts,
@@ -362,6 +365,19 @@ def serve() -> int:
         supervised = build_kakao_supervised_service(
             engine, os.environ, manual=manual, attempts=collection_attempts
         )
+        captures = build_kakao_capture_intake(engine, manual)
+        try:
+            supervised_sources = build_kakao_supervised_source_workspace(
+                engine,
+                mode=os.environ.get("EOM_KAKAO_SUPERVISED_SOURCE_MODE", "DISABLED"),
+                intake=captures,
+                supervised=supervised,
+                attempts=collection_attempts,
+                archive_enabled=archive_projection is not None,
+            )
+        except ValueError:
+            print("KAKAO_SUPERVISED_SOURCE_CONFIGURATION_INVALID", flush=True)
+            supervised_sources = None
         collection = build_kakao_collection_continuation(
             engine, os.environ, manual=manual, attempts=collection_attempts
         )
@@ -459,7 +475,8 @@ def serve() -> int:
             kakao_questions=questions,
             kakao_delivery=delivery.application,
             kakao_manual=(replace(manual.application, supervised=supervised) if manual else None),
-            kakao_captures=build_kakao_capture_intake(engine, manual),
+            kakao_captures=captures,
+            kakao_supervised_sources=supervised_sources,
             kakao_collections=collection.collection.collections if collection is not None else None,
             document_review_evidence=DocumentReviewEvidenceService(
                 engine,

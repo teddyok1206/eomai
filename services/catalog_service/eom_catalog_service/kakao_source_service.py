@@ -33,6 +33,12 @@ from eom_catalog_contracts.kakao_source import (
     KakaoSupervisedSourceResolution,
 )
 from eom_catalog_contracts.kakao_student_archive import KakaoStudentArchivePhoto
+from eom_catalog_contracts.kakao_supervised_intake import (
+    MAX_SUPERVISED_SOURCE_HISTORY,
+    SupervisedSourceHead,
+    SupervisedSourceReceipt,
+    SupervisedSourceScope,
+)
 from eom_catalog_contracts.kakao_supervised_source import (
     MAX_SUPERVISED_PROOF_BYTES,
     KakaoSupervisedSourceProof,
@@ -59,6 +65,7 @@ from eom_catalog_service.kakao_question_editing import (
     KakaoAttachmentSource,
     ResolvedKakaoQuestionSource,
 )
+from eom_catalog_service.kakao_room_models import KakaoRoomMappingRevisionRecord
 from eom_catalog_service.kakao_source_access import (
     KakaoSourceAuthorization,
     KakaoSourcePrincipal,
@@ -82,6 +89,7 @@ from eom_catalog_service.kakao_source_resolution import (
     validate_capture_source,
     validate_supervised_capture_source,
 )
+from eom_catalog_service.kakao_student_models import KakaoStudentRecord
 
 MAX_RESOLUTION_BYTES = 64 * 1024 * 1024
 type StudentArchiveUpdateRecorder = Callable[[Session, KakaoSourceRevisionRecord], None]
@@ -131,6 +139,15 @@ class _Reservation:
     reserved_at: datetime
     owner: str
     completed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class KakaoSupervisedSourceHistory:
+    head: SupervisedSourceHead
+    head_observed_at: datetime | None
+    mapped_at: datetime | None
+    registered: tuple[SupervisedSourceReceipt, ...]
+    truncated: bool
 
 
 def source_admission_pointers(
@@ -655,14 +672,108 @@ class KakaoSourceService:
         self, actor: ActorContext, source_binding_id: str, room_id: str
     ) -> str | None:
         """Explicit mutable selection only; consumers pin the returned accepted revision."""
+        return self.current_source_head(actor, source_binding_id, room_id).source_revision_id
+
+    def current_source_head(
+        self, actor: ActorContext, source_binding_id: str, room_id: str
+    ) -> SupervisedSourceHead:
         with self._sessions.begin() as session:
             owner = self._scope(session, actor, source_binding_id, room_id, mutate=False)
-            head = session.get(KakaoSourceHeadRecord, room_id)
-            if head is None:
-                return None
-            if (head.owner_operator_id, head.source_binding_id) != (owner, source_binding_id):
+            return self._head(session, owner, source_binding_id, room_id)
+
+    @staticmethod
+    def _head(session: Session, owner: str, binding: str, room_id: str) -> SupervisedSourceHead:
+        head = session.get(KakaoSourceHeadRecord, room_id)
+        if head is None:
+            return SupervisedSourceHead(source_revision_id=None, resource_version=0)
+        if (head.owner_operator_id, head.source_binding_id) != (owner, binding):
+            raise KakaoArchiveError("KAKAO_ARCHIVE_STORED_SOURCE_INVALID")
+        return SupervisedSourceHead(
+            source_revision_id=head.current_source_revision_id,
+            resource_version=head.resource_version,
+        )
+
+    def supervised_source_history(
+        self, actor: ActorContext, scope: SupervisedSourceScope
+    ) -> KakaoSupervisedSourceHistory:
+        """List recent registered operation IDs and small metadata, not source files."""
+        binding = scope.source_binding_id
+        with self._sessions.begin() as session:
+            authorize_kakao_actor(
+                session,
+                actor,
+                PermissionKey.KAKAO_ARCHIVE_COLLECT,
+                now=datetime.now(UTC),
+                admin_only=True,
+            )
+            owner, room = self.authorization(actor).authorize_room(
+                session, binding, scope.room_id, PermissionKey.KAKAO_ARCHIVE_READ, lock=False
+            )
+            head = self._head(session, owner, binding, room.room_id)
+            mapping = session.get(KakaoRoomMappingRevisionRecord, room.current_mapping_revision_id)
+            if mapping is None or mapping.room_id != room.room_id:
+                raise KakaoArchiveError("KAKAO_ARCHIVE_STORED_ROOM_INVALID")
+            student = (
+                session.get(KakaoStudentRecord, mapping.student_id) if mapping.student_id else None
+            )
+            mapped_at = (
+                mapping.created_at
+                if (
+                    mapping.state == "MAPPED"
+                    and student is not None
+                    and (student.owner_operator_id, student.state) == (owner, "ACTIVE")
+                )
+                else None
+            )
+            source, command = KakaoSourceRevisionRecord, KakaoSourceCommandRecord
+            current = (
+                session.get(source, head.source_revision_id) if head.source_revision_id else None
+            )
+            if head.resource_version and (
+                current is None
+                or (current.room_id, current.owner_operator_id, current.resource_version)
+                != (room.room_id, owner, head.resource_version)
+            ):
                 raise KakaoArchiveError("KAKAO_ARCHIVE_STORED_SOURCE_INVALID")
-            return head.current_source_revision_id
+            # The pinned head bounds this page even if another source commits now.
+            rows = session.execute(
+                select(
+                    command.capture_attempt_id,
+                    source.source_revision_id,
+                    source.resource_version,
+                    source.observed_at,
+                    source.row_count,
+                )
+                .join(command, command.command_id == source.command_id)
+                .where(
+                    source.room_id == room.room_id,
+                    source.owner_operator_id == owner,
+                    source.source_binding_id == binding,
+                    source.resource_version <= head.resource_version,
+                    source.manifest_schema_ref == SUPERVISED_SOURCE_RESOLUTION_REF,
+                    command.state == "COMPLETED",
+                )
+                .order_by(source.resource_version.desc())
+                .limit(MAX_SUPERVISED_SOURCE_HISTORY + 1)
+            ).all()
+            return KakaoSupervisedSourceHistory(
+                head,
+                None if current is None else current.observed_at,
+                mapped_at,
+                tuple(
+                    SupervisedSourceReceipt(
+                        operation_id=op,
+                        source_revision_id=revision,
+                        resource_version=version,
+                        observed_at=observed_at,
+                        row_count=row_count,
+                    )
+                    for op, revision, version, observed_at, row_count in rows[
+                        :MAX_SUPERVISED_SOURCE_HISTORY
+                    ]
+                ),
+                len(rows) > MAX_SUPERVISED_SOURCE_HISTORY,
+            )
 
     def completed_capture_source(
         self,
@@ -708,6 +819,7 @@ class KakaoSourceService:
         *,
         operation: str,
         lease: str,
+        expected_handoff_sha256: str,
         idempotency_key: str,
         expected_source_revision_id: str | None,
         expected_resource_version: int,
@@ -743,7 +855,11 @@ class KakaoSourceService:
             raise
         except ValueError:
             raise KakaoArchiveError("KAKAO_ARCHIVE_STORED_SOURCE_INVALID") from None
-        if (proof.operation_id, proof.manual_lease_id) != (operation, lease):
+        if (proof.operation_id, proof.manual_lease_id, proof.handoff_sha256) != (
+            operation,
+            lease,
+            expected_handoff_sha256,
+        ):
             raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
         with self._sessions.begin() as session:
             authorize_kakao_actor(

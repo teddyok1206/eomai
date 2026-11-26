@@ -115,6 +115,7 @@ REQUIRED_RUNTIME_FILES = frozenset(
         "static/kakao-manual.js",
         "static/kakao-supervised-room.js",
         "static/kakao-captures.js",
+        "static/kakao-received-sources.js",
         "static/kakao-archive.css",
         "static/knowledge-map.js",
         "static/material-learning.js",

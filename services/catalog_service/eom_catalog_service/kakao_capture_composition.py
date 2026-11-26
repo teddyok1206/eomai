@@ -12,7 +12,10 @@ if TYPE_CHECKING:
     from eom_orchestrator.kakao_download_inputs import ReceivedKakaoDownload
 
     from .kakao_capture_intake_service import KakaoCaptureIntakeService
+    from .kakao_collection_attempt_service import KakaoCollectionAttemptService
     from .kakao_manual_composition import ManualRuntimeComposition
+    from .kakao_supervised_service import KakaoSupervisedRoomService
+    from .kakao_supervised_source_workspace import KakaoSupervisedSourceWorkspace
 
 
 def build_kakao_capture_intake(
@@ -69,4 +72,34 @@ def build_kakao_capture_intake(
         list_capture_ids=lambda fence: list_kakao_download_ids(
             root=root, fence=fence, worker_uid=worker_uid, control_gid=control_gid
         ),
+    )
+
+
+def build_kakao_supervised_source_workspace(
+    engine: Engine,
+    *,
+    mode: str,
+    intake: KakaoCaptureIntakeService | None,
+    supervised: KakaoSupervisedRoomService | None,
+    attempts: KakaoCollectionAttemptService | None,
+    archive_enabled: bool,
+) -> KakaoSupervisedSourceWorkspace | None:
+    if mode == "DISABLED":
+        return None
+    if (
+        mode != "REGISTER"
+        or intake is None
+        or supervised is None
+        or attempts is None
+        or not archive_enabled
+    ):
+        raise ValueError("KAKAO_SUPERVISED_SOURCE_CONFIGURATION_INVALID")
+    from .kakao_supervised_source_workspace import KakaoSupervisedSourceWorkspace
+
+    return KakaoSupervisedSourceWorkspace(
+        engine,
+        intake=intake,
+        sources=attempts.sources,
+        capabilities=supervised.capabilities,
+        control=supervised.control,
     )

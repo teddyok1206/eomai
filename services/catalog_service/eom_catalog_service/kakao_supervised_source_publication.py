@@ -14,20 +14,18 @@ from eom_catalog_contracts.kakao_source import (
     KakaoSupervisedCaptureAuthority,
     KakaoSupervisedSourceAdmission,
 )
+from eom_catalog_contracts.kakao_supervised_intake import AdoptSupervisedSource
 from eom_catalog_contracts.kakao_supervised_source import (
     MAX_SUPERVISED_PROOF_BYTES,
     SUPERVISED_PROOF_MEMBER,
     SUPERVISED_PROOF_REF,
     KakaoSupervisedSourceProof,
-    SupervisedSourceOperationId,
 )
 from eom_identifiers import canonical_json_bytes, sha256_bytes
-from eom_kakao_archive_contracts.supervised_room import SupervisedLeaseId
 from eom_operator_identity import ActorContext, PermissionKey
 from eom_orchestrator.database import build_session_factory
 from eom_orchestrator.kakao_supervised_control import FixedKakaoSupervisedControl
 from eom_protocol.artifact_members import ArtifactMemberPointer
-from pydantic import TypeAdapter
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
@@ -45,6 +43,7 @@ from .kakao_manual_capture_access import authorize_owned_manual_capture_run
 from .kakao_media_publication import InvalidKakaoMedia, publish_kakao_media
 from .kakao_room_models import KakaoRoomMappingRevisionRecord, KakaoRoomRecord
 from .kakao_source_service import AcceptedKakaoSource, KakaoSourceService
+from .kakao_student_models import KakaoStudentRecord
 
 _STALE = "KAKAO_ARCHIVE_PRECONDITION_FAILED"
 _DENIED = "KAKAO_ARCHIVE_PERMISSION_DENIED"
@@ -86,7 +85,22 @@ def _reauthorize_transfers(
             room.current_mapping_revision_id,
         )
     )
-    if mapping is None or mapping.room_id != start.room_id or mapping.created_at > start.created_at:
+    student = (
+        None
+        if mapping is None or mapping.student_id is None
+        else session.get(
+            KakaoStudentRecord,
+            mapping.student_id,
+        )
+    )
+    if (
+        mapping is None
+        or mapping.room_id != start.room_id
+        or mapping.created_at > start.created_at
+        or mapping.state != "MAPPED"
+        or student is None
+        or (student.owner_operator_id, student.state) != (scope.owner, "ACTIVE")
+    ):
         raise KakaoArchiveError(_STALE)
 
 
@@ -146,46 +160,19 @@ class KakaoSupervisedSourcePublication:
         )
         self._artifacts = capabilities.artifacts
 
-    def adopt(
-        self,
-        actor: ActorContext,
-        *,
-        binding: str,
-        room: str,
-        lease: str,
-        operation: str,
-        expected_source_revision_id: str | None,
-        expected_resource_version: int,
-    ) -> AcceptedKakaoSource:
+    def adopt(self, actor: ActorContext, command: AdoptSupervisedSource) -> AcceptedKakaoSource:
         try:
-            TypeAdapter(SupervisedSourceOperationId).validate_python(operation)
-            TypeAdapter(SupervisedLeaseId).validate_python(lease)
-            return self._adopt(
-                actor,
-                binding=binding,
-                room=room,
-                lease=lease,
-                operation=operation,
-                expected_source_revision_id=expected_source_revision_id,
-                expected_resource_version=expected_resource_version,
-            )
+            return self._adopt(actor, AdoptSupervisedSource.model_validate(command.model_dump()))
         except KakaoArchiveError:
             raise
         except (ValueError, OSError):
             raise KakaoArchiveError("KAKAO_ARCHIVE_SUPERVISED_SOURCE_INVALID") from None
 
-    def _adopt(
-        self,
-        actor: ActorContext,
-        *,
-        binding: str,
-        room: str,
-        lease: str,
-        operation: str,
-        expected_source_revision_id: str | None,
-        expected_resource_version: int,
-    ) -> AcceptedKakaoSource:
-        key = f"kakao:supervised-source:{operation}"
+    def _adopt(self, actor: ActorContext, command: AdoptSupervisedSource) -> AcceptedKakaoSource:
+        binding, room = command.scope.source_binding_id, command.scope.room_id
+        operation, lease = command.pin.operation_id, command.pin.manual_lease_id
+        head = command.expected_head
+        key = command.pin.idempotency_key
 
         def completed_source() -> AcceptedKakaoSource | None:
             return self._sources.completed_supervised_source(
@@ -194,19 +181,16 @@ class KakaoSupervisedSourcePublication:
                 room,
                 lease=lease,
                 operation=operation,
+                expected_handoff_sha256=command.pin.handoff_sha256,
                 idempotency_key=key,
-                expected_source_revision_id=expected_source_revision_id,
-                expected_resource_version=expected_resource_version,
+                expected_source_revision_id=head.source_revision_id,
+                expected_resource_version=head.resource_version,
             )
 
         completed = completed_source()
         if completed is not None:
             return completed
-        if self._sources.current_source_revision(
-            actor, binding, room
-        ) != expected_source_revision_id or (
-            (expected_source_revision_id is None) != (expected_resource_version == 0)
-        ):
+        if self._sources.current_source_head(actor, binding, room) != head:
             # A concurrent caller of this same operation may have just advanced the head.
             completed = completed_source()
             if completed is not None:
@@ -222,13 +206,16 @@ class KakaoSupervisedSourcePublication:
             control=self._control,
             capabilities=self._capabilities,
         )
+        evidence, start, result = transfers.evidence, transfers.start, transfers.result
+        handoff_digest = sha256_bytes(evidence.encoded())
+        if handoff_digest != command.pin.handoff_sha256:
+            raise KakaoArchiveError(_STALE)
 
         def authorize() -> None:
             with self._sessions.begin() as session:
                 _reauthorize_transfers(session, actor, transfers, self._capabilities)
 
         authorize()
-        evidence, start, result = transfers.evidence, transfers.start, transfers.result
         source = self._intake.read_supervised_payload(actor, transfers, evidence.csv)
         namespace = UUID(operation.removeprefix("kakaosupervised_"))
         normalized = parse_kakao_csv(
@@ -269,7 +256,7 @@ class KakaoSupervisedSourcePublication:
             room_observation=transfers.room_observation,
             command_sha256=evidence.command_sha256,
             result_sha256=evidence.result_sha256,
-            handoff_sha256=sha256_bytes(evidence.encoded()),
+            handoff_sha256=handoff_digest,
             terminal_state=result.state,
             observed_at=result.finished_at,
             csv_sha256=snapshot.source_sha256,
@@ -283,8 +270,8 @@ class KakaoSupervisedSourcePublication:
             room_id=room,
             snapshot_revision_id=snapshot.snapshot_revision_id,
             normalization_revision_id=normalized.normalization_revision_id,
-            expected_source_revision_id=expected_source_revision_id,
-            expected_resource_version=expected_resource_version,
+            expected_source_revision_id=head.source_revision_id,
+            expected_resource_version=head.resource_version,
             source=captured.source,
             snapshot=captured.snapshot,
             normalization=captured.normalization,

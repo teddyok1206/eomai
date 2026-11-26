@@ -6,10 +6,14 @@ from typing import Annotated
 
 from eom_api_contracts import SingleResponse
 from eom_api_contracts.kakao_capture_intake import (
+    AdoptSupervisedSource,
+    AdoptSupervisedSourceResult,
     ConfirmKakaoManualCapture,
     KakaoManualCapturePage,
     KakaoPhotoCheckResult,
     KakaoPhotoCheckSelection,
+    SupervisedSourcePage,
+    SupervisedSourceScope,
 )
 from eom_api_contracts.kakao_rooms import KakaoRoomMutation
 from eom_operator_identity import PermissionKey
@@ -35,6 +39,10 @@ ERROR_STATUS = {
     "KAKAO_ARCHIVE_ROOM_IDENTITY_UNAVAILABLE": 409,
     "KAKAO_ARCHIVE_ROOM_IDENTITY_MISMATCH": 409,
     "KAKAO_ARCHIVE_CHANNEL_IDENTITY_MISMATCH": 409,
+    "KAKAO_ARCHIVE_ROOM_RETIRED": 409,
+    "KAKAO_ARCHIVE_CAPABILITY_UNVERIFIED": 409,
+    "KAKAO_ARCHIVE_SUPERVISED_SOURCE_INVALID": 409,
+    "KAKAO_ARCHIVE_SOURCE_ARTIFACT_UNAVAILABLE": 503,
 }
 
 
@@ -89,6 +97,63 @@ def check_photo(
             selection, actor=request.state.request_context.actor()
         )
     response.headers["Cache-Control"] = "no-store"
+    return one(request, result)
+
+
+@router.get(
+    "/supervised-sources",
+    operation_id="kakao_capture_list_supervised_sources",
+    response_model=SingleResponse[SupervisedSourcePage],
+    dependencies=[Depends(COLLECT)],
+)
+def list_supervised_sources(
+    request: Request,
+    response: Response,
+    authentication: Auth,
+    scope: Annotated[SupervisedSourceScope, Query()],
+) -> SingleResponse[SupervisedSourcePage]:
+    with _boundary():
+        result = request.app.state.services.catalog_application.list_kakao_supervised_sources(
+            scope,
+            actor=request.state.request_context.actor(),
+        )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["ETag"] = etag(result.head.resource_version)
+    return one(request, result)
+
+
+@router.post(
+    "/supervised-sources",
+    operation_id="kakao_capture_adopt_supervised_source",
+    response_model=SingleResponse[AdoptSupervisedSourceResult],
+    dependencies=[Depends(COLLECT)],
+)
+def adopt_supervised_source(
+    request: Request,
+    response: Response,
+    body: AdoptSupervisedSource,
+    authentication: Auth,
+    idempotency_key: IdempotencyKey,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+) -> SingleResponse[AdoptSupervisedSourceResult]:
+    if idempotency_key != body.pin.idempotency_key:
+        raise ApiError(
+            422,
+            "API_REQUEST_INVALID",
+            "Invalid idempotency key",
+            "The key must match the protected capture operation.",
+        )
+    if if_match != etag(body.expected_head.resource_version):
+        raise ApiError(
+            412, "API_PRECONDITION_FAILED", "Precondition failed", "The archive ETag must match."
+        )
+    with _boundary():
+        result = request.app.state.services.catalog_application.adopt_kakao_supervised_source(
+            body,
+            actor=request.state.request_context.actor(),
+        )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["ETag"] = etag(result.receipt.resource_version)
     return one(request, result)
 
 

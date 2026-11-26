@@ -17,6 +17,12 @@ from eom_catalog_contracts.kakao_source import (
     SUPERVISED_SOURCE_RESOLUTION_REF,
     KakaoSupervisedSourceResolution,
 )
+from eom_catalog_contracts.kakao_supervised_intake import (
+    AdoptSupervisedSource,
+    SupervisedSourceEvidencePin,
+    SupervisedSourceHead,
+    SupervisedSourceScope,
+)
 from eom_catalog_service import kakao_student_archive_composition
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_capability_service import KakaoCapabilityService
@@ -32,6 +38,7 @@ from eom_catalog_service.kakao_source_service import KakaoSourceService
 from eom_catalog_service.kakao_student_archive_rows import decode_student_archive_csv
 from eom_catalog_service.kakao_student_archive_updates import record_student_archive_update
 from eom_catalog_service.kakao_supervised_source_publication import KakaoSupervisedSourcePublication
+from eom_catalog_service.kakao_supervised_source_workspace import KakaoSupervisedSourceWorkspace
 from eom_identity_service.models import OperatorRecord
 from eom_kakao_archive_contracts.render import sha256
 from eom_kakao_archive_contracts.report_coupling import KakaoReportPeriod
@@ -402,6 +409,13 @@ def supervised_publication_setup(capture_intake, *, record_archive=False):
         capabilities=options["capabilities"],
         control=options["control"],
     )
+    workspace = KakaoSupervisedSourceWorkspace(
+        h.engine,
+        intake=capture_intake.service,
+        sources=sources,
+        capabilities=options["capabilities"],
+        control=options["control"],
+    )
     return SimpleNamespace(
         h=h,
         registered=registered,
@@ -413,19 +427,29 @@ def supervised_publication_setup(capture_intake, *, record_archive=False):
         source=source,
         sources=sources,
         publisher=publisher,
+        workspace=workspace,
     )
 
 
-def adopt_supervised(setup, *, start=None, parent=None, actor=None):
+def adopt_supervised(setup, *, start=None, evidence=None, parent=None, actor=None):
     start = setup.start if start is None else start
+    evidence = setup.evidence if evidence is None else evidence
     return setup.publisher.adopt(
         actor or setup.h.actor,
-        binding=start.source_binding_id,
-        room=start.room_id,
-        lease=start.lease_id,
-        operation=start.operation_id,
-        expected_source_revision_id=parent.resolution.source_revision_id if parent else None,
-        expected_resource_version=parent.resolution.resource_version if parent else 0,
+        AdoptSupervisedSource(
+            scope=SupervisedSourceScope(
+                source_binding_id=start.source_binding_id, room_id=start.room_id
+            ),
+            pin=SupervisedSourceEvidencePin(
+                operation_id=start.operation_id,
+                manual_lease_id=start.lease_id,
+                handoff_sha256=sha256(evidence.encoded()),
+            ),
+            expected_head=SupervisedSourceHead(
+                source_revision_id=parent.resolution.source_revision_id if parent else None,
+                resource_version=parent.resolution.resource_version if parent else 0,
+            ),
+        ),
     )
 
 
@@ -520,14 +544,14 @@ def test_supervised_accepted_source_reopens_and_feeds_student_archive_and_report
     assert prepared.worker_input.photos[0].existing_message_key is None
     assert prepared.photos[0].review_evidence == material.photo_review.pointer
 
-    next_start, *_ = prepare_supervised_group(
+    next_start, next_evidence, *_ = prepare_supervised_group(
         capture_intake,
         registered=setup.registered,
         slot=2,
         payload=csv_bytes([["2026-11-19 09:00:00", "synthetic", "추가 질문"]]),
         photo_payload=b"not a supported static image",
     )
-    newer = adopt_supervised(setup, start=next_start, parent=accepted)
+    newer = adopt_supervised(setup, start=next_start, evidence=next_evidence, parent=accepted)
     assert (
         newer.resolution.admission.expected_source_revision_id
         == accepted.resolution.source_revision_id
@@ -625,6 +649,125 @@ def test_supervised_source_rejects_tampered_transfer_before_adoption(capture_int
         )
         is None
     )
+
+
+def test_studio_lists_and_registers_exact_supervised_operation(
+    capture_intake, tmp_path, monkeypatch
+):
+    setup = supervised_publication_setup(capture_intake)
+    h, start = setup.h, setup.start
+    scope = {"source_binding_id": start.source_binding_id, "room_id": start.room_id}
+    path = "/api/v1/kakao-archive/manual-captures/supervised-sources"
+    store = h.engine, h.actor, None, None, setup.sources, h.artifacts, h.h.binding
+    read_metadata = capture_intake.service.read_metadata
+    renewed = False
+
+    def during_metadata(fence, capture_id):
+        nonlocal renewed
+        result = read_metadata(fence, capture_id)
+        if capture_id == setup.photo.capture_id and not renewed:
+            renewed = True
+            h.h.now += timedelta(seconds=1)
+            outcome = h.h.service.renew_session(
+                h.actor,
+                start.lease_id,
+                KakaoManualRenew(expected_grant_revision=1),
+                idempotency_key="supervised-list-heartbeat-" + uuid4().hex,
+                observe_runtime=lambda before: h.h.observe(before, gateway=True),
+            )
+            assert outcome.session.grant_revision == 2
+        return result
+
+    def connect(*, enabled=True, actor=None):
+        return question_api(
+            store,
+            tmp_path,
+            actor=actor,
+            captures=capture_intake.service,
+            supervised_sources=setup.workspace if enabled else None,
+        )
+
+    with connect(enabled=False) as (api, _, _):
+        assert api.get(path, params=scope).status_code == 503
+        assert (
+            api.get(
+                path.rsplit("/", 1)[0], params={"source_binding_id": start.source_binding_id}
+            ).status_code
+            == 200
+        )
+        assert not h.calls  # Legacy list is still metadata-only and available.
+
+    # The test API gives ADMIN transport claims, but Catalog uses actual stored identity.
+    for actor, denied_status in (
+        (make_actor(h.engine, role_key="QNA"), 403),
+        (make_actor(h.engine), 404),
+    ):
+        with connect(actor=actor) as (api, _, _):
+            assert api.get(path, params=scope).status_code == denied_status
+    assert not renewed and not h.calls
+
+    monkeypatch.setattr(capture_intake.service, "read_metadata", during_metadata)
+    with connect() as (api, _, _), studio_api(api, h.actor.operator_id) as (web, csrf):
+        listed = web.get("/studio" + path, params=scope)
+        assert listed.status_code == 200, listed.text
+        assert listed.headers["ETag"] == '"v0"' and listed.headers["Cache-Control"] == "no-store"
+        page = listed.json()
+        (row,) = page["ready"]
+        assert renewed and not h.calls and page["registered"] == []
+        assert row["received_photos"] == 1 and row["terminal_state"] == "FAILED"
+        assert row["pin"]["handoff_sha256"] == sha256(setup.evidence.encoded())
+        assert "synthetic" not in listed.text and "channel1" not in listed.text
+        assert setup.sources.current_source_revision(h.actor, **scope) is None
+        command = {"scope": scope, "pin": row["pin"], "expected_head": page["head"]}
+        headers = {
+            "If-Match": '"v0"',
+            "X-CSRF-Token": csrf,
+            "Idempotency-Key": f"kakao:supervised-source:{start.operation_id}",
+        }
+        assert (
+            web.post(
+                "/studio" + path,
+                headers={k: v for k, v in headers.items() if k != "X-CSRF-Token"},
+                json=command,
+            ).status_code
+            == 403
+        )
+        assert (
+            web.post(
+                "/studio" + path,
+                headers=headers | {"Idempotency-Key": "different-key-0000"},
+                json=command,
+            ).status_code
+            == 422
+        )
+        assert (
+            web.post(
+                "/studio" + path, headers=headers | {"If-Match": '"v1"'}, json=command
+            ).status_code
+            == 412
+        )
+        altered = command | {"pin": row["pin"] | {"handoff_sha256": sha256(b"different evidence")}}
+        assert web.post("/studio" + path, headers=headers, json=altered).status_code == 412
+        assert not h.calls
+        adopted = web.post("/studio" + path, headers=headers, json=command)
+        assert adopted.status_code == 200, adopted.text
+        assert adopted.headers["ETag"] == '"v1"' and adopted.headers["Cache-Control"] == "no-store"
+        stored = adopted.json()
+        assert stored["receipt"]["operation_id"] == start.operation_id
+        assert stored["receipt"]["row_count"] == 3 and stored["replayed"] is False
+    for capture in (setup.csv, setup.photo):
+        (h.run / capture.capture_id / "payload.bin").unlink()
+    calls_before = tuple(h.calls)
+    with connect() as (api, _, _), studio_api(api, h.actor.operator_id) as (web, csrf):
+        page = web.get("/studio" + path, params=scope)
+        assert page.status_code == 200, page.text
+        assert page.json()["registered"] == [stored["receipt"]] and page.json()["ready"] == []
+        headers["X-CSRF-Token"] = csrf
+        assert web.post("/studio" + path, headers=headers, json=altered).status_code == 409
+        replayed = web.post("/studio" + path, headers=headers, json=command)
+        assert replayed.status_code == 200, replayed.text
+        assert replayed.json() == stored | {"replayed": True}
+    assert tuple(h.calls) == calls_before
 
 
 def prepare_public(capture_intake):

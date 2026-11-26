@@ -34,7 +34,10 @@ from eom_orchestrator.kakao_download_inputs import (
     KakaoDownloadMetadata,
     ReceivedKakaoDownload,
 )
-from eom_orchestrator.kakao_supervised_control import FixedKakaoSupervisedControl
+from eom_orchestrator.kakao_supervised_control import (
+    FixedKakaoSupervisedControl,
+    SupervisedObservation,
+)
 from eom_protocol.artifact_members import ArtifactMemberPointer
 from sqlalchemy import Engine
 
@@ -53,6 +56,8 @@ from .kakao_room_intake import DownloadReader, KakaoRoomIntakeService
 
 MetadataReader = Callable[[ProfileFence, str], KakaoDownloadMetadata]
 CaptureIdsReader = Callable[[ProfileFence], tuple[tuple[str, ...], bool]]
+_TRANSFER_UNAVAILABLE = "KAKAO_ARCHIVE_MANUAL_CAPTURE_UNAVAILABLE"
+_CHANGED = "KAKAO_ARCHIVE_PRECONDITION_FAILED"
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,14 +160,6 @@ class KakaoCaptureIntakeService:
         selection = capabilities.select_supervised_room(
             actor, binding, room, expected_version=run.binding_version
         )
-        unavailable = "KAKAO_ARCHIVE_MANUAL_CAPTURE_UNAVAILABLE"
-
-        def read(fence: ProfileFence, capture: str) -> KakaoDownloadMetadata:
-            data = self.read_metadata(fence, capture)
-            if data.receipt is not None:
-                run.validate_transfer_interval(data.receipt.started_at, data.receipt.completed_at)
-            return data
-
         try:
             observed = next(
                 (
@@ -172,47 +169,124 @@ class KakaoCaptureIntakeService:
                 ),
                 None,
             )
-            if observed is None or observed.result is None:
-                raise KakaoArchiveError(unavailable)
-            start, result = observed.start, observed.result
-            if (
-                (
-                    start.lease_id,
-                    start.source_binding_id,
-                    start.room_id,
-                    start.binding_version,
-                    start.space_key,
-                    start.channel_key,
-                    start.room_key,
-                )
-                != (
-                    lease,
-                    binding,
-                    room,
-                    run.binding_version,
-                    selection.space_key,
-                    selection.channel_key,
-                    selection.room_key,
-                )
-                or start.created_at < run.capture_not_before
-                or start.created_at >= run.absolute_expires_at
-            ):
-                raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
-            if not result.control_restored and run.closed_at is None:
-                raise KakaoArchiveError(unavailable)
-            evidence = control.read_retained_evidence(observed, read_metadata=read)
+            if observed is None:
+                raise KakaoArchiveError(_TRANSFER_UNAVAILABLE)
+            value = self._supervised_slot(run, binding, room, selection, observed, control)
         except KakaoArchiveError:
             raise
         except (OSError, ValueError):
-            raise KakaoArchiveError(unavailable) from None
-        if evidence is None:
-            raise KakaoArchiveError(unavailable)
+            raise KakaoArchiveError(_TRANSFER_UNAVAILABLE) from None
+        if value is None:
+            raise KakaoArchiveError(_TRANSFER_UNAVAILABLE)
         capabilities.authorize_supervised_scope(
             actor, binding, room, mutate=True, selection=selection
         )
         if self._capture_run(actor, binding, lease) != run:
             raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
-        return ScopedSupervisedTransfers(start, result, evidence, selection)
+        return value
+
+    def list_supervised_transfers(
+        self,
+        actor: ActorContext,
+        *,
+        binding: str,
+        room: str,
+        control: FixedKakaoSupervisedControl,
+        capabilities: KakaoCapabilityService,
+        registered: frozenset[str],
+    ) -> tuple[tuple[ScopedSupervisedTransfers, ...], bool]:
+        """Bounded recent terminal evidence only; never open payload or browser control."""
+        with self._sessions.begin() as session:
+            version, runs, truncated = recent_owned_manual_captures(session, actor, binding)
+        selection = capabilities.select_supervised_room(
+            actor,
+            binding,
+            room,
+            expected_version=version,
+            mutate=False,
+        )
+        ready = []
+        for run in runs:
+            try:
+                observations = control.observations(run.fence)
+            except (OSError, ValueError):
+                truncated = True
+                continue
+            for observed in observations:
+                start = observed.start
+                if start.operation_id in registered or (start.source_binding_id, start.room_id) != (
+                    binding,
+                    room,
+                ):
+                    continue
+                try:
+                    value = self._supervised_slot(run, binding, room, selection, observed, control)
+                except (OSError, ValueError):
+                    truncated = True
+                else:
+                    if value is not None:
+                        ready.append(value)
+        capabilities.authorize_supervised_scope(
+            actor,
+            binding,
+            room,
+            mutate=False,
+            selection=selection,
+        )
+        with self._sessions.begin() as session:
+            latest_version, latest_runs, latest_truncated = recent_owned_manual_captures(
+                session,
+                actor,
+                binding,
+            )
+        # A renewal's heartbeat is not a handoff/permission change.
+        if (version, runs) != (latest_version, latest_runs):
+            raise KakaoArchiveError(_CHANGED)
+        return tuple(ready), truncated or latest_truncated
+
+    def _supervised_slot(
+        self,
+        run: OwnedManualCaptureRun,
+        binding: str,
+        room: str,
+        selection: SupervisedRoomSelection,
+        observed: SupervisedObservation,
+        control: FixedKakaoSupervisedControl,
+    ) -> ScopedSupervisedTransfers | None:
+        start, result = observed.start, observed.result
+        if (
+            start.lease_id,
+            start.source_binding_id,
+            start.room_id,
+            start.binding_version,
+            start.space_key,
+            start.channel_key,
+            start.room_key,
+        ) != (
+            run.lease_id,
+            binding,
+            room,
+            run.binding_version,
+            selection.space_key,
+            selection.channel_key,
+            selection.room_key,
+        ) or not run.capture_not_before <= start.created_at < run.absolute_expires_at:
+            raise KakaoArchiveError(_CHANGED)
+        if result is None or (not result.control_restored and run.closed_at is None):
+            return None
+
+        def read(fence: ProfileFence, capture: str) -> KakaoDownloadMetadata:
+            data = self.read_metadata(fence, capture)
+            if data.receipt is not None:
+                run.validate_transfer_interval(data.receipt.started_at, data.receipt.completed_at)
+            return data
+
+        evidence = control.read_retained_evidence(observed, read_metadata=read)
+        return (
+            None
+            if evidence is None
+            else ScopedSupervisedTransfers(start, result, evidence, selection)
+        )
 
     def read_supervised_payload(
         self,

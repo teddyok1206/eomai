@@ -189,10 +189,14 @@ from eom_web_gui.kakao_archive_contracts import (
     SourceBinding,
 )
 from eom_web_gui.kakao_capture_contracts import (
+    AdoptSupervisedSource,
+    AdoptSupervisedSourceResult,
     CaptureConfirm,
     CapturePage,
     PhotoCheckResult,
     PhotoCheckSelection,
+    SupervisedSourcePage,
+    SupervisedSourceScope,
 )
 from eom_web_gui.kakao_collection_contracts import (
     RoomCollectionStart,
@@ -608,6 +612,20 @@ class ApplicationGateway(Protocol):
     async def kakao_capture_confirm(
         self, session: WebSession, value: CaptureConfirm, idempotency_key: str, if_match: str
     ) -> RoomMutation: ...
+
+    async def kakao_supervised_source_list(
+        self,
+        session: WebSession,
+        scope: SupervisedSourceScope,
+    ) -> SupervisedSourcePage: ...
+
+    async def kakao_supervised_source_adopt(
+        self,
+        session: WebSession,
+        command: AdoptSupervisedSource,
+        idempotency_key: str,
+        if_match: str,
+    ) -> AdoptSupervisedSourceResult: ...
 
     async def kakao_collection_start(
         self, session: WebSession, value: RoomCollectionStart, idempotency_key: str, if_match: str
@@ -1745,6 +1763,55 @@ class HttpApplicationGateway:
             result = RoomMutation.model_validate(self._data(response))
             if result.room.source_binding_id != value.source_binding_id:
                 raise ValueError("different capture room")
+            return result
+        except ValueError as error:
+            raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
+
+    async def kakao_supervised_source_list(
+        self,
+        session: WebSession,
+        scope: SupervisedSourceScope,
+    ) -> SupervisedSourcePage:
+        response = await self._authorized(
+            session,
+            "GET",
+            "/api/v1/kakao-archive/manual-captures/supervised-sources",
+            params=scope.model_dump(mode="json"),
+        )
+        try:
+            result = SupervisedSourcePage.model_validate(self._data(response))
+            if (
+                result.scope != scope
+                or response.headers.get("ETag") != f'"v{result.head.resource_version}"'
+            ):
+                raise ValueError("different received-source scope")
+            return result
+        except ValueError as error:
+            raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
+
+    async def kakao_supervised_source_adopt(
+        self,
+        session: WebSession,
+        command: AdoptSupervisedSource,
+        idempotency_key: str,
+        if_match: str,
+    ) -> AdoptSupervisedSourceResult:
+        response = await self._authorized(
+            session,
+            "POST",
+            "/api/v1/kakao-archive/manual-captures/supervised-sources",
+            json=command.model_dump(mode="json"),
+            headers={"If-Match": if_match, "Idempotency-Key": idempotency_key},
+        )
+        try:
+            result = AdoptSupervisedSourceResult.model_validate(self._data(response))
+            if (
+                result.scope != command.scope
+                or result.receipt.operation_id != command.pin.operation_id
+                or result.receipt.resource_version != command.expected_head.resource_version + 1
+                or response.headers.get("ETag") != f'"v{result.receipt.resource_version}"'
+            ):
+                raise ValueError("different received-source operation")
             return result
         except ValueError as error:
             raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error

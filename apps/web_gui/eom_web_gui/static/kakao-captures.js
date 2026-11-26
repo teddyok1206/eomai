@@ -1,4 +1,6 @@
 // Received-input selection only. Never controls Kakao or infers a room from a filename.
+import {createKakaoReceivedSources} from "./kakao-received-sources.js";
+
 const BASE = "/kakao-archive/manual-captures";
 const BINDING = /^kakaobinding_[a-f0-9]{32}$/, LEASE = /^kakaoremotelease_[a-f0-9]{32}$/, CAPTURE = /^kakaodownload_[a-f0-9]{32}$/, SHA = /^sha256:[a-f0-9]{64}$/;
 const STATES = {ROOM_IDENTITY_OBSERVED:"대화방 확인 정보 있음", NOT_RECEIVED:"파일 받는 중", TRANSFER_FAILED:"파일 받기 실패", NO_OBSERVATION:"방 확인 정보 없음", ROOM_IDENTITY_UNAVAILABLE:"방 확인 필요", INPUT_UNAVAILABLE:"수신 기록 확인 필요"};
@@ -23,10 +25,11 @@ function pageValue(value, binding) {
 }
 
 export function createKakaoCaptures({document, api, explainError, onConfirmed = async () => {}}) {
-  let root, owner = null, binding = null, active = false, roles = new Set(), permissions = new Set();
+  let root, owner = null, binding = null, room = null, active = false, roles = new Set(), permissions = new Set();
   let generation = 0, request = 0, loading = false, pending = false, page = null, selected = null, intent = null;
   let photoRequest = 0, checkingPhoto = false;
   const nodes = {};
+  const sources = createKakaoReceivedSources({document, api, explainError});
   const allowed = () => active && owner && roles.has("ADMIN") && permissions.has("kakao_archive:collect") && binding && binding.state !== "RETIRED";
   const live = token => allowed() && token === generation;
   function node(tag, text, cls = "") { const result = document.createElement(tag); if (text !== undefined) result.textContent = text; if (cls) result.className = cls; return result; }
@@ -81,6 +84,7 @@ export function createKakaoCaptures({document, api, explainError, onConfirmed = 
   }
   function sync() {
     if (!root) return;
+    sources.setScope(allowed() ? owner : null, room?.source_binding_id === binding?.source_binding_id && room?.identity_level === "MANUAL_CONFIRMED" ? room : null);
     root.hidden = !allowed(); nodes.refresh.disabled = !allowed() || loading || pending;
     for (const control of nodes.form.querySelectorAll("input,button")) control.disabled = !allowed() || pending || Boolean(intent && !intent.receipt);
     nodes.form.hidden = !selected || selected.state !== "ROOM_IDENTITY_OBSERVED";
@@ -112,6 +116,7 @@ export function createKakaoCaptures({document, api, explainError, onConfirmed = 
   }
   async function refresh() {
     if (!allowed() || loading || pending) return;
+    const sourcesRefresh = sources.refresh();
     const token = generation, current = ++request, bindingId = binding.source_binding_id; loading = true; resetPhotoStatus(); sync(); message("수신 기록만 확인하고 있습니다. 사진·대화를 새로 가져오지 않습니다.");
     try {
       const result = await api(`${BASE}?source_binding_id=${encodeURIComponent(bindingId)}`);
@@ -120,6 +125,7 @@ export function createKakaoCaptures({document, api, explainError, onConfirmed = 
       message(page.truncated ? "최근 수신 자료 일부만 표시됩니다. 확인 정보가 없는 자료는 연결하지 않습니다." : "대화 CSV나 사진에서 확인된 정보로 방만 저장합니다. 아직 질문이나 사진이 등록된 것은 아닙니다.");
     } catch (error) { if (live(token) && current === request) { page = null; selected = null; nodes.list.replaceChildren(); photoOptions(); message(`수신 기록을 확인하지 못했습니다. ${explainError(error)}`, true); } }
     finally { if (live(token) && current === request) { loading = false; sync(); } }
+    await sourcesRefresh;
   }
   async function begin() {
     if (!allowed() || pending || intent && !intent.receipt || !page || selected?.state !== "ROOM_IDENTITY_OBSERVED") return;
@@ -169,13 +175,15 @@ export function createKakaoCaptures({document, api, explainError, onConfirmed = 
     nodes.photoStatus = node("p", undefined, "form-message"); nodes.photoStatus.setAttribute("role", "status");
     nodes.photoForm.append(nodes.checkPhoto, node("p", "같은 카카오 로그인 회차에서 받은 대화 CSV와 사진을 골라 주세요.", "muted-label"), nodes.photoStatus);
     const header = node("div", undefined, "kakao-panel-header"); header.append(node("h2", "받은 자료 확인"), nodes.refresh);
-    root.replaceChildren(header, nodes.message, nodes.list, nodes.photoForm, nodes.form, nodes.recovery); clear();
+    const received = node("section"); sources.install(received);
+    root.replaceChildren(header, received, nodes.message, nodes.list, nodes.photoForm, nodes.form, nodes.recovery); clear();
   }
-  function setOwner(value) { if (owner === value) return; owner = value || null; roles.clear(); permissions.clear(); binding = null; intent = null; pending = false; generation++; clear(); }
+  function setOwner(value) { if (owner === value) return; owner = value || null; roles.clear(); permissions.clear(); binding = null; room = null; intent = null; pending = false; generation++; clear(); }
   function setRoles(values) { roles = new Set(values); generation++; clear(); }
   function setPermissions(values) { permissions = new Set(values); generation++; clear(); }
-  function setBinding(value) { generation++; binding = value && BINDING.test(value.source_binding_id || "") ? value : null; clear(); }
+  function setBinding(value) { generation++; if (binding?.source_binding_id !== value?.source_binding_id) room = null; binding = value && BINDING.test(value.source_binding_id || "") ? value : null; clear(); }
+  function setRoom(value) { room = value?.state === "ACTIVE" ? value : null; sync(); }
   function open() { active = true; generation++; sync(); }
-  function close() { active = false; generation++; binding = null; clear(); }
-  return {install, setOwner, setRoles, setPermissions, setBinding, open, close, refresh};
+  function close() { active = false; generation++; binding = null; room = null; clear(); }
+  return {install, setOwner, setRoles, setPermissions, setBinding, setRoom, open, close, refresh};
 }

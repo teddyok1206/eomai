@@ -4,7 +4,7 @@ import {createServer} from "node:http";
 import {createRequire} from "node:module";
 const {chromium} = createRequire(import.meta.url)(process.env.EOM_WEB_PLAYWRIGHT_MODULE);
 const root = new URL("../../apps/web_gui/eom_web_gui/static/", import.meta.url);
-const assets = new Map(await Promise.all(["styles.css","kakao-archive.css","kakao-captures.js"].map(async name => [name,await readFile(new URL(name,root),"utf8")])));
+const assets = new Map(await Promise.all(["styles.css","kakao-archive.css","kakao-captures.js", "kakao-received-sources.js"].map(async name => [name,await readFile(new URL(name,root),"utf8")])));
 const id = prefix => prefix+'_'+'1'.repeat(32), binding=id('kakaobinding');
 const payload = {schema_version:'kakao-manual-capture-page/1.0',source_binding_id:binding,binding_resource_version:1,scope:'RECENT_EIGHT_MANUAL_SESSIONS',truncated:false,items:[
   {manual_lease_id:id('kakaoremotelease'),capture_id:id('kakaodownload'),started_at:'2026-11-16T00:00:00Z',completed_at:'2026-11-16T00:00:01Z',size_bytes:1024,state:'ROOM_IDENTITY_OBSERVED',preview_sha256:'sha256:'+'a'.repeat(64)},

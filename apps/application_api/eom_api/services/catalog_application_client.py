@@ -214,11 +214,13 @@ from eom_catalog_contracts.kakao_capture_intake import (
     KakaoPhotoCheckSelection,
 )
 from eom_catalog_contracts.kakao_capture_rpc import (
+    AdoptKakaoSupervisedSourceRequest,
     CheckKakaoPhotoRequest,
     ConfirmKakaoCaptureRequest,
     KakaoCaptureFailure,
     KakaoCaptureRequest,
     ListKakaoCapturesRequest,
+    ListKakaoSupervisedSourcesRequest,
     check_kakao_capture_reply,
     parse_kakao_capture_reply,
     parse_kakao_capture_request,
@@ -375,6 +377,12 @@ from eom_catalog_contracts.kakao_students import (
     KakaoStudentPage,
 )
 from eom_catalog_contracts.kakao_supervised import KakaoSupervisedReply, KakaoSupervisedRequest
+from eom_catalog_contracts.kakao_supervised_intake import (
+    AdoptSupervisedSource,
+    AdoptSupervisedSourceResult,
+    SupervisedSourcePage,
+    SupervisedSourceScope,
+)
 from eom_catalog_contracts.material_learning_intake import (
     ControlMaterialLearningRunCommand,
     GetMaterialLearningRunQuery,
@@ -623,9 +631,31 @@ class CatalogApplicationClient:
         )
         return cast(KakaoPhotoCheckResult, self._request_kakao_capture(request))
 
+    def list_kakao_supervised_sources(
+        self, scope: SupervisedSourceScope, *, actor: ActorContext
+    ) -> SupervisedSourcePage:
+        request = ListKakaoSupervisedSourcesRequest.model_validate(
+            {**self._kakao_identity(actor), "scope": scope}
+        )
+        return cast(SupervisedSourcePage, self._request_kakao_capture(request))
+
+    def adopt_kakao_supervised_source(
+        self, command: AdoptSupervisedSource, *, actor: ActorContext
+    ) -> AdoptSupervisedSourceResult:
+        request = AdoptKakaoSupervisedSourceRequest.model_validate(
+            {**self._kakao_identity(actor), "command": command}
+        )
+        return cast(AdoptSupervisedSourceResult, self._request_kakao_capture(request))
+
     def _request_kakao_capture(
         self, request: KakaoCaptureRequest
-    ) -> KakaoManualCapturePage | KakaoRoomMutation | KakaoPhotoCheckResult:
+    ) -> (
+        KakaoManualCapturePage
+        | KakaoRoomMutation
+        | KakaoPhotoCheckResult
+        | SupervisedSourcePage
+        | AdoptSupervisedSourceResult
+    ):
         try:
             parsed = parse_kakao_capture_request(request.model_dump(mode="json"))
             reply = parse_kakao_capture_reply(

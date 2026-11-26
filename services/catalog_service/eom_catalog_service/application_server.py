@@ -339,6 +339,7 @@ if TYPE_CHECKING:
     from eom_catalog_service.kakao_capture_intake_service import KakaoCaptureIntakeService
     from eom_catalog_service.kakao_collection_service import KakaoCollectionService
     from eom_catalog_service.kakao_report_workspace import KakaoReportWorkspace
+    from eom_catalog_service.kakao_supervised_source_workspace import KakaoSupervisedSourceWorkspace
 CATALOG_APPLICATION_SOCKET = Path(CATALOG_APPLICATION_SOCKET_PATH)
 MAX_MESSAGE_BYTES = CATALOG_APPLICATION_MAX_MESSAGE_BYTES
 SOCKET_MODE = CATALOG_APPLICATION_SOCKET_MODE
@@ -384,7 +385,13 @@ class _CatalogApplicationHandler(socketserver.StreamRequestHandler):
                 self.wfile.flush()
                 return
             if isinstance(raw_operation, str) and raw_operation in KAKAO_CAPTURE_OPERATIONS:
-                self.wfile.write(dispatch_kakao_capture(self.server.kakao_captures, value))
+                self.wfile.write(
+                    dispatch_kakao_capture(
+                        self.server.kakao_captures,
+                        value,
+                        sources=self.server.kakao_supervised_sources,
+                    )
+                )
                 self.wfile.flush()
                 return
             if isinstance(raw_operation, str) and raw_operation in KAKAO_COLLECTION_OPERATIONS:
@@ -2209,6 +2216,7 @@ class CatalogApplicationServer(_ThreadingUnixServer):
         kakao_delivery: KakaoDeliveryApplication | None = None,
         kakao_manual: KakaoManualApplication | None = None,
         kakao_captures: KakaoCaptureIntakeService | None = None,
+        kakao_supervised_sources: KakaoSupervisedSourceWorkspace | None = None,
         kakao_collections: KakaoCollectionService | None = None,
         chat_knowledge: ChatKnowledgeResolutionService | None = None,
         chat_rag: ChatRagResolutionService | None = None,
@@ -2264,6 +2272,7 @@ class CatalogApplicationServer(_ThreadingUnixServer):
         self.kakao_delivery = kakao_delivery
         self.kakao_manual = kakao_manual
         self.kakao_captures = kakao_captures
+        self.kakao_supervised_sources = kakao_supervised_sources
         self.kakao_collections = kakao_collections
         self.chat_knowledge = chat_knowledge
         self.chat_rag = chat_rag

@@ -10,6 +10,8 @@ from .kakao_manual_contracts import LeaseId
 
 CaptureId = Annotated[str, Field(pattern=r"^kakaodownload_[0-9a-f]{32}$")]
 Hash = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
+SourceRevisionId = Annotated[str, Field(pattern=r"^kakaosourcerev_[0-9a-f]{32}$")]
+SupervisedId = Annotated[str, Field(pattern=r"^kakaosupervised_[0-9a-f]{32}$")]
 
 
 class PhotoCheckSelection(WebModel):
@@ -85,3 +87,60 @@ class CaptureConfirm(WebModel):
         if not self.channel_and_room_confirmed:
             raise ValueError("confirmation required")
         return self
+
+
+class SupervisedSourceScope(WebModel):
+    source_binding_id: str = Field(pattern=r"^kakaobinding_[0-9a-f]{32}$")
+    room_id: str = Field(pattern=r"^kakaoroom_[0-9a-f]{32}$")
+
+
+class SupervisedSourceHead(WebModel):
+    source_revision_id: SourceRevisionId | None
+    resource_version: int = Field(strict=True, ge=0, le=2147483647)
+
+    @model_validator(mode="after")
+    def exact_head(self) -> Self:
+        if (self.source_revision_id is None) != (self.resource_version == 0):
+            raise ValueError("invalid archive version")
+        return self
+
+
+class SupervisedEvidencePin(WebModel):
+    operation_id: SupervisedId
+    manual_lease_id: LeaseId
+    handoff_sha256: Hash
+
+
+class SupervisedSourceCandidate(WebModel):
+    pin: SupervisedEvidencePin
+    observed_at: UtcDatetime
+    terminal_state: Literal["FILES_RECEIVED", "FAILED", "STOPPED"]
+    received_photos: int = Field(strict=True, ge=0, le=6)
+
+
+class SupervisedSourceReceipt(WebModel):
+    operation_id: SupervisedId
+    source_revision_id: SourceRevisionId
+    resource_version: ResourceVersion
+    observed_at: UtcDatetime
+    row_count: int = Field(strict=True, ge=0, le=100000)
+
+
+class SupervisedSourcePage(WebModel):
+    scope: SupervisedSourceScope
+    head: SupervisedSourceHead
+    ready: tuple[SupervisedSourceCandidate, ...] = Field(max_length=32)
+    registered: tuple[SupervisedSourceReceipt, ...] = Field(max_length=32)
+    truncated: bool = Field(strict=True)
+
+
+class AdoptSupervisedSource(WebModel):
+    scope: SupervisedSourceScope
+    pin: SupervisedEvidencePin
+    expected_head: SupervisedSourceHead
+
+
+class AdoptSupervisedSourceResult(WebModel):
+    scope: SupervisedSourceScope
+    receipt: SupervisedSourceReceipt
+    replayed: bool = Field(strict=True)

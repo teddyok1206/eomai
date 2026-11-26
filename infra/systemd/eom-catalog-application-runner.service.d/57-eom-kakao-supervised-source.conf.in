@@ -1,0 +1,3 @@
+# Install only with compatible API/Studio and DB 0105+ after the private archive is enabled.
+[Service]
+Environment=EOM_KAKAO_SUPERVISED_SOURCE_MODE=REGISTER

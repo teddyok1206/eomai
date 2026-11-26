@@ -40,6 +40,12 @@ CATALOG_SCHEMA_RESOURCES: Mapping[str, CatalogSchemaResource] = MappingProxyType
             "1.0",
             "sha256:7af0a7702c0b3ded1d096d10309a78d1b45fa56ce8a5c879bc4507457c2a135f",
         ),
+        "catalog-kakao-supervised-source-v1": CatalogSchemaResource(
+            "schemas/kakao-archive/catalog-kakao-supervised-source-v1.schema.json",
+            "resources/kakao-archive/catalog-kakao-supervised-source-v1.schema.json",
+            "1.0",
+            "sha256:94fb51605632f7baa2e9fa68db6cc6f14183eac1a293894b7a9e245233bc1224",
+        ),
         "kakao-study-reference-images-v1": CatalogSchemaResource(
             "schemas/kakao-archive/study-reference-images-v1.schema.json",
             "resources/kakao-archive/study-reference-images-v1.schema.json",

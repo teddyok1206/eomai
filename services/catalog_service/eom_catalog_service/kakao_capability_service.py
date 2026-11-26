@@ -366,8 +366,9 @@ class KakaoCapabilityService:
         room: str,
         *,
         expected_version: int,
+        mutate: bool = True,
     ) -> SupervisedRoomSelection:
-        scope = self.authorize_supervised_scope(actor, binding, room, mutate=True)
+        scope = self.authorize_supervised_scope(actor, binding, room, mutate=mutate)
         if scope.binding_version != expected_version:
             raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
         observation, proof, _ = self._room_evidence(scope)

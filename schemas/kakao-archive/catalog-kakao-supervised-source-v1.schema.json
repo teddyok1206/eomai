@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/catalog-kakao-supervised-source-v1/1.0",
+  "oneOf": [
+    {"$ref": "#/$defs/ListRequest"},
+    {"$ref": "#/$defs/AdoptRequest"},
+    {"$ref": "#/$defs/ListReply"},
+    {"$ref": "#/$defs/AdoptReply"},
+    {"$ref": "#/$defs/Failure"}
+  ],
+  "$defs": {
+    "OperationId": {"type": "string", "pattern": "^kakaosupervised_[0-9a-f]{32}$"},
+    "RevisionId": {"type": "string", "pattern": "^kakaosourcerev_[0-9a-f]{32}$"},
+    "Hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "Time": {"type": "string", "format": "date-time", "pattern": "(?:Z|\\+00:00)$"},
+    "Scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_binding_id", "room_id"],
+      "properties": {
+        "source_binding_id": {"type": "string", "pattern": "^kakaobinding_[0-9a-f]{32}$"},
+        "room_id": {"type": "string", "pattern": "^kakaoroom_[0-9a-f]{32}$"}
+      }
+    },
+    "Head": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_revision_id", "resource_version"],
+      "properties": {
+        "source_revision_id": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/RevisionId"}]},
+        "resource_version": {"type": "integer", "minimum": 0, "maximum": 2147483647}
+      },
+      "if": {"properties": {"source_revision_id": {"type": "null"}}},
+      "then": {"properties": {"resource_version": {"const": 0}}},
+      "else": {"properties": {"resource_version": {"minimum": 1}}}
+    },
+    "Pin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "manual_lease_id", "handoff_sha256"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/OperationId"},
+        "manual_lease_id": {"type": "string", "pattern": "^kakaoremotelease_[0-9a-f]{32}$"},
+        "handoff_sha256": {"$ref": "#/$defs/Hash"}
+      }
+    },
+    "Candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pin", "observed_at", "terminal_state", "received_photos"],
+      "properties": {
+        "pin": {"$ref": "#/$defs/Pin"},
+        "observed_at": {"$ref": "#/$defs/Time"},
+        "terminal_state": {"enum": ["FILES_RECEIVED", "FAILED", "STOPPED"]},
+        "received_photos": {"type": "integer", "minimum": 0, "maximum": 6}
+      }
+    },
+    "Receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "source_revision_id", "resource_version", "observed_at", "row_count"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/OperationId"},
+        "source_revision_id": {"$ref": "#/$defs/RevisionId"},
+        "resource_version": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "observed_at": {"$ref": "#/$defs/Time"},
+        "row_count": {"type": "integer", "minimum": 0, "maximum": 100000}
+      }
+    },
+    "Page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "head", "ready", "registered", "truncated"],
+      "properties": {
+        "scope": {"$ref": "#/$defs/Scope"},
+        "head": {"$ref": "#/$defs/Head"},
+        "ready": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/Candidate"}},
+        "registered": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/Receipt"}},
+        "truncated": {"type": "boolean"}
+      }
+    },
+    "Command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "pin", "expected_head"],
+      "properties": {
+        "scope": {"$ref": "#/$defs/Scope"},
+        "pin": {"$ref": "#/$defs/Pin"},
+        "expected_head": {
+          "allOf": [
+            {"$ref": "#/$defs/Head"},
+            {"properties": {"resource_version": {"maximum": 2147483646}}}
+          ]
+        }
+      }
+    },
+    "Outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "receipt", "replayed"],
+      "properties": {
+        "scope": {"$ref": "#/$defs/Scope"},
+        "receipt": {"$ref": "#/$defs/Receipt"},
+        "replayed": {"type": "boolean"}
+      }
+    },
+    "ListRequest": {
+      "allOf": [
+        {"$ref": "eom://schemas/kakao-archive/catalog-kakao-capture-v1/1.0#/$defs/Identity"},
+        {"type": "object", "required": ["operation", "scope"], "properties": {
+          "operation": {"const": "LIST_KAKAO_SUPERVISED_SOURCES"}, "scope": {"$ref": "#/$defs/Scope"}
+        }}
+      ],
+      "unevaluatedProperties": false
+    },
+    "AdoptRequest": {
+      "allOf": [
+        {"$ref": "eom://schemas/kakao-archive/catalog-kakao-capture-v1/1.0#/$defs/Identity"},
+        {"type": "object", "required": ["operation", "command"], "properties": {
+          "operation": {"const": "ADOPT_KAKAO_SUPERVISED_SOURCE"}, "command": {"$ref": "#/$defs/Command"}
+        }}
+      ],
+      "unevaluatedProperties": false
+    },
+    "ListReply": {
+      "allOf": [
+        {"$ref": "eom://schemas/kakao-archive/catalog-kakao-capture-v1/1.0#/$defs/Success"},
+        {"type": "object", "required": ["operation", "result"], "properties": {
+          "operation": {"const": "LIST_KAKAO_SUPERVISED_SOURCES"}, "result": {"$ref": "#/$defs/Page"}
+        }}
+      ],
+      "unevaluatedProperties": false
+    },
+    "AdoptReply": {
+      "allOf": [
+        {"$ref": "eom://schemas/kakao-archive/catalog-kakao-capture-v1/1.0#/$defs/Success"},
+        {"type": "object", "required": ["operation", "result"], "properties": {
+          "operation": {"const": "ADOPT_KAKAO_SUPERVISED_SOURCE"}, "result": {"$ref": "#/$defs/Outcome"}
+        }}
+      ],
+      "unevaluatedProperties": false
+    },
+    "Failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation", "request_id", "status", "result", "error_code"],
+      "properties": {
+        "operation": {"enum": ["LIST_KAKAO_SUPERVISED_SOURCES", "ADOPT_KAKAO_SUPERVISED_SOURCE"]},
+        "request_id": {"$ref": "eom://schemas/kakao-archive/catalog-kakao-capture-v1/1.0#/$defs/RequestId"},
+        "status": {"const": "ERROR"},
+        "result": {"type": "null"},
+        "error_code": {
+          "anyOf": [
+            {"$ref": "eom://schemas/kakao-archive/catalog-kakao-capture-v1/1.0#/$defs/Failure/properties/error_code"},
+            {"enum": [
+              "KAKAO_ARCHIVE_ROOM_RETIRED",
+              "KAKAO_ARCHIVE_CAPABILITY_UNVERIFIED",
+              "KAKAO_ARCHIVE_SUPERVISED_SOURCE_INVALID",
+              "KAKAO_ARCHIVE_SOURCE_ARTIFACT_UNAVAILABLE"
+            ]}
+          ]
+        }
+      }
+    }
+  }
+}

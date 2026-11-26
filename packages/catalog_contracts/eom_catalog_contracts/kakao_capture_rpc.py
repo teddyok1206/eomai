@@ -13,11 +13,21 @@ from .kakao_capture_intake import (
     KakaoPhotoCheckSelection,
 )
 from .kakao_rooms import KakaoRoomMutation
+from .kakao_supervised_intake import (
+    AdoptSupervisedSource,
+    AdoptSupervisedSourceResult,
+    SupervisedSourcePage,
+    SupervisedSourceScope,
+)
 from .models import FrozenModel, UtcDatetime
 from .validation import validate_contract
 
 type KakaoCaptureOperation = Literal[
-    "LIST_KAKAO_MANUAL_CAPTURES", "CONFIRM_KAKAO_MANUAL_CAPTURE", "CHECK_KAKAO_MANUAL_PHOTO"
+    "LIST_KAKAO_MANUAL_CAPTURES",
+    "CONFIRM_KAKAO_MANUAL_CAPTURE",
+    "CHECK_KAKAO_MANUAL_PHOTO",
+    "LIST_KAKAO_SUPERVISED_SOURCES",
+    "ADOPT_KAKAO_SUPERVISED_SOURCE",
 ]
 type KakaoCaptureErrorCode = Literal[
     "KAKAO_ARCHIVE_REQUEST_INVALID",
@@ -36,11 +46,26 @@ type KakaoCaptureErrorCode = Literal[
     "KAKAO_ARCHIVE_CHANNEL_IDENTITY_MISMATCH",
     "KAKAO_ARCHIVE_ADMISSION_EVIDENCE_INVALID",
     "KAKAO_ARCHIVE_STORED_ROOM_INVALID",
+    "KAKAO_ARCHIVE_ROOM_RETIRED",
+    "KAKAO_ARCHIVE_CAPABILITY_UNVERIFIED",
+    "KAKAO_ARCHIVE_SUPERVISED_SOURCE_INVALID",
+    "KAKAO_ARCHIVE_SOURCE_ARTIFACT_UNAVAILABLE",
     "CATALOG_APPLICATION_UNAVAILABLE",
     "CATALOG_APPLICATION_INTERNAL_ERROR",
 ]
 KAKAO_CAPTURE_OPERATIONS = frozenset(get_args(KakaoCaptureOperation.__value__))
 KAKAO_CAPTURE_ERROR_CODES = frozenset(get_args(KakaoCaptureErrorCode.__value__))
+KAKAO_SUPERVISED_SOURCE_OPERATIONS = frozenset(
+    {"LIST_KAKAO_SUPERVISED_SOURCES", "ADOPT_KAKAO_SUPERVISED_SOURCE"}
+)
+KAKAO_SUPERVISED_SOURCE_ERRORS = frozenset(
+    {
+        "KAKAO_ARCHIVE_ROOM_RETIRED",
+        "KAKAO_ARCHIVE_CAPABILITY_UNVERIFIED",
+        "KAKAO_ARCHIVE_SUPERVISED_SOURCE_INVALID",
+        "KAKAO_ARCHIVE_SOURCE_ARTIFACT_UNAVAILABLE",
+    }
+)
 
 
 class _Identity(FrozenModel):
@@ -66,8 +91,22 @@ class CheckKakaoPhotoRequest(_Identity):
     selection: KakaoPhotoCheckSelection
 
 
+class ListKakaoSupervisedSourcesRequest(_Identity):
+    operation: Literal["LIST_KAKAO_SUPERVISED_SOURCES"] = "LIST_KAKAO_SUPERVISED_SOURCES"
+    scope: SupervisedSourceScope
+
+
+class AdoptKakaoSupervisedSourceRequest(_Identity):
+    operation: Literal["ADOPT_KAKAO_SUPERVISED_SOURCE"] = "ADOPT_KAKAO_SUPERVISED_SOURCE"
+    command: AdoptSupervisedSource
+
+
 type KakaoCaptureRequest = Annotated[
-    ListKakaoCapturesRequest | ConfirmKakaoCaptureRequest | CheckKakaoPhotoRequest,
+    ListKakaoCapturesRequest
+    | ConfirmKakaoCaptureRequest
+    | CheckKakaoPhotoRequest
+    | ListKakaoSupervisedSourcesRequest
+    | AdoptKakaoSupervisedSourceRequest,
     Field(discriminator="operation"),
 ]
 
@@ -93,6 +132,16 @@ class CheckKakaoPhotoReply(_Ok):
     result: KakaoPhotoCheckResult
 
 
+class ListKakaoSupervisedSourcesReply(_Ok):
+    operation: Literal["LIST_KAKAO_SUPERVISED_SOURCES"] = "LIST_KAKAO_SUPERVISED_SOURCES"
+    result: SupervisedSourcePage
+
+
+class AdoptKakaoSupervisedSourceReply(_Ok):
+    operation: Literal["ADOPT_KAKAO_SUPERVISED_SOURCE"] = "ADOPT_KAKAO_SUPERVISED_SOURCE"
+    result: AdoptSupervisedSourceResult
+
+
 class KakaoCaptureFailure(FrozenModel):
     operation: KakaoCaptureOperation
     request_id: RequestId
@@ -102,7 +151,11 @@ class KakaoCaptureFailure(FrozenModel):
 
 
 type _Success = Annotated[
-    ListKakaoCapturesReply | ConfirmKakaoCaptureReply | CheckKakaoPhotoReply,
+    ListKakaoCapturesReply
+    | ConfirmKakaoCaptureReply
+    | CheckKakaoPhotoReply
+    | ListKakaoSupervisedSourcesReply
+    | AdoptKakaoSupervisedSourceReply,
     Field(discriminator="operation"),
 ]
 type KakaoCaptureReply = Annotated[_Success | KakaoCaptureFailure, Field(discriminator="status")]
@@ -111,11 +164,13 @@ _REPLY: TypeAdapter[KakaoCaptureReply] = TypeAdapter(KakaoCaptureReply)
 
 
 def _validate(value: dict[str, object]) -> None:
-    family = (
-        "catalog-kakao-photo-check-v1"
-        if value.get("operation") == "CHECK_KAKAO_MANUAL_PHOTO"
-        else "catalog-kakao-capture-v1"
-    )
+    operation = value.get("operation")
+    if isinstance(operation, str) and operation in KAKAO_SUPERVISED_SOURCE_OPERATIONS:
+        family = "catalog-kakao-supervised-source-v1"
+    elif operation == "CHECK_KAKAO_MANUAL_PHOTO":
+        family = "catalog-kakao-photo-check-v1"
+    else:
+        family = "catalog-kakao-capture-v1"
     validate_contract(family, value)
 
 
@@ -134,6 +189,25 @@ def check_kakao_capture_reply(request: KakaoCaptureRequest, reply: KakaoCaptureR
         raise ValueError("KAKAO_ARCHIVE_RESULT_INVALID")
     if isinstance(reply, KakaoCaptureFailure):
         return
+    if isinstance(request, ListKakaoSupervisedSourcesRequest):
+        if (
+            not isinstance(reply, ListKakaoSupervisedSourcesReply)
+            or reply.result.scope != request.scope
+        ):
+            raise ValueError("KAKAO_ARCHIVE_RESULT_INVALID")
+        return
+    if isinstance(request, AdoptKakaoSupervisedSourceRequest):
+        if not isinstance(reply, AdoptKakaoSupervisedSourceReply) or (
+            reply.result.scope,
+            reply.result.receipt.operation_id,
+            reply.result.receipt.resource_version,
+        ) != (
+            request.command.scope,
+            request.command.pin.operation_id,
+            request.command.expected_head.resource_version + 1,
+        ):
+            raise ValueError("KAKAO_ARCHIVE_RESULT_INVALID")
+        return
     if isinstance(request, CheckKakaoPhotoRequest) or isinstance(reply, CheckKakaoPhotoReply):
         if not (
             isinstance(request, CheckKakaoPhotoRequest)
@@ -149,7 +223,9 @@ def check_kakao_capture_reply(request: KakaoCaptureRequest, reply: KakaoCaptureR
     )
     if isinstance(reply, ListKakaoCapturesReply):
         actual = reply.result.source_binding_id
-    else:
+    elif isinstance(reply, ConfirmKakaoCaptureReply):
         actual = reply.result.room.source_binding_id
+    else:
+        raise ValueError("KAKAO_ARCHIVE_RESULT_INVALID")
     if actual != expected:
         raise ValueError("KAKAO_ARCHIVE_RESULT_INVALID")

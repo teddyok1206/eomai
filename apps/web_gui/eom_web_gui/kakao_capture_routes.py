@@ -7,7 +7,12 @@ from fastapi import Depends, FastAPI, Header, Query, Response
 
 from .contracts import StudioIdempotencyKey
 from .gateways import ApplicationGateway
-from .kakao_capture_contracts import CaptureConfirm, PhotoCheckSelection
+from .kakao_capture_contracts import (
+    AdoptSupervisedSource,
+    CaptureConfirm,
+    PhotoCheckSelection,
+    SupervisedSourceScope,
+)
 from .sessions import WebSession
 
 
@@ -37,6 +42,32 @@ def install_kakao_capture_routes(
     ) -> dict[str, object]:
         result = await gateway.kakao_photo_check(session, selection)
         response.headers["Cache-Control"] = "no-store"
+        return result.model_dump(mode="json")
+
+    @app.get(prefix + "/supervised-sources")
+    async def list_supervised_sources(
+        response: Response,
+        scope: Annotated[SupervisedSourceScope, Query()],
+        session: Annotated[WebSession, Depends(require_admin_session)],
+    ) -> dict[str, object]:
+        result = await gateway.kakao_supervised_source_list(session, scope)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["ETag"] = f'"v{result.head.resource_version}"'
+        return result.model_dump(mode="json")
+
+    @app.post(prefix + "/supervised-sources")
+    async def adopt_supervised_source(
+        response: Response,
+        body: AdoptSupervisedSource,
+        session: Annotated[WebSession, Depends(require_admin_csrf)],
+        idempotency_key: Annotated[StudioIdempotencyKey, Header(alias="Idempotency-Key")],
+        if_match: Annotated[str, Header(alias="If-Match", pattern=r'^"v(?:0|[1-9][0-9]*)"$')],
+    ) -> dict[str, object]:
+        result = await gateway.kakao_supervised_source_adopt(
+            session, body, idempotency_key, if_match
+        )
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["ETag"] = f'"v{result.receipt.resource_version}"'
         return result.model_dump(mode="json")
 
     @app.post(prefix + "/confirm-room")

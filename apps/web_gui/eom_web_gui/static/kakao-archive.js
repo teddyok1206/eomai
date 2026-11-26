@@ -99,11 +99,12 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     }});
   const roomCollection = createKakaoRoomCollection({document, api, explainError, schedule, unschedule, pollMilliseconds});
   const rooms = createKakaoRooms({document, api, explainError, onClear: () => {
-    roomCollection.setScope(null, null, null, false); supervised.setRoom(null, null, false);
+    roomCollection.setScope(null, null, null, false); supervised.setRoom(null, null, false); captures.setRoom(null);
   }, onSelect: row => {
     if (!active || !readReady() || row.source_binding_id !== binding?.source_binding_id) return;
     roomCollection.setScope(owner, binding, row, mayManage());
     supervised.setRoom(binding, row, mayManage());
+    captures.setRoom(row);
     const token = generation; currentRoom = row.room_id; clearDetails(); questionRows.clear(); questionButtons.clear(); candidates.setRoom(row);
     nodes.questionScope.textContent = row.display_name;
     nodes.questionFeedback.textContent = "";

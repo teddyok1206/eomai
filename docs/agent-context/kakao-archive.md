@@ -77,7 +77,9 @@ exact attempt/fence 검증이 필수다. 같은 요청은 원래 identity를 재
 권한·방·lease/fence를 확인한 뒤 같은 source owner의 v2 원본으로 채택한다. 0105는 원본마다
 실제 스키마와 수집 ID를 고정한다. `kakao_supervised_archive_access.py`는 채택된 보관 의무의
 해당 학생·방·원본만 읽는다. 미확정 사진은 기존 미디어 포인터로 누적하되 질문의 확정 첨부로
-만들지 않는다. 앱 조립 및 실방 운영 반영은 최신 체크포인트에서 따로 확인한다.
+만들지 않는다. `kakao_supervised_source_workspace.py`는 선택 방의 후보와 수락 이력을
+기존 capture socket에 연결한다. Studio에서 같은 head·인계 SHA를 담은 POST만 원본 등록을
+실행한다. 공개 모드는 기본 비활성이며 실방 운영 반영은 최신 체크포인트에서 따로 확인한다.
 
 `kakao_question_service.py`는 accepted source 후보의 최초 저장과 exact revision 조회·검토
 수정을 담당한다. 서버 ID/시각/mapping을 작은 command에 예약하고 기존 publisher 밖의 I/O
