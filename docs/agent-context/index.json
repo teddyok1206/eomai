@@ -207,6 +207,29 @@
       ]
     },
     {
+      "id": "kakao-reports",
+      "note": "kakao-reports.md",
+      "keywords": ["KakaoTalk", "학생 보고서", "기간", "사진 연결", "공유 슬롯", "검토 초안"],
+      "source_paths": [
+        "packages/kakao_archive_contracts/eom_kakao_archive_contracts/report_coupling.py",
+        "packages/catalog_contracts/eom_catalog_contracts/kakao_report_requests.py",
+        "packages/catalog_contracts/eom_catalog_contracts/kakao_report_evidence.py",
+        "services/catalog_service/eom_catalog_service/kakao_report_sources.py",
+        "services/catalog_service/eom_catalog_service/kakao_report_evidence.py",
+        "services/catalog_service/eom_catalog_service/kakao_report_input_store.py",
+        "config/control-plane/kakao-report-coupling-v1/instructions/kakao-report-coupling.md"
+      ],
+      "test_paths": [
+        "tests/unit/test_kakao_report_coupling.py",
+        "tests/integration/test_kakao_report_evidence.py",
+        "tests/integration/test_kakao_student_archive_projection.py"
+      ],
+      "reference_paths": [
+        "docs/architecture/KAKAO_STUDENT_ARCHIVE_REPORTS.md",
+        "docs/operations/KAKAO_ARCHIVE_IMPLEMENTATION_CHECKPOINT.md"
+      ]
+    },
+    {
       "id": "kakao-collection",
       "note": "kakao-collection.md",
       "keywords": ["KakaoTalk", "수집", "프로필", "AUTO", "MANUAL", "epoch", "수집 재개"],

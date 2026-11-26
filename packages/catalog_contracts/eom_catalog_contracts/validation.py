@@ -280,6 +280,18 @@ CATALOG_SCHEMA_RESOURCES: Mapping[str, CatalogSchemaResource] = MappingProxyType
             "1.0",
             "sha256:65d2aafa8616abf46f0055833fbbaeb8e5b6920817566c9bdc77c318ff7acaf2",
         ),
+        "kakao-report-batch-create-v1": CatalogSchemaResource(
+            "schemas/kakao-archive/report-batch-create-v1.schema.json",
+            "resources/kakao-archive/report-batch-create-v1.schema.json",
+            "1.0",
+            "sha256:2f050c86bd5a76c3944d496d6c1ee604730d7d63b3f036555c6794b7db8ab26a",
+        ),
+        "kakao-report-evidence-index-v1": CatalogSchemaResource(
+            "schemas/kakao-archive/report-evidence-index-v1.schema.json",
+            "resources/kakao-archive/report-evidence-index-v1.schema.json",
+            "1.0",
+            "sha256:05ac1bc35a7c2519ca84969d7b50f48ff1c69b1b370d4aa6614f02c46db891fa",
+        ),
         "kakao-student-roster-v1": CatalogSchemaResource(
             "schemas/kakao-archive/student-roster-v1.schema.json",
             "resources/kakao-archive/student-roster-v1.schema.json",

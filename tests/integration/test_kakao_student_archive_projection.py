@@ -1,17 +1,20 @@
 """Accepted local capture → durable source obligation → private derived files, no live NAS."""
 
 import os
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from eom_catalog_contracts.kakao_report_requests import KakaoReportBatchCreate
 from eom_catalog_contracts.kakao_students import KakaoStudentRename
 from eom_catalog_service import kakao_student_archive_composition
 from eom_catalog_service.kakao_collection_attempt_service import KakaoCollectionAttemptService
 from eom_catalog_service.kakao_collection_models import KakaoCollectionRunRecord
 from eom_catalog_service.kakao_collection_source_composition import admit_staged_kakao_open_room
+from eom_catalog_service.kakao_report_input_store import KakaoReportInputStore
+from eom_catalog_service.kakao_report_sources import KakaoReportSources
 from eom_catalog_service.kakao_room_service import KakaoRoomService
 from eom_catalog_service.kakao_source_models import KakaoStudentArchiveUpdateRecord
 from eom_catalog_service.kakao_source_service import KakaoSourceService
@@ -28,6 +31,7 @@ from eom_kakao_archive_contracts.open_room_download import (
     SameRoomPhotoReceipt,
 )
 from eom_kakao_archive_contracts.render import sha256
+from eom_kakao_archive_contracts.report_coupling import KakaoReportPeriod
 from eom_orchestrator import kakao_student_archive
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -194,6 +198,26 @@ def test_room_only_photo_survives_replay_and_stays_out_of_questions(
             assert candidate.disposition == "UNASSIGNED" and candidate.reason == "DIRECT_SAME_ROOM"
             assert candidate.original.sha256 == sha256(image)
             assert "row_ordinal" not in candidate.model_dump()
+            scopes = KakaoReportSources(attempt.engine)
+            (selected,) = scopes.select_for_request(
+                attempt.actor,
+                KakaoReportBatchCreate(
+                    source_binding_id=command.source_binding_id,
+                    student_ids=(student.student_id,),
+                    period=KakaoReportPeriod(
+                        start_date=date(2026, 11, 16), end_date_inclusive=date(2026, 11, 16)
+                    ),
+                ),
+            )
+            store = KakaoReportInputStore(
+                scopes, service.sources, attempt.artifacts, staged.publisher, source_commit="b" * 40
+            )
+            report = store.publish_one(attempt.actor, "kakaoreportchild_" + uuid4().hex, selected)
+            assert report.work.photos[0].existing_message_key is None
+            assert report.index.photos[0].review_evidence == review.pointer
+            assert report.index.photos[0].original == candidate.original
+            assert report.index.media_incomplete
+            assert {m.time_basis for m in report.work.messages} == {"CSV_LOCAL_UNVERIFIED"}
     root = tmp_path / "unassigned"
     root.mkdir(mode=0o700)
     monkeypatch.setattr(kakao_student_archive_composition, "_PRIVATE_ROOT", root)

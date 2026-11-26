@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/report-coupling-input-v1/1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "period",
+    "evidence_sha256",
+    "windows",
+    "messages",
+    "photos"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "kakao-report-coupling-input/1.0"
+    },
+    "period": {
+      "$ref": "#/$defs/Period"
+    },
+    "evidence_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "windows": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "$ref": "#/$defs/Window"
+      },
+      "minItems": 1
+    },
+    "messages": {
+      "type": "array",
+      "maxItems": 320,
+      "items": {
+        "$ref": "#/$defs/Message"
+      },
+      "minItems": 1
+    },
+    "photos": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/Photo"
+      }
+    }
+  },
+  "$defs": {
+    "Period": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start_date",
+        "end_date_inclusive"
+      ],
+      "properties": {
+        "start_date": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "end_date_inclusive": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        }
+      }
+    },
+    "Window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "order_evidence",
+        "boundary_limited"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^W[0-9]{2}$"
+        },
+        "order_evidence": {
+          "type": "string",
+          "enum": [
+            "VERIFIED",
+            "CSV_LOCAL_UNVERIFIED"
+          ]
+        },
+        "boundary_limited": {
+          "type": "boolean"
+        }
+      }
+    },
+    "Message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "window_key",
+        "speaker_key",
+        "known_role",
+        "text",
+        "local_date",
+        "time_basis",
+        "kind"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^M[0-9]{4}$"
+        },
+        "window_key": {
+          "type": "string",
+          "pattern": "^W[0-9]{2}$"
+        },
+        "speaker_key": {
+          "type": "string",
+          "pattern": "^S[0-9]{4}$"
+        },
+        "known_role": {
+          "type": "string",
+          "enum": [
+            "student",
+            "staff",
+            "system",
+            "unknown"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "local_date": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "time_basis": {
+          "type": "string",
+          "enum": [
+            "VERIFIED_KST",
+            "CSV_LOCAL_UNVERIFIED"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "TEXT",
+            "PHOTO_MARKER",
+            "OTHER"
+          ]
+        }
+      }
+    },
+    "Photo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "window_key",
+        "existing_message_key"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^P[0-9]{4}$"
+        },
+        "window_key": {
+          "type": "string",
+          "pattern": "^W[0-9]{2}$"
+        },
+        "existing_message_key": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^M[0-9]{4}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/report-coupling-result-v1/1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "input_sha256",
+    "groups",
+    "photo_candidates"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "kakao-report-coupling-result/1.0"
+    },
+    "input_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "groups": {
+      "type": "array",
+      "maxItems": 160,
+      "items": {
+        "$ref": "#/$defs/Group"
+      }
+    },
+    "photo_candidates": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/PhotoCandidate"
+      }
+    }
+  },
+  "$defs": {
+    "Group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "student_message_keys",
+        "reply_message_keys"
+      ],
+      "properties": {
+        "student_message_keys": {
+          "type": "array",
+          "maxItems": 320,
+          "items": {
+            "type": "string",
+            "pattern": "^M[0-9]{4}$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "reply_message_keys": {
+          "type": "array",
+          "maxItems": 320,
+          "items": {
+            "type": "string",
+            "pattern": "^M[0-9]{4}$"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "PhotoCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "photo_key",
+        "message_key",
+        "reason"
+      ],
+      "properties": {
+        "photo_key": {
+          "type": "string",
+          "pattern": "^P[0-9]{4}$"
+        },
+        "message_key": {
+          "type": "string",
+          "pattern": "^M[0-9]{4}$"
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "MESSAGE_CONTEXT",
+            "VISIBLE_CONTENT",
+            "UNCERTAIN"
+          ]
+        }
+      }
+    }
+  }
+}
