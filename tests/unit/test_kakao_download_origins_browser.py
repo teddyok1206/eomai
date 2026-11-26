@@ -20,6 +20,10 @@ LIST = "/space/synthetic/channel/p/chats"
 POPUP = LIST + "/r"
 IMAGE = "/api/profiles/p/chats/r/message/photo/image"
 CDN = "https://k.kakaocdn.net/synthetic.png?signature=NEVER_PERSIST_QUERY"
+QUERY = "?download=NEVER_PERSIST_QUERY"
+GIF = bytes.fromhex(
+    "47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b"
+)
 HTML = """<!doctype html><html><head><meta charset=utf-8></head><body>
 <div class=chat_popup>
  <div class=popup_head><div class=area_util>
@@ -121,6 +125,11 @@ TEXT_ONLY = AUTO_HTML.replace(
         "supervised-probe-click-refused",
         "supervised-probe-unassigned",
         "supervised-probe-stop",
+        "supervised-query-compare-identical",
+        "supervised-query-compare-different",
+        "supervised-query-compare-ignored",
+        "supervised-query-compare-not-image",
+        "supervised-query-compare-fragment",
         "supervised-download-overlay-clears",
         "supervised-drawer-backdrop",
         "supervised-foreign-overlay",
@@ -138,6 +147,7 @@ def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_pat
         pytest.skip("explicit installed browser environment is unavailable")
     profile_handoff = receiver.startswith("auto-persistent-profile-")
     supervised = receiver.startswith("supervised-")
+    comparing = receiver.startswith("supervised-query-compare-")
     if (profile_handoff or supervised) and not Path("/usr/bin/Xtigervnc").is_file():
         pytest.skip("isolated headed Chromium requires the installed X server")
     if supervised and not Path("/usr/bin/tigervncconfig").is_file():
@@ -169,6 +179,7 @@ def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_pat
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(certificate, key)
     visited_chat_pages = set()
+    comparison_gets = []
 
     class Origin(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -366,6 +377,33 @@ def test_real_redirect_event_and_direct_dom_text_with_no_private_subtree(tmp_pat
                         b"'click',event=>{event.preventDefault();"
                         b"location.assign('/synthetic-unrelated-download');});",
                     )
+                if route == POPUP and comparing:
+                    body = body.replace(IMAGE.encode(), (IMAGE + QUERY).encode(), 1)
+                    if receiver.endswith("-fragment"):
+                        body = body.replace(QUERY.encode(), (QUERY + "#blocked").encode(), 1)
+                    if receiver.endswith("-ignored"):
+                        body = body.replace(
+                            b"window.danger=0;",
+                            b"window.danger=0;const a=document.getElementById('download');"
+                            b"const original=a.href;"
+                            b"a.onclick=e=>{e.preventDefault();location.assign(original);};",
+                        )
+            elif host == "business.kakao.com" and comparing and route == IMAGE:
+                original = bool(urlsplit(self.path).query)
+                comparison_gets.append(original)
+                rendition = "native" if original else "stripped"
+                self.send_response(302)
+                self.send_header("Location", f"https://k.kakaocdn.net/compare-{rendition}.gif")
+                body = b""
+            elif host == "k.kakaocdn.net" and comparing and route.startswith("/compare-"):
+                self.send_response(200)
+                self.send_header("Content-Type", "image/gif")
+                self.send_header("Content-Disposition", "attachment; filename=compare.gif")
+                body = GIF
+                if receiver.endswith("-different") and route == "/compare-native.gif":
+                    body = GIF[:13] + b"\x00\x0a\x00" + GIF[16:]
+                if receiver.endswith("-not-image"):
+                    body = b"<!doctype html>Not a photo"
             elif host == "business.kakao.com" and (
                 self.path == IMAGE
                 or (
@@ -498,6 +536,7 @@ async def seed_headed_profile(profile, root, sdk):
 async def visible_manual(sdk, root, manager, fence):
  scenario=sys.argv[2]
  armed=scenario.startswith('supervised-probe-')
+ comparing=scenario.startswith('supervised-query-compare-')
  with isolated_display(root) as environment:
   native=XvncInputControl(lambda args:run_input_config(args,environment))
   assert (await native.snapshot())==('1','1','1')
@@ -606,11 +645,14 @@ async def visible_manual(sdk, root, manager, fence):
      write_capture_receipt(stop_path,stop.encoded())
    page.once('download',stop_after_download)
   def make_driver():
+   def scope():
+    return PhotoProbeArm.model_validate({
+        'schema_version':'kakao-photo-control-probe-arm/1.0','browser_run_id':fence.browser_run_id,
+        'room_id':intent.room_id})
    return SupervisedRoomDriver(fence,context,manager,ObservedControl(),asyncio.Event(),
       control_dir=control,control_uid=os.geteuid(),
-      photo_probe_arm=lambda: PhotoProbeArm.model_validate({
-        'schema_version':'kakao-photo-control-probe-arm/1.0','browser_run_id':fence.browser_run_id,
-        'room_id':intent.room_id}) if armed else None)
+      photo_probe_arm=lambda:scope() if armed else None,
+      query_trial_arm=lambda:scope() if comparing else None)
   driver=make_driver()
   write_capture_receipt(control/(intent.file_key+'.start.json'),intent.encoded())
   path=manager.run/(intent.file_key+'.result.json')
@@ -625,6 +667,31 @@ async def visible_manual(sdk, root, manager, fence):
   assert context.pages==[page] and await page.evaluate('window.sameOriginalWindow')==17
   assert await page.evaluate('window.danger')==0 and manager.failure is None
   records=list(manager.run.glob('kakaodownload_*/result.json'))
+  if comparing:
+   raw=(manager.run/(intent.file_key+'.photo-query-trial.json')).read_bytes()
+   trial=json.loads(raw)
+   assert trial['operation_id']==receipt.operation_id and trial['command_sha256']==intent.digest
+   assert trial['control_restored'] and not records and receipt.state=='FAILED'
+   assert not receipt.csv_capture_id and not receipt.photo_capture_ids
+   assert not list(manager.run.glob('.photo-query-trial-*'))
+   assert all(word not in raw for word in (b'NEVER_PERSIST_QUERY',b'business.kakao.com',b'/api/'))
+   assert 'NEVER_PERSIST_QUERY' in await page.locator('#download').get_attribute('href')
+   case=scenario.removeprefix('supervised-query-compare-')
+   expected={
+      'identical':('VERIFIED','VERIFIED','STRIP_VERIFIED_IDENTICAL'),
+      'different':('VERIFIED','VERIFIED','PRESERVE_ORIGINAL'),
+      'ignored':('REQUEST_NOT_PROVEN','NOT_ATTEMPTED','PRESERVE_ORIGINAL'),
+      'not-image':('NOT_IMAGE','NOT_ATTEMPTED','PRESERVE_ORIGINAL'),
+      'fragment':('GUARD_REFUSED','NOT_ATTEMPTED','PRESERVE_ORIGINAL'),
+   }[case]
+   got=(trial['stripped']['status'],trial['original']['status'],trial['decision'])
+   assert got==expected,trial
+   if case in {'identical','different'}:
+    same=trial['stripped']['content_sha256']==trial['original']['content_sha256']
+    assert same==(case=='identical')
+   await driver.close(); await manager.close(); await context.close()
+   print(json.dumps({'synthetic_real_chromium_redirect':'PASS','supervised':scenario}))
+   return
   probe_path=manager.run/(intent.file_key+'.photo-probe.json')
   if armed:
    raw=probe_path.read_bytes()
@@ -1077,6 +1144,15 @@ asyncio.run(main())
             server.shutdown()
             thread.join(timeout=3)
     assert process.returncode == 0, process.stderr
+    if comparing:
+        expected = {
+            "identical": [False, True],
+            "different": [False, True],
+            "ignored": [True],
+            "not-image": [False],
+            "fragment": [],
+        }
+        assert comparison_gets == expected[receiver.removeprefix("supervised-query-compare-")]
     result = json.loads(process.stdout)
     assert result["synthetic_real_chromium_redirect"] == "PASS"
     if receiver in {"auto-persistent", "auto-persistent-profile-handoff"}:

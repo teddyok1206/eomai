@@ -31,9 +31,11 @@ from .manual_download import ManualDownloads, Page
 from .manual_observation import download_page_path
 from .open_room_capture import visible_photo_plan
 from .photo_control_probe import PhotoControlProbe, PhotoProbeArm, ProbeStage, read_photo_probe_arm
+from .photo_query_comparison import PhotoQueryComparison, read_query_trial_arm
 from .profile import BrowserRuntimeError, read_protected
 from .remote_input import InputSnapshot, XvncInputControl
 from .room_read_actions import (
+    PhotoQueryVariant,
     RoomReadAction,
     RoomReadActionRefused,
     activate_room_read_action,
@@ -62,6 +64,7 @@ _DIAGNOSTIC_CODES = _UNCERTAIN | {
     "DOWNLOAD_LIMIT",
     "KAKAO_CSV_RECEIPT_MISSING",
     "KAKAO_PHOTO_PROBE_ARM_INVALID",
+    "KAKAO_QUERY_TRIAL_ARM_CONFLICT",
 }
 type _Phase = Literal[
     "INPUT_CONTROL",
@@ -144,6 +147,8 @@ async def _prepare_photo(
     target: str,
     check: Callable[[], None],
     photo_probe: PhotoControlProbe | None,
+    *,
+    query_trial: PhotoQueryVariant | None = None,
 ) -> None:
     async def prepare(stage: ProbeStage) -> tuple[float, float] | None:
         check()
@@ -155,6 +160,7 @@ async def _prepare_photo(
             image_path=target,
             expected_path=path,
             photo_observer=photo_probe.enter(stage) if photo_probe is not None else None,
+            query_trial=query_trial,
         )
         return activation.photo_hover
 
@@ -185,6 +191,7 @@ async def _read(
     check: Callable[[], None],
     receipts: _Receipts,
     photo_probe: PhotoControlProbe | None,
+    query_comparison: PhotoQueryComparison | None,
 ) -> None:
     receipts.phase = "ROOM_CHECK"
     page, path, targets, receipts.unresolved = await _open_room(browser, start)
@@ -237,6 +244,32 @@ async def _read(
                 await menu(RoomReadAction.CLOSE_EXPORT_BACKDROP)
                 return
             await asyncio.sleep(min(_MENU_RECHECK_SECONDS, remaining))
+
+    if query_comparison is not None:
+        if not targets:
+            return
+        if not downloads.has_capacity(files=2):
+            raise BrowserRuntimeError("CAPTURE_LIMIT")
+        target = targets[0]
+        receipts.phase = "PHOTO_MENU"
+        await close_menu()
+        receipts.phase = "PHOTO_DOWNLOAD"
+
+        async def prepare_trial(variant: PhotoQueryVariant) -> None:
+            await _prepare_photo(page, start, path, target, check, None, query_trial=variant)
+
+        await query_comparison.run(
+            page,
+            channel=start.channel_key,
+            room=start.room_key,
+            page_path=path,
+            image_path=target,
+            run_dir=downloads.run,
+            incoming=downloads.incoming,
+            prepare=prepare_trial,
+            check=check,
+        )
+        return
 
     # Never export from a pre-existing menu. Normalize it once under the exact same
     # room/action guard, then export from the menu opened by this operation.
@@ -331,6 +364,7 @@ class SupervisedRoomDriver:
         control_dir: Path = REQUEST.parent,
         control_uid: int | None = None,
         photo_probe_arm: Callable[[], PhotoProbeArm | None] = read_photo_probe_arm,
+        query_trial_arm: Callable[[], PhotoProbeArm | None] = read_query_trial_arm,
     ) -> None:
         self.fence, self.browser, self.downloads = fence, browser, downloads
         self.input_control, self.stopping = input_control, stopping
@@ -341,6 +375,7 @@ class SupervisedRoomDriver:
         self._slot = 1
         self._task: asyncio.Task[None] | None = None
         self._photo_probe_arm = photo_probe_arm
+        self._query_trial_arm = query_trial_arm
 
     def _command(self, name: str) -> bytes:
         return read_protected(
@@ -381,6 +416,7 @@ class SupervisedRoomDriver:
         result_name = start.file_key + ".result.json"
         receipts = _Receipts()
         photo_probe: PhotoControlProbe | None = None
+        query_comparison: PhotoQueryComparison | None = None
         snapshot: InputSnapshot | None = None
         state: SupervisedState = "FAILED"
         reason: SupervisedReason | None = "TRANSFER_FAILED"
@@ -391,8 +427,13 @@ class SupervisedRoomDriver:
             write_capture_receipt(self.downloads.run / claim_name, start.digest.encode("ascii"))
             self._check(start)
             arm = self._photo_probe_arm()
+            query_arm = self._query_trial_arm()
+            if arm is not None and query_arm is not None:
+                raise BrowserRuntimeError("KAKAO_QUERY_TRIAL_ARM_CONFLICT")
             if arm is not None and arm.select(start):
                 photo_probe = PhotoControlProbe()
+            if query_arm is not None and query_arm.select(start):
+                query_comparison = PhotoQueryComparison()
             snapshot = await self.input_control.snapshot()
             await self.input_control.block()
             await _read(
@@ -402,8 +443,12 @@ class SupervisedRoomDriver:
                 lambda: self._check(start),
                 receipts,
                 photo_probe,
+                query_comparison,
             )
-            state, reason = "FILES_RECEIVED", None
+            if query_comparison is None:
+                state, reason = "FILES_RECEIVED", None
+            # The ordinary result only represents retained user files. A compare-only
+            # operation has no CSV or photo receipt even when its private proof passes.
         except _Stopped as stop:
             state, reason = "STOPPED", stop.reason
             diagnostic = stop.reason
@@ -456,6 +501,11 @@ class SupervisedRoomDriver:
         if photo_probe is not None:
             with suppress(OSError, ValueError):
                 self._write(start.file_key + ".photo-probe.json", photo_probe.encoded(result))
+        if query_comparison is not None:
+            with suppress(OSError, ValueError):
+                self._write(
+                    start.file_key + ".photo-query-trial.json", query_comparison.encoded(result)
+                )
         if diagnostic or receipts.photo_refusals or receipts.unassigned_photo:
             # Operational detail only; never needed for authorization or receipt recovery.
             guards = ",".join(

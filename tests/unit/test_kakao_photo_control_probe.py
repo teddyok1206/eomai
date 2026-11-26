@@ -114,7 +114,7 @@ def test_optional_sidecar_io_failure_cannot_discard_existing_csv_or_completion(m
     write = Mock()
     monkeypatch.setattr(owner, "write_capture_receipt", Mock())
 
-    async def read(_browser, _downloads, _start, check, receipts, photo_probe):
+    async def read(_browser, _downloads, _start, check, receipts, photo_probe, _query_comparison):
         check()
         assert photo_probe is not None
         receipts.csv = "kakaodownload_" + "0" * 32

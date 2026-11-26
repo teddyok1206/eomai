@@ -54,6 +54,7 @@ class OriginDecision:
     source_get_observed: bool = False
     final_url_on_same_page: bool = False
     final_url_on_other_page: bool = False
+    source_url_hash: bytes | None = field(default=None, repr=False)
 
     def safe_log(self, mode: str) -> str:
         assert mode in {"MANUAL", "ONE_ROOM"}
@@ -82,6 +83,7 @@ class _Origin:
     request: DownloadRequest = field(repr=False)
     url_hash: bytes = field(repr=False)
     source_path: str
+    source_url_hash: bytes = field(repr=False)
     page_path: str
     observed_at: float
     redirects: int
@@ -199,7 +201,7 @@ class DownloadRequestOrigins:
                     else OriginCode.SOURCE_PATH_UNRECOGNIZED
                 )
                 return
-            source_path, redirects = path, 0
+            source_path, source_url_hash, redirects = path, target_key[1], 0
         else:
             if prior is None or prior.request is not previous:
                 reject(OriginCode.REDIRECT_PREDECESSOR_MISSING)
@@ -210,13 +212,16 @@ class DownloadRequestOrigins:
             if prior.redirects >= MAX_REDIRECTS:
                 reject(OriginCode.REDIRECT_LIMIT)
                 return
-            source_path, redirects = prior.source_path, prior.redirects + 1
+            source_path, source_url_hash = prior.source_path, prior.source_url_hash
+            redirects = prior.redirects + 1
         if len(self._entries) >= MAX_REQUESTS:
             oldest = next(iter(self._entries))
             evicted = self._remove(oldest)
             if evicted is not None:
                 self._remember((oldest[0], evicted.url_hash), now, OriginCode.REQUEST_EVICTED, True)
-        entry = _Origin(request, target_key[1], source_path, page_path, now, redirects)
+        entry = _Origin(
+            request, target_key[1], source_path, source_url_hash, page_path, now, redirects
+        )
         self._entries[key] = entry
         self._targets.setdefault(target_key, set()).add(key)
         self._rejections.pop(target_key, None)
@@ -260,7 +265,9 @@ class DownloadRequestOrigins:
                     final_url_on_same_page=True,
                 )
             target = ManualDownloadTarget(kind="SAME_ORIGIN_PATH", path=entry.source_path)
-            return OriginDecision(OriginCode.VERIFIED, target, 1, True, True)
+            return OriginDecision(
+                OriginCode.VERIFIED, target, 1, True, True, source_url_hash=entry.source_url_hash
+            )
         if rejected is not None:
             return OriginDecision(
                 rejected[1], source_get_observed=rejected[2], final_url_on_same_page=True

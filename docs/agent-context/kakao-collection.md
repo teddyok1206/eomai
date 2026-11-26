@@ -226,6 +226,11 @@ canonical text이며 DOM 조각을 전체 문장/전체 이력으로 간주하�
 `.photo-probe.json`을 남긴다. 새 수집 경로가 아니며 주소·본문 없는 카운터는 권한·수신
 증거로 쓸 수 없다. 단계별 판정과 설치 순서는 [같은 창 한 방 수집 설계](../architecture/KAKAO_SUPERVISED_ROOM_READ.md#단일-실제-사진의-준비-검사-실험)를 따른다.
 
+주소 옵션 비교는 별도 명시된 일회성 실험이다. `photo_query_comparison.py`가 같은 사진의
+query 제거/유지 두 회의 실제 파일을 검증하고 기존 수신기에 붙인다. 수신기의 transient
+최초 요청 해시는 실제 옵션 사용을 확인하는 데만 쓰며 원본/사용자 수신 기록을 만들지
+않는다. 일반 수집의 주소 정책은 실방 증거 및 별도 활성화 전에는 바뀌지 않는다.
+
 마지막 request leg의60초·64건·8redirect 상한과 SDK request identity를 확인하며 URL query/
 header/cookie는 저장하지 않는다. URL hash index를 사용하고 다른 방·모호함·범위 없는 event는
 소비 후 거부한다. direct CDN URL 자체는 여전히 UNAVAILABLE이고 source 권한이 아니다.

@@ -43,6 +43,11 @@ class RoomReadAction(StrEnum):
     DOWNLOAD_IMAGE = "DOWNLOAD_IMAGE"
 
 
+class PhotoQueryVariant(StrEnum):
+    STRIPPED = "STRIPPED"
+    ORIGINAL = "ORIGINAL"
+
+
 _PHOTO_ACTIONS = frozenset(
     {RoomReadAction.OBSERVE_IMAGE, RoomReadAction.PREPARE_IMAGE, RoomReadAction.DOWNLOAD_IMAGE}
 )
@@ -66,11 +71,12 @@ class RoomReadActivation:
     triggered: bool
     photo_url_digests: frozenset[str] = field(default_factory=frozenset, repr=False)
     photo_hover: tuple[float, float] | None = field(default=None, repr=False)
+    query_trial_hashes: tuple[str, str] | None = field(default=None, repr=False)
 
 
 # Provider structure actually observed on a real popup. There is no click by a
 # free-form selector, label, point, href or script supplied by a caller.
-_ROOM_ACTION = r"""async ({action, channel, room, image, expectedPath}, counts) => {
+_ROOM_ACTION = r"""async ({action, channel, room, image, expectedPath, queryTrial}, counts) => {
   if (location.origin !== 'https://business.kakao.com' || !document.body ||
       window.top !== window || document.designMode === 'on' ||
       (expectedPath != null && location.pathname !== expectedPath)) return 'PAGE_CONTEXT';
@@ -97,16 +103,18 @@ _ROOM_ACTION = r"""async ({action, channel, room, image, expectedPath}, counts) 
   const photoAction = ['DOWNLOAD_IMAGE', 'PREPARE_IMAGE', 'OBSERVE_IMAGE'].includes(action);
   const links = [];
   let verifiedLinks = 0;
+  let queryPathMatches = 0;
   for (const link of popup.querySelectorAll('.item_chat .set_chat a.btn_save')) {
     const isRendered = rendered(link);
-    if (!isRendered && !counts) continue;
+    if (!isRendered && !counts && !queryTrial) continue;
     const bubble = link.closest('.set_chat');
     if (isRendered && (!bubble || bubble.closest('.chat_popup') !== popup)) return 'ROOM_CONTEXT';
     let url;
     try { url = new URL(link.href); } catch { continue; }
-    const exact = counts && url.pathname === image && url.origin === location.origin &&
-      !url.username && !url.password;
-    if (exact) {
+    const exact = (counts || queryTrial) && url.pathname === image &&
+      url.origin === location.origin && !url.username && !url.password;
+    if (queryTrial && exact) queryPathMatches++;
+    if (counts && exact) {
       counts.exact_path++;
       if (url.search) counts.query++;
       if (url.hash) counts.fragment++;
@@ -125,13 +133,14 @@ _ROOM_ACTION = r"""async ({action, channel, room, image, expectedPath}, counts) 
     // The room witness is a typed path in the rendered bubble, not whether its
     // download button happens to be transparent while the mouse is away.
     verifiedLinks++;
-    if (photoAction && !url.search && !url.hash &&
+    const queryMatches = queryTrial ? Boolean(url.search) && url.href.length <= 8192 : !url.search;
+    if (photoAction && queryMatches && !url.hash &&
         !bubble.querySelector('.box_package, .link_pic_temp') &&
         bubble.querySelectorAll('a.link_pic').length === 1 &&
         bubble.querySelectorAll('a.btn_save').length === 1 &&
         bubble.querySelectorAll('a.link_pic img.thumb_g').length === 1) {
       links.push({link, path:url.pathname, preview:bubble.querySelector('a.link_pic')});
-      if (exact) {
+      if (counts && exact) {
         counts.qualified++;
         if (visible(link)) counts.visible++;
       }
@@ -181,7 +190,7 @@ _ROOM_ACTION = r"""async ({action, channel, room, image, expectedPath}, counts) 
   } else if (photoAction) {
     if (allMenus.length !== 0) return 'MENU_STATE';
     const found = links.filter(entry => entry.path === image);
-    if (found.length !== 1) return 'CONTROL_NOT_FOUND';
+    if (found.length !== 1 || (queryTrial && queryPathMatches !== 1)) return 'CONTROL_NOT_FOUND';
     if (action === 'OBSERVE_IMAGE') {
       const {link, preview} = found[0];
       if (counts) counts.thumbnail_hit = visible(preview) && Boolean(hitCenter(preview));
@@ -255,6 +264,27 @@ _ROOM_ACTION = r"""async ({action, channel, room, image, expectedPath}, counts) 
     }
     return [...urls].filter(url => !usedElsewhere.has(url));
   };
+  if (queryTrial) {
+    if (action !== 'DOWNLOAD_IMAGE' || !globalThis.crypto?.subtle) return 'UNAVAILABLE';
+    const attribute = target.getAttribute('href');
+    const original = target.href;
+    const requested = new URL(original);
+    if (queryTrial === 'STRIPPED') requested.search = '';
+    // Test only the verified anchor, in the same synchronous guard/click. If a
+    // page handler ignores href, the actual request proof will reject the trial.
+    if (queryTrial === 'STRIPPED') target.setAttribute('href', requested.href);
+    try { target.click(); }
+    finally {
+      if (queryTrial === 'STRIPPED' && target.getAttribute('href') === requested.href)
+        target.setAttribute('href', attribute);
+    }
+    const encoder = new TextEncoder();
+    const hashes = await Promise.all([original, requested.href].map(async url => {
+      const hash = await crypto.subtle.digest('SHA-256', encoder.encode(url));
+      return Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('');
+    }));
+    return ['PHOTO_QUERY_CLICK', ...hashes];
+  }
   const observed = photoUrls();
   const path = location.pathname;
   // Select and activate the same DOM node atomically; no mouse coordinate fallback.
@@ -325,6 +355,7 @@ async def activate_room_read_action(
     image_path: str | None = None,
     expected_path: str | None = None,
     photo_observer: PhotoObserver | None = None,
+    query_trial: PhotoQueryVariant | None = None,
 ) -> RoomReadActivation:
     """Run one fixed interaction and return ephemeral selected-photo evidence."""
     if (
@@ -335,6 +366,14 @@ async def activate_room_read_action(
         or _KEY.fullmatch(room_key) is None
         or (action in _PHOTO_ACTIONS) != (image_path is not None)
         or (photo_observer is not None and action not in _PHOTO_ACTIONS)
+        or (
+            query_trial is not None
+            and (
+                not isinstance(query_trial, PhotoQueryVariant)
+                or action not in {RoomReadAction.PREPARE_IMAGE, RoomReadAction.DOWNLOAD_IMAGE}
+                or photo_observer is not None
+            )
+        )
         or (
             image_path is not None
             and (not isinstance(image_path, str) or _IMAGE.fullmatch(image_path) is None)
@@ -351,6 +390,8 @@ async def activate_room_read_action(
         arguments["expectedPath"] = expected_path
     if photo_observer is not None:
         arguments["observePhoto"] = True
+    if query_trial is not None:
+        arguments["queryTrial"] = query_trial.value
     try:
         response = await asyncio.wait_for(
             page.evaluate(
@@ -394,6 +435,16 @@ async def activate_room_read_action(
             raise BrowserRuntimeError("KAKAO_ROOM_READ_ACTION_UNCERTAIN")
     if (
         action is RoomReadAction.DOWNLOAD_IMAGE
+        and query_trial is not None
+        and isinstance(response, list)
+        and len(response) == 3
+        and response[0] == "PHOTO_QUERY_CLICK"
+        and all(isinstance(value, str) and _SHA256_HEX.fullmatch(value) for value in response[1:])
+    ):
+        return RoomReadActivation(True, query_trial_hashes=(response[1], response[2]))
+    if (
+        action is RoomReadAction.DOWNLOAD_IMAGE
+        and query_trial is None
         and isinstance(response, list)
         and 1 <= len(response) <= 2
         and all(isinstance(value, str) and _SHA256_HEX.fullmatch(value) for value in response)

@@ -24,7 +24,12 @@ from .manual_observation import (
 )
 from .photo_control_probe import PhotoObserver
 from .profile import BrowserRuntimeError
-from .room_read_actions import RoomReadAction, RoomReadActionRefused, activate_room_read_action
+from .room_read_actions import (
+    PhotoQueryVariant,
+    RoomReadAction,
+    RoomReadActionRefused,
+    activate_room_read_action,
+)
 
 _EVENT_SECONDS = 8
 _TRANSFER_SECONDS = 60
@@ -50,6 +55,7 @@ class RoomTransfer:
     payload: DownloadedFile
     document: ManualDocument | None = field(repr=False)
     photo_target_verified: bool = True
+    trial_original_url_hash: str | None = field(default=None, repr=False)
 
 
 class CompletedUnassociatedPhoto(BrowserRuntimeError):
@@ -93,6 +99,7 @@ async def receive_room_transfer(
     limit: int = 32 * 1024 * 1024,
     retain_unassociated_photo: bool = False,
     photo_observer: PhotoObserver | None = None,
+    query_trial: PhotoQueryVariant | None = None,
 ) -> RoomTransfer:
     """Use an exclusively owned page, one action, and one prevalidated attempt location.
 
@@ -101,13 +108,17 @@ async def receive_room_transfer(
     """
     if action is not RoomReadAction.EXPORT_CSV and action is not RoomReadAction.DOWNLOAD_IMAGE:
         raise BrowserRuntimeError("KAKAO_ROOM_READ_ACTION_INVALID")
+    if query_trial is not None and action is not RoomReadAction.DOWNLOAD_IMAGE:
+        raise BrowserRuntimeError("KAKAO_ROOM_READ_ACTION_INVALID")
     path = download_page_path(page)
     if path is None or (expected_path is not None and path != expected_path):
         raise BrowserRuntimeError("KAKAO_ROOM_READ_ACTION_UNAVAILABLE")
     reserve_download_payload(incoming, destination)
     origins = DownloadRequestOrigins()
     loop = asyncio.get_running_loop()
-    received: asyncio.Future[tuple[BrowserDownload, _TransferMatch]] = loop.create_future()
+    received: asyncio.Future[tuple[BrowserDownload, _TransferMatch, bytes | None]] = (
+        loop.create_future()
+    )
     duplicates = closed = False
     image = action is RoomReadAction.DOWNLOAD_IMAGE
 
@@ -123,6 +134,7 @@ async def receive_room_transfer(
             duplicates = True
             return
         match = _TransferMatch.UNASSOCIATED
+        source_url_hash = None
         try:
             url, observed_path = download.url, download_page_path(page)
             if isinstance(url, str) and observed_path == path:
@@ -130,6 +142,7 @@ async def receive_room_transfer(
                     origin = origins.resolve("one-room", url, page_path=path)
                     if origin.target is not None and origin.target.path == image_path:
                         match = _TransferMatch.VERIFIED
+                        source_url_hash = origin.source_url_hash
                     elif (
                         origin.code is OriginCode.INITIAL_PHOTO_REQUEST_NOT_OBSERVED
                         and urlsplit(url).hostname == "k.kakaocdn.net"
@@ -139,7 +152,7 @@ async def receive_room_transfer(
                     match = _TransferMatch.VERIFIED
         except Exception:
             pass  # Missing SDK metadata is an unassociated transfer.
-        received.set_result((download, match))
+        received.set_result((download, match, source_url_hash))
 
     listeners: list[tuple[str, Callable[..., None]]] = []
     committed = False
@@ -156,13 +169,28 @@ async def receive_room_transfer(
                 image_path=image_path,
                 expected_path=expected_path,
                 photo_observer=photo_observer,
+                query_trial=query_trial,
             )
         except RoomReadActionRefused as error:
             if image and not received.done() and download_page_path(page) == path:
                 raise RefusedPhotoAction(error.code, guard=error.guard) from None
             raise
         try:
-            download, match = await asyncio.wait_for(asyncio.shield(received), _EVENT_SECONDS)
+            download, match, source_url_hash = await asyncio.wait_for(
+                asyncio.shield(received), _EVENT_SECONDS
+            )
+            trial_original = None
+            if query_trial is not None:
+                hashes = activation.query_trial_hashes
+                if (
+                    not hashes
+                    or match is not _TransferMatch.VERIFIED
+                    or source_url_hash is None
+                    or source_url_hash.hex() != hashes[1]
+                    or (hashes[0] == hashes[1]) != (query_trial is PhotoQueryVariant.ORIGINAL)
+                ):
+                    raise BrowserRuntimeError("KAKAO_ROOM_QUERY_REQUEST_UNPROVEN")
+                trial_original = hashes[0]
             if duplicates or match is _TransferMatch.UNASSOCIATED:
                 raise BrowserRuntimeError("KAKAO_ROOM_TRANSFER_UNASSOCIATED")
             if (
@@ -195,7 +223,10 @@ async def receive_room_transfer(
         )
         committed = True
         return RoomTransfer(
-            payload, document, photo_target_verified=match is _TransferMatch.VERIFIED
+            payload,
+            document,
+            photo_target_verified=match is _TransferMatch.VERIFIED,
+            trial_original_url_hash=trial_original,
         )
     finally:
         closed = True

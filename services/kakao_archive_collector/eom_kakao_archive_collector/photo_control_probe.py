@@ -104,10 +104,10 @@ class PhotoProbeArm(FrozenModel):
         return True
 
 
-def read_photo_probe_arm() -> PhotoProbeArm | None:
+def read_photo_probe_arm(path: Path = ARM_PATH) -> PhotoProbeArm | None:
     try:
         raw = read_protected(
-            ARM_PATH, uid=0, limit=1024, allowed_uids=frozenset({0}), required_mode=0o644
+            path, uid=0, limit=1024, allowed_uids=frozenset({0}), required_mode=0o644
         )
     except FileNotFoundError:
         return None

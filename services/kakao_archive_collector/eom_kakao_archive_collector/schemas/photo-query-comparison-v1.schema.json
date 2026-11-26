@@ -1,0 +1,106 @@
+{
+  "$id": "eom://schemas/kakao-archive/photo-query-comparison/1.0",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "kakao-photo-query-comparison/1.0"
+    },
+    "operation_id": {
+      "type": "string",
+      "pattern": "^kakaosupervised_[a-f0-9]{32}$"
+    },
+    "command_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "stripped": {
+      "$ref": "#/$defs/variant"
+    },
+    "original": {
+      "$ref": "#/$defs/variant"
+    },
+    "decision": {
+      "enum": [
+        "STRIP_VERIFIED_IDENTICAL",
+        "PRESERVE_ORIGINAL"
+      ]
+    },
+    "control_restored": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema_version",
+    "operation_id",
+    "command_sha256",
+    "stripped",
+    "original",
+    "decision",
+    "control_restored"
+  ],
+  "$defs": {
+    "variant": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "NOT_ATTEMPTED",
+            "STARTED_UNCONFIRMED",
+            "GUARD_REFUSED",
+            "REQUEST_NOT_PROVEN",
+            "NOT_IMAGE",
+            "VERIFIED"
+          ]
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 33554432
+        },
+        "content_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "VERIFIED"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "size_bytes",
+              "content_sha256"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "size_bytes"
+                  ]
+                },
+                {
+                  "required": [
+                    "content_sha256"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}
