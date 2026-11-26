@@ -1,5 +1,19 @@
 # KakaoTalk 구현 체크포인트
 
+## 한 장 사진 버튼 진단 수집기 설치 — 2026-11-26 03:05 UTC
+
+- `f8af7140`의 collector wheel만 운영에 설치했다. 설치 SHA-256은
+  `b37db4535fd26f19d12b09adc10424c10677c64bb55b6917a8b26d77a50bb5fb`이며 기존
+  wheel과 동일 driver SHA를 검증했다. 영수증은
+  `/var/lib/eom-kakao-photo-probe-release-f8af7140/installed.json`에 보존했다.
+- 기존 브라우저·원격 프로세스와 소켓이 없는 상태에서 설치했다. 서비스 계정으로 새
+  진단 schema·기존 명령 schema를 확인했다. Studio HTTPS 준비, 라이브 자산 일치,
+  비로그인 조회 401을 확인했으며 API·Web·Catalog·INDEX·QUERY의 실행은 그대로다.
+- **미지정·미실증**: 대상 방·실행을 아직 지정하지 않았고 카카오 창을 열거나 자료를
+  수집하지 않았다. 새 MANUAL 창에서 사용자가 로그인하고 대상 등록 방을 연 뒤,
+  정확한 실행의 첫 수집에만 [단일 사진 실험](../architecture/KAKAO_SUPERVISED_ROOM_READ.md#운영에서-한-번-실행하는-절차)을 지정한다.
+  지정 확인 전에는 새 수집 버튼을 누르지 않는다.
+
 ## 같은 방의 사진 다운로드 버튼 드러내기 — 2026-11-24 16:46 UTC
 
 - `b357e6a4`는 버튼이 가려진 사진에서 방·경로와 일치하는 단일 썸네일을 확인한 뒤
