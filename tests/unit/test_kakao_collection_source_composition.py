@@ -61,7 +61,8 @@ def test_explicit_invalid_configuration_is_not_silently_disabled(change):
         composition.build_configured_kakao_collection_attempts(Mock(), environment() | change)
 
 
-def test_exact_configuration_uses_existing_owner_and_does_not_launch(monkeypatch):
+@pytest.mark.parametrize("archive_enabled", [False, True])
+def test_exact_configuration_uses_existing_owner_and_does_not_launch(monkeypatch, archive_enabled):
     from eom_catalog_service import artifacts, kakao_collection_attempt_service
 
     engine, store, owner = Mock(), Mock(), Mock()
@@ -71,13 +72,20 @@ def test_exact_configuration_uses_existing_owner_and_does_not_launch(monkeypatch
     monkeypatch.setattr(
         kakao_collection_attempt_service, "KakaoCollectionAttemptService", make_owner
     )
-    assert composition.build_configured_kakao_collection_attempts(engine, environment()) is owner
+    recorder = Mock() if archive_enabled else None
+    assert (
+        composition.build_configured_kakao_collection_attempts(
+            engine, environment(), record_student_archive=recorder
+        )
+        is owner
+    )
     make_store.assert_called_once_with(engine)
     make_owner.assert_called_once_with(
         engine,
         artifacts=store,
         profile_id=environment()["EOM_KAKAO_PROFILE_ID"],
         adapter_release_sha256=environment()["EOM_KAKAO_COLLECTION_ADAPTER_SHA256"],
+        record_student_archive=recorder,
     )
     assert owner.mock_calls == [] and store.mock_calls == [] and engine.mock_calls == []
 

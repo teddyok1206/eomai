@@ -19,11 +19,14 @@ if TYPE_CHECKING:
 
     from .kakao_capture_proposal import RoomCaptureDocuments
     from .kakao_collection_attempt_service import KakaoCollectionAttemptService
-    from .kakao_source_service import AcceptedKakaoSource
+    from .kakao_source_service import AcceptedKakaoSource, StudentArchiveUpdateRecorder
 
 
 def build_configured_kakao_collection_attempts(
-    engine: Engine, environment: Mapping[str, str]
+    engine: Engine,
+    environment: Mapping[str, str],
+    *,
+    record_student_archive: StudentArchiveUpdateRecorder | None = None,
 ) -> KakaoCollectionAttemptService | None:
     """Compose an exact admission owner, without launching or admitting any work."""
     key = "EOM_KAKAO_COLLECTION_ADAPTER_SHA256"
@@ -44,6 +47,7 @@ def build_configured_kakao_collection_attempts(
         artifacts=CatalogArtifactService(engine),
         profile_id=profile,
         adapter_release_sha256=adapter,
+        record_student_archive=record_student_archive,
     )
 
 

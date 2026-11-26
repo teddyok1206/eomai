@@ -85,7 +85,11 @@ from .kakao_source_models import (
     KakaoSourceRevisionRecord,
 )
 from .kakao_source_pointers import validate_source_pointer_metadata_batch
-from .kakao_source_service import AcceptedKakaoSource, KakaoSourceService
+from .kakao_source_service import (
+    AcceptedKakaoSource,
+    KakaoSourceService,
+    StudentArchiveUpdateRecorder,
+)
 
 _INVALID = "KAKAO_ARCHIVE_CAPTURE_EVIDENCE_INVALID"
 type CaptureSourcePrincipal = ActorContext | KakaoCollectionSourceAccess
@@ -162,12 +166,16 @@ class KakaoCollectionAttemptService:
         artifacts: CatalogArtifactService,
         profile_id: str,
         adapter_release_sha256: str,
+        record_student_archive: StudentArchiveUpdateRecorder | None = None,
     ) -> None:
         self._sessions = build_session_factory(engine)
         self.artifacts = artifacts
         self.profile_id, self.adapter_sha256 = profile_id, adapter_release_sha256
         self._sources = KakaoSourceService(
-            engine, artifacts=artifacts, authorize_capture=self.authorize_source
+            engine,
+            artifacts=artifacts,
+            authorize_capture=self.authorize_source,
+            record_student_archive=record_student_archive,
         )
 
     @property

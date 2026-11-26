@@ -1,4 +1,4 @@
-"""Three small source records; bodies and occurrence maps remain immutable Artifacts."""
+"""Kakao source admission and archive obligations; content remains in immutable Artifacts."""
 
 from datetime import datetime
 
@@ -8,9 +8,11 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -194,3 +196,73 @@ class KakaoSourceRevisionRecord(Base):
     row_count: Mapped[int] = mapped_column(Integer, nullable=False)
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class KakaoStudentArchiveUpdateRecord(Base):
+    """Exactly one retryable projection obligation per accepted, mapped source."""
+
+    __tablename__ = "kakao_student_archive_updates"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["room_id", "source_revision_id"],
+            ["kakao_source_revisions.room_id", "kakao_source_revisions.source_revision_id"],
+            name="fk_kakao_archive_update_source",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["room_id", "mapping_revision_id"],
+            [
+                "kakao_room_mapping_revisions.room_id",
+                "kakao_room_mapping_revisions.mapping_revision_id",
+            ],
+            name="fk_kakao_archive_update_mapping",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["student_id", "label_revision_id"],
+            [
+                "kakao_student_display_revisions.student_id",
+                "kakao_student_display_revisions.display_revision_id",
+            ],
+            name="fk_kakao_archive_update_student",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "attempt_count BETWEEN 0 AND 32767 AND "
+            "(last_error IS NULL OR last_error ~ '^[A-Z][A-Z0-9_]{2,95}$')",
+            name="ck_kakao_archive_update_attempt",
+        ),
+        CheckConstraint(
+            "(state = 'PENDING' AND next_attempt_at IS NOT NULL AND completed_at IS NULL) OR "
+            "(state = 'PUBLISHED' AND next_attempt_at IS NULL AND completed_at IS NOT NULL "
+            "AND last_error IS NULL) OR "
+            "(state = 'WITHHELD' AND next_attempt_at IS NULL AND completed_at IS NOT NULL "
+            "AND last_error IS NOT NULL)",
+            name="ck_kakao_archive_update_state",
+        ),
+        Index(
+            "ix_kakao_archive_update_due",
+            "next_attempt_at",
+            "source_revision_id",
+            postgresql_where=text("state = 'PENDING'"),
+        ),
+        Index(
+            "ix_kakao_archive_update_student_pending",
+            "student_id",
+            "created_at",
+            "source_revision_id",
+            postgresql_where=text("state = 'PENDING'"),
+        ),
+    )
+
+    source_revision_id: Mapped[str] = mapped_column(String(47), primary_key=True)
+    room_id: Mapped[str] = mapped_column(String(42), nullable=False)
+    mapping_revision_id: Mapped[str] = mapped_column(String(48), nullable=False)
+    student_id: Mapped[str] = mapped_column(String(45), nullable=False)
+    label_revision_id: Mapped[str] = mapped_column(String(48), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(String(96))

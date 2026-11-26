@@ -66,6 +66,10 @@ from eom_catalog_service.kakao_manual_composition import build_kakao_manual_runt
 from eom_catalog_service.kakao_question_composition import build_kakao_question_application
 from eom_catalog_service.kakao_room_service import KakaoRoomService
 from eom_catalog_service.kakao_roster_composition import build_configured_kakao_roster
+from eom_catalog_service.kakao_student_archive_composition import (
+    build_student_archive_projection,
+    student_archive_recorder,
+)
 from eom_catalog_service.kakao_student_service import KakaoStudentService
 from eom_catalog_service.kakao_supervised_service import build_kakao_supervised_service
 from eom_catalog_service.knowledge_analysis_batch_models import (
@@ -212,6 +216,7 @@ def serve() -> int:
     thread: threading.Thread | None = None
     manual_thread: threading.Thread | None = None
     collection_thread: threading.Thread | None = None
+    student_archive_thread: threading.Thread | None = None
     pdf_thread: threading.Thread | None = None
     concept_thread: threading.Thread | None = None
     stopping = threading.Event()
@@ -343,7 +348,15 @@ def serve() -> int:
             engine, profile=CHOICE_LAYOUT_OFFICE_PROFILE
         )
         manual = build_kakao_manual_runtime(engine, os.environ)
-        collection_attempts = build_configured_kakao_collection_attempts(engine, os.environ)
+        archive_recorder = student_archive_recorder(os.environ)
+        collection_attempts = build_configured_kakao_collection_attempts(
+            engine, os.environ, record_student_archive=archive_recorder
+        )
+        archive_projection = (
+            build_student_archive_projection(engine, collection_attempts)
+            if archive_recorder is not None
+            else None
+        )
         supervised = build_kakao_supervised_service(
             engine, os.environ, manual=manual, attempts=collection_attempts
         )
@@ -463,6 +476,25 @@ def serve() -> int:
                 target=advance_collection, name="eom-kakao-collection", daemon=True
             )
             collection_thread.start()
+        if archive_projection is not None:
+            student_archive = archive_projection
+
+            def advance_student_archive() -> None:
+                previous = "IDLE"
+                progress: str
+                while not stopping.wait(timeout=2):
+                    try:
+                        progress = student_archive.advance_once()
+                    except Exception:
+                        progress = "ERROR"
+                    if progress in {"RETRY", "WITHHELD", "ERROR"} and progress != previous:
+                        print("KAKAO_STUDENT_ARCHIVE_RECONCILIATION_REQUIRED", flush=True)
+                    previous = progress
+
+            student_archive_thread = threading.Thread(
+                target=advance_student_archive, name="eom-kakao-student-archive", daemon=True
+            )
+            student_archive_thread.start()
         if questions.concept_coordinator is not None:
             concept_coordinator = questions.concept_coordinator
 
@@ -545,6 +577,8 @@ def serve() -> int:
             manual_thread.join(timeout=5)
         if collection_thread is not None:
             collection_thread.join(timeout=25)  # The fixed startup adapter itself is bounded.
+        if student_archive_thread is not None:
+            student_archive_thread.join(timeout=5)
         if pdf_thread is not None:
             pdf_thread.join(timeout=5)
         if concept_thread is not None:

@@ -5,7 +5,7 @@ import re
 import stat
 import unicodedata
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager, suppress
+from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from fcntl import LOCK_EX, flock
 from hashlib import sha256
 from pathlib import Path
@@ -16,6 +16,7 @@ from eom_catalog_contracts.kakao_student_archive import (
     CSV_MAX_BYTES,
     KakaoStudentArchiveManifest,
     KakaoStudentArchivePhoto,
+    KakaoStudentArchiveRoomPin,
     StudentArchiveView,
 )
 from eom_identifiers import canonical_json_bytes, sha256_bytes
@@ -25,6 +26,7 @@ _CSV = "대화.csv"
 _PHOTOS = "사진"
 _MANIFEST = "manifest.json"
 _PENDING = ".pending-manifest.json"
+_PENDING_CSV = ".pending-conversation.csv"
 _LOCK = ".archive.lock"
 _MANIFEST_LIMIT = 16 * 1024 * 1024
 _FLAGS = os.O_NOFOLLOW | os.O_CLOEXEC
@@ -125,7 +127,8 @@ def _directory(parent: int, name: str, *, create: bool) -> Iterator[int]:
         os.close(descriptor)
 
 
-def _atomic_file(directory: int, name: str, write: Callable[[BinaryIO], None]) -> None:
+@contextmanager
+def _staged_file(directory: int, write: Callable[[BinaryIO], None]) -> Iterator[str]:
     staged = ".stage-" + uuid4().hex
     descriptor = os.open(
         staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _FLAGS, 0o640, dir_fd=directory
@@ -135,11 +138,16 @@ def _atomic_file(directory: int, name: str, write: Callable[[BinaryIO], None]) -
             write(stream)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(staged, name, src_dir_fd=directory, dst_dir_fd=directory)
-        os.fsync(directory)
+        yield staged
     finally:
         with suppress(FileNotFoundError):
             os.unlink(staged, dir_fd=directory)
+
+
+def _atomic_file(directory: int, name: str, write: Callable[[BinaryIO], None]) -> None:
+    with _staged_file(directory, write) as staged:
+        os.replace(staged, name, src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
 
 
 def _write_bytes(directory: int, name: str, payload: bytes) -> None:
@@ -153,10 +161,15 @@ def _photo_name(photo: KakaoStudentArchivePhoto) -> str:
     return photo.original.sha256.removeprefix("sha256:") + "." + _SUFFIX[photo.original.media_type]
 
 
-def _add_photo(directory: int, photo: KakaoStudentArchivePhoto, reader: OpenArchivePhoto) -> None:
+@contextmanager
+def _stage_photo(
+    directory: int, photo: KakaoStudentArchivePhoto, reader: OpenArchivePhoto
+) -> Iterator[tuple[str, str] | None]:
     name, size, digest = _photo_name(photo), photo.byte_count, photo.original.sha256
     if _matches(directory, name, size, digest):
-        return  # This exact file was already published, possibly in an interrupted attempt.
+        # Exact bytes may have been promoted by an interrupted attempt.
+        yield None
+        return
     try:
         os.stat(name, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
@@ -175,7 +188,8 @@ def _add_photo(directory: int, photo: KakaoStudentArchivePhoto, reader: OpenArch
             if remaining or source.read(1) or "sha256:" + checksum.hexdigest() != digest:
                 raise ValueError("KAKAO_STUDENT_ARCHIVE_PHOTO_HASH_MISMATCH")
 
-    _atomic_file(directory, name, write)
+    with _staged_file(directory, write) as staged:
+        yield staged, name
 
 
 def _successor(
@@ -207,6 +221,22 @@ def _successor(
     if any(new_photos.get(key) != photo for key, photo in old_photos.items()):
         raise ValueError("KAKAO_STUDENT_ARCHIVE_PHOTO_HISTORY_CHANGED")
     return old_photos
+
+
+def _commit_pending(
+    directory: int, manifest: KakaoStudentArchiveManifest, authorize: Callable[[], None]
+) -> None:
+    size, digest = manifest.csv.byte_count, manifest.csv.sha256
+    if _matches(directory, _PENDING_CSV, size, digest):
+        authorize()
+        os.replace(_PENDING_CSV, _CSV, src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
+    elif _matches(directory, _CSV, size, digest):
+        authorize()
+    else:
+        raise ValueError("KAKAO_STUDENT_ARCHIVE_PENDING_CSV_INVALID")
+    os.replace(_PENDING, _MANIFEST, src_dir_fd=directory, dst_dir_fd=directory)
+    os.fsync(directory)
 
 
 class KakaoStudentArchivePublisher:
@@ -299,15 +329,68 @@ class KakaoStudentArchivePublisher:
                     os.fsync(directory)
                 return
             previous_photos = _successor(current, proposed)
-            if current is not None and pending is None:
+            if pending is not None:
+                _commit_pending(directory, pending, authorize)
+                return
+            if current is not None:
                 _read_csv(directory, current)
-            with _directory(directory, _PHOTOS, create=True) as photos:
+            with _directory(directory, _PHOTOS, create=True) as photos, ExitStack() as staged:
+                promotions: list[tuple[str, str]] = []
                 for photo in proposed.photos:
                     if photo.original.sha256 not in previous_photos:
-                        _add_photo(photos, photo, self._open_original)
+                        prepared = staged.enter_context(
+                            _stage_photo(photos, photo, self._open_original)
+                        )
+                        if prepared is not None:
+                            promotions.append(prepared)
+                # Never publish the final photo names on the basis of a permission
+                # check from before opening and verifying the originals.
+                authorize()
+                for temporary, name in promotions:
+                    os.replace(temporary, name, src_dir_fd=photos, dst_dir_fd=photos)
+                if promotions:
+                    os.fsync(photos)
             authorize()
-            if pending is None:
-                _write_bytes(directory, _PENDING, raw)
-            _write_bytes(directory, _CSV, view.csv)
-            os.replace(_PENDING, _MANIFEST, src_dir_fd=directory, dst_dir_fd=directory)
-            os.fsync(directory)
+            _write_bytes(directory, _PENDING_CSV, view.csv)
+            _write_bytes(directory, _PENDING, raw)
+            _commit_pending(directory, proposed, authorize)
+
+    def recover_pending(
+        self,
+        student_id: str,
+        initial_display_name: str,
+        *,
+        label_revision_id: str,
+        room: KakaoStudentArchiveRoomPin,
+        authorize: Callable[[], None],
+    ) -> bool:
+        """Finish an exact previously prepared generation, with no re-download or re-plan."""
+        authorize()
+        name = student_archive_folder(student_id, initial_display_name)
+        try:
+            with self._folder(name, create=False) as directory:
+                pending = _manifest(directory, _PENDING)
+                if pending is None:
+                    return False
+                current = _manifest(directory, _MANIFEST)
+                _successor(current, pending)
+                expected = {pin.room_id: pin for pin in (() if current is None else current.rooms)}
+                updated = next((pin for pin in pending.rooms if pin.room_id == room.room_id), None)
+                if (
+                    (pending.student_id, pending.label_revision_id)
+                    != (student_id, label_revision_id)
+                    or updated is None
+                    or updated != room.model_copy(update={"coverage": updated.coverage})
+                    or expected.get(room.room_id) == updated
+                ):
+                    raise ValueError("KAKAO_STUDENT_ARCHIVE_RECOVERY_SCOPE_MISMATCH")
+                expected[room.room_id] = updated
+                if tuple(expected[key] for key in sorted(expected)) != pending.rooms:
+                    raise ValueError("KAKAO_STUDENT_ARCHIVE_RECOVERY_SCOPE_MISMATCH")
+                _commit_pending(directory, pending, authorize)
+                return True
+        except FileNotFoundError:
+            folder = self._root / name
+            if folder.exists() or folder.is_symlink():
+                raise ValueError("KAKAO_STUDENT_ARCHIVE_FILE_MISSING") from None
+            return False

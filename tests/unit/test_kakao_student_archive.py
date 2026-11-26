@@ -1,11 +1,13 @@
 """One private, recoverable NAS view; fixtures never open the mounted NAS."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from importlib.resources import files
 from io import BytesIO
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import Mock
 
 import pytest
@@ -204,6 +206,23 @@ def test_stable_private_folder_and_atomic_photo_append(storage):
     assert archive.student_archive_folder(marker("kakaostudent", 55), NAME) != folder.name
 
 
+def test_duplicate_publication_from_two_callers_commits_only_one_photo(storage):
+    writer, reads, folder = storage
+    desired = view(1, FIRST)
+    start = Barrier(2)
+
+    def run():
+        start.wait(timeout=5)
+        writer.publish(desired, NAME, authorize=lambda: None)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        pending = tuple(executor.submit(run) for _ in range(2))
+        for completed in pending:
+            completed.result(timeout=10)
+    assert writer.read_current(STUDENT_ID, NAME, authorize=lambda: None) == desired
+    assert reads == [sha256_bytes(FIRST)] and len(list((folder / "사진").iterdir())) == 1
+
+
 def test_crash_after_csv_swap_replays_exact_generation_without_recopies(storage, monkeypatch):
     writer, reads, folder = storage
     allowed = Mock()
@@ -230,6 +249,33 @@ def test_crash_after_csv_swap_replays_exact_generation_without_recopies(storage,
     assert reads == [sha256_bytes(FIRST), sha256_bytes(SECOND)]
 
 
+def test_recover_prepared_exact_update_and_preserve_csv_before_swap(storage, monkeypatch):
+    writer, reads, folder = storage
+    allowed = Mock()
+    existing, desired, unrelated = view(1, FIRST), view(2, FIRST, SECOND), view(3, FIRST, SECOND)
+    writer.publish(existing, NAME, authorize=allowed)
+    original = archive.os.replace
+
+    def interrupt(actual, destination, **kwargs):
+        if destination == "대화.csv":
+            raise OSError("synthetic interruption before CSV rename")
+        return original(actual, destination, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(archive.os, "replace", interrupt)
+        with pytest.raises(OSError, match="synthetic interruption"):
+            writer.publish(desired, NAME, authorize=allowed)
+    assert (folder / "대화.csv").read_bytes() == existing.csv
+    keyword = {"label_revision_id": LABEL_ID, "authorize": allowed}
+    with pytest.raises(ValueError, match="RECOVERY_SCOPE_MISMATCH"):
+        writer.recover_pending(STUDENT_ID, NAME, room=unrelated.manifest.rooms[0], **keyword)
+    assert (folder / "대화.csv").read_bytes() == existing.csv
+    assert writer.recover_pending(STUDENT_ID, NAME, room=desired.manifest.rooms[0], **keyword)
+    assert not writer.recover_pending(STUDENT_ID, NAME, room=desired.manifest.rooms[0], **keyword)
+    assert writer.read_current(STUDENT_ID, NAME, authorize=allowed) == desired
+    assert reads == [sha256_bytes(FIRST), sha256_bytes(SECOND)]
+
+
 def test_permission_refusal_and_link_escape_never_touch_outside_student(storage, tmp_path):
     writer, reads, folder = storage
     denied = Mock(side_effect=PermissionError("synthetic access denied"))
@@ -242,3 +288,18 @@ def test_permission_refusal_and_link_escape_never_touch_outside_student(storage,
     with pytest.raises(OSError):
         writer.publish(view(1, FIRST), NAME, authorize=Mock())
     assert list(different.iterdir()) == [] and reads == []
+
+
+def test_late_revocation_during_photo_copy_leaves_earlier_publication_unchanged(storage):
+    writer, reads, folder = storage
+    original, desired = view(1, FIRST), view(2, FIRST, SECOND)
+    writer.publish(original, NAME, authorize=lambda: None)
+
+    def checked_now():
+        if len(reads) == 2:
+            raise PermissionError("synthetic late revocation")
+
+    with pytest.raises(PermissionError, match="late revocation"):
+        writer.publish(desired, NAME, authorize=checked_now)
+    assert writer.read_current(STUDENT_ID, NAME, authorize=lambda: None) == original
+    assert {item.read_bytes() for item in (folder / "사진").iterdir()} == {FIRST}

@@ -22,6 +22,11 @@ Studio에서 편집 후 PDF를 받으며 질문1쪽 뒤에 필요한 개념 쪽�
 학생별 NAS 보관·공유 슬롯 보고서 초안·조교 명부는
 [학생별 보관과 보고서 설계](../architecture/KAKAO_STUDENT_ARCHIVE_REPORTS.md)를 따른다.
 보관 manifest/CSV/파일 발행 모듈은 파생 열람 뷰만 만들며 원본 소스/학생 권한을 만들지 않는다.
+`kakao_student_archive_updates.py`는 source 채택의 같은 transaction에 현재 학생–방
+매핑과 최초 표시 이름에 대한 정확한 갱신 의무를 저장한다. `kakao_student_archive_projection.py`는
+같은 capture 권한으로만 검증된 원본을 열고, Orchestrator의 `kakao_student_archive.py`가
+준비된 generation을 공개하거나 복구한다. NAS 장애는 기존 수집 상태나 원본을 재실행하지
+않으며, DB0102와 설치 전용 `PRIVATE_NAS` 모드 없이는 실행되지 않는다.
 학교·연락처 DTO는 기존 학생 이름·표시 revision 계약과 별도이며, 연락처는 보고서 입력이 아니다.
 `KakaoStudentRosterService`는 실제 `Q&A` 역할과 채널 배정을 함께 검사한다. 해당 계정의
 현재 역할이 회수되면 등록 재전송도 허용하지 않는다. 역할 자체는 기존 카카오 원문·원격

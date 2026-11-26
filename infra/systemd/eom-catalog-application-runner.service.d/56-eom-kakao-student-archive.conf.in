@@ -1,0 +1,4 @@
+# Keep this optional until the protected NAS directory, migration and release are verified.
+[Service]
+Environment=EOM_KAKAO_STUDENT_ARCHIVE_MODE=PRIVATE_NAS
+ReadWritePaths=-/mnt/nas/eom/kakao-student-archives
