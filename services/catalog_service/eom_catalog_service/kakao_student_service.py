@@ -67,6 +67,42 @@ def _view(student: KakaoStudentRecord, revision: KakaoStudentDisplayRevisionReco
         raise KakaoArchiveError("KAKAO_ARCHIVE_STORED_STUDENT_INVALID") from None
 
 
+def insert_initial_kakao_student(
+    session: Session,
+    *,
+    owner: str,
+    created_by: str,
+    display_name: str,
+    now: datetime,
+) -> tuple[KakaoStudentRecord, KakaoStudentDisplayRevisionRecord]:
+    """Write the canonical identity in an already authorized directory transaction."""
+    student_id, revision_id = "kakaostudent_" + uuid4().hex, "kakaostudentrev_" + uuid4().hex
+    student = KakaoStudentRecord(
+        student_id=student_id,
+        owner_operator_id=owner,
+        state="ACTIVE",
+        resource_version=1,
+        current_display_revision_id=revision_id,
+        created_at=now,
+    )
+    revision = KakaoStudentDisplayRevisionRecord(
+        display_revision_id=revision_id,
+        student_id=student_id,
+        previous_revision_id=None,
+        revision_number=1,
+        display_name=display_name,
+        state="ACTIVE",
+        sha256=student_display_sha256(display_name, "ACTIVE"),
+        created_at=now,
+        created_by=created_by,
+    )
+    session.add(student)
+    session.flush([student])
+    session.add(revision)
+    session.flush([revision])
+    return student, revision
+
+
 class KakaoStudentService:
     def __init__(self, engine: Engine) -> None:
         self._sessions = build_session_factory(engine)
@@ -169,34 +205,13 @@ class KakaoStudentService:
             replay = self._replay(session, owner, scope, key, digest)
             if replay is not None:
                 return replay
-            now = datetime.now(UTC)
-            student_id, revision_id = (
-                "kakaostudent_" + uuid4().hex,
-                "kakaostudentrev_" + uuid4().hex,
-            )
-            student = KakaoStudentRecord(
-                student_id=student_id,
-                owner_operator_id=owner,
-                state="ACTIVE",
-                resource_version=1,
-                current_display_revision_id=revision_id,
-                created_at=now,
-            )
-            revision = KakaoStudentDisplayRevisionRecord(
-                display_revision_id=revision_id,
-                student_id=student_id,
-                previous_revision_id=None,
-                revision_number=1,
-                display_name=command.display_name,
-                state="ACTIVE",
-                sha256=student_display_sha256(command.display_name, "ACTIVE"),
-                created_at=now,
+            student, revision = insert_initial_kakao_student(
+                session,
+                owner=owner,
                 created_by=owner,
+                display_name=command.display_name,
+                now=datetime.now(UTC),
             )
-            session.add(student)
-            session.flush([student])
-            session.add(revision)
-            session.flush([revision])
             self._record(session, actor, student, revision, scope, key, digest, command.action)
             return KakaoStudentMutation(student=_view(student, revision), replayed=False)
 

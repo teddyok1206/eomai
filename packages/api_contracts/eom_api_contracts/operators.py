@@ -9,7 +9,7 @@ from pydantic import Field, SecretStr, field_validator
 from eom_api_contracts.common import ApiModel, UtcDatetime
 
 OperatorId = Annotated[str, Field(pattern=r"^operator_[0-9a-f]{32}$")]
-OperatorRoleKey = Literal["VIEWER", "AUTHOR", "REVIEWER", "EDITOR", "ADMIN"]
+OperatorRoleKey = Literal["VIEWER", "AUTHOR", "REVIEWER", "EDITOR", "QNA", "ADMIN"]
 
 
 class OperatorView(ApiModel):
@@ -40,7 +40,7 @@ class CreateOperatorRequest(ApiModel):
         pattern=r"^[^\x00-\x1f\x7f]+$",
     )
     temporary_password: SecretStr = Field(min_length=1, max_length=128)
-    initial_roles: tuple[OperatorRoleKey, ...] = Field(min_length=1, max_length=5)
+    initial_roles: tuple[OperatorRoleKey, ...] = Field(min_length=1, max_length=6)
 
     @field_validator("initial_roles")
     @classmethod
@@ -57,7 +57,7 @@ class ReasonRequest(ApiModel):
 
 
 class RoleRevocationRequest(ReasonRequest):
-    role_key: str = Field(pattern=r"^(VIEWER|AUTHOR|REVIEWER|EDITOR|ADMIN)$")
+    role_key: OperatorRoleKey
 
 
 class RoleAssignmentResult(ApiModel):

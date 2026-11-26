@@ -48,7 +48,7 @@ class StudioProblem(WebModel):
     request_id: str = Field(pattern=r"^webreq_[0-9a-f]{24}$")
 
 
-StudioRoleKey = Literal["VIEWER", "AUTHOR", "REVIEWER", "EDITOR", "ADMIN"]
+StudioRoleKey = Literal["VIEWER", "AUTHOR", "REVIEWER", "EDITOR", "QNA", "ADMIN"]
 StudioUsername = Annotated[
     str,
     Field(
@@ -104,7 +104,7 @@ class StudioOperatorCreate(WebModel):
         pattern=r"^[^\x00-\x1f\x7f]+$",
     )
     temporary_password: str = Field(min_length=1, max_length=128)
-    initial_roles: tuple[StudioRoleKey, ...] = Field(min_length=1, max_length=5)
+    initial_roles: tuple[StudioRoleKey, ...] = Field(min_length=1, max_length=6)
     idempotency_key: StudioIdempotencyKey
 
     @field_validator("initial_roles")

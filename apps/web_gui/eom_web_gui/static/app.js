@@ -417,6 +417,7 @@ function roleLabel(value) {
     EDITOR: termLabel("editor_role", "문항 편집자"),
     REVIEWER: termLabel("reviewer_role", "검토자"),
     AUTHOR: termLabel("author_role", "출제자"),
+    QNA: "Q&A",
     VIEWER: termLabel("viewer_role", "조회 사용자"),
   }[value] || "사용자";
 }
@@ -2227,7 +2228,7 @@ async function updateOwnCredentials(event) {
 function operatorRoleChoices(excluded = []) {
   const select = document.createElement("select");
   const excludedRoles = new Set(excluded);
-  for (const role of ["VIEWER", "AUTHOR", "REVIEWER", "EDITOR", "ADMIN"]) {
+  for (const role of ["VIEWER", "AUTHOR", "REVIEWER", "EDITOR", "QNA", "ADMIN"]) {
     if (!excludedRoles.has(role)) select.append(new Option(roleLabel(role), role));
   }
   return select;

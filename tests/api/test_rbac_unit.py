@@ -51,6 +51,15 @@ def test_builtin_role_matrix_is_immutable_and_complete() -> None:
         ROLE_PERMISSIONS[RoleKey.VIEWER] = frozenset()  # type: ignore[index]
 
 
+def test_qna_role_grants_roster_work_without_provider_or_source_access() -> None:
+    assert ROLE_PERMISSIONS[RoleKey.QNA] == {
+        PermissionKey.SYSTEM_READ,
+        PermissionKey.KAKAO_ARCHIVE_QA,
+    }
+    for role in (RoleKey.VIEWER, RoleKey.AUTHOR, RoleKey.REVIEWER, RoleKey.EDITOR):
+        assert PermissionKey.KAKAO_ARCHIVE_QA not in ROLE_PERMISSIONS[role]
+
+
 def test_actor_context_requires_operator_and_api_session() -> None:
     with pytest.raises(ValidationError):
         ActorContext(

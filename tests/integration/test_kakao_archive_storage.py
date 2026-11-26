@@ -754,4 +754,12 @@ def test_bootstrap_migration_and_metadata_match(creative_engine: Engine) -> None
                 PermissionRecord.permission_key.like("kakao_archive:%"),
             )
         ).all()
-        assert len(rows) == 5 and {row[0] for row in rows} == {"ADMIN"}
+        assert {tuple(row) for row in rows} == {
+            ("ADMIN", "kakao_archive:read"),
+            ("ADMIN", "kakao_archive:collect"),
+            ("ADMIN", "kakao_archive:edit"),
+            ("ADMIN", "kakao_archive:export"),
+            ("ADMIN", "kakao_archive:remote"),
+            ("ADMIN", "kakao_archive:qa"),
+            ("QNA", "kakao_archive:qa"),
+        }

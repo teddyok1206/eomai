@@ -71,7 +71,7 @@
         "operator_id": {"type": "string", "pattern": "^operator_[0-9a-f]{32}$"},
         "username": {"type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$"},
         "display_name": {"type": "string", "minLength": 1, "maxLength": 128},
-        "roles": {"type": "array", "uniqueItems": true, "items": {"enum": ["VIEWER", "AUTHOR", "REVIEWER", "EDITOR", "ADMIN"]}},
+        "roles": {"type": "array", "uniqueItems": true, "items": {"enum": ["VIEWER", "AUTHOR", "REVIEWER", "EDITOR", "QNA", "ADMIN"]}},
         "effective_permissions": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
         "session_id": {"type": "string", "pattern": "^apisession_[0-9a-f]{32}$"},
         "authenticated_at": {"type": "string", "format": "date-time"},

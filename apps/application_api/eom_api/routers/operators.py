@@ -62,14 +62,14 @@ def _operator_precondition() -> Iterator[None]:
 def list_operators(
     request: Request,
     status: str | None = Query(default=None, pattern=r"^(ACTIVE|DISABLED)$"),
-    role: str | None = Query(default=None, pattern=r"^(VIEWER|AUTHOR|REVIEWER|EDITOR|ADMIN)$"),
+    role: RoleKey | None = None,
     username_prefix: str | None = Query(default=None, max_length=64),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> ListResponse[OperatorView]:
     projections = request.app.state.services.operators.list_operators(
         limit=limit,
         status=OperatorStatus(status) if status is not None else None,
-        role=RoleKey(role) if role is not None else None,
+        role=role,
         username_prefix=username_prefix,
     )
     values = tuple(_view(value) for value in projections)

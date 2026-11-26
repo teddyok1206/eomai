@@ -11,7 +11,7 @@
       "type": "array",
       "minItems": 5,
       "uniqueItems": true,
-      "items": {"type": "string", "enum": ["VIEWER", "AUTHOR", "REVIEWER", "EDITOR", "ADMIN"]}
+      "items": {"type": "string", "enum": ["VIEWER", "AUTHOR", "REVIEWER", "EDITOR", "QNA", "ADMIN"]}
     },
     "permissions": {
       "type": "array",
@@ -28,10 +28,17 @@
         "AUTHOR": {"$ref": "#/$defs/permissionSet"},
         "REVIEWER": {"$ref": "#/$defs/permissionSet"},
         "EDITOR": {"$ref": "#/$defs/permissionSet"},
+        "QNA": {"$ref": "#/$defs/permissionSet"},
         "ADMIN": {"$ref": "#/$defs/permissionSet"}
       }
     }
   },
+  "allOf": [
+    {
+      "if": {"properties": {"roles": {"contains": {"const": "QNA"}}}},
+      "then": {"properties": {"role_permissions": {"required": ["QNA"]}}}
+    }
+  ],
   "$defs": {
     "permissionSet": {
       "type": "array",

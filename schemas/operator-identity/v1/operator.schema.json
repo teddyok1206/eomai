@@ -30,7 +30,7 @@
     "roles": {
       "type": "array",
       "uniqueItems": true,
-      "items": {"type": "string", "enum": ["VIEWER", "AUTHOR", "REVIEWER", "EDITOR", "ADMIN"]}
+      "items": {"type": "string", "enum": ["VIEWER", "AUTHOR", "REVIEWER", "EDITOR", "QNA", "ADMIN"]}
     },
     "effective_permissions": {
       "type": "array",

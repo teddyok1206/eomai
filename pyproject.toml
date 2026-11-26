@@ -31,6 +31,10 @@ kakao-runtime = [
   # decoder as the PDF worker; PyMuPDF 1.26.7 image_profile has a broken bytes binding.
   "Pillow==11.3.0",
 ]
+kakao-roster = [
+  # Optional Catalog-only authenticated encryption for student contact fields.
+  "cryptography==50.0.2",
+]
 gpu-runtime = [
   # Canonical standalone mutex wheel only in explicitly selected native GPU runtimes.
   "eom-gpu-lease==0.1.0",

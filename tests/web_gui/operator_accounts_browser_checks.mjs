@@ -14,13 +14,16 @@ function section(start, end) {
   return source.slice(first, last);
 }
 const renderer = section("function operatorRoleChoices(", "function operatorMutationBody(");
+const roleLabel = source.match(/function roleLabel\(value\) \{[\s\S]+?\n\}/)?.[0];
+assert.ok(roleLabel);
 const primitives = section("function renderDefinitionList(", "function renderStages(")
   + section("function controlCard(", "function codexSlotCard(")
   + section("function addControlDetail(", "function workerSlotLabel(");
 const fixture = `
 import {hasPermission} from './studio-permissions.js';
 const $ = selector => document.querySelector(selector);
-const roleLabel = role => ({VIEWER:'조회', AUTHOR:'출제', REVIEWER:'검토', EDITOR:'편집', ADMIN:'관리자'}[role] || role);
+const termLabel = (_key, fallback) => fallback;
+${roleLabel}
 const permissions = ['operator:assign_role','operator:revoke_role','operator:disable',
   'operator:enable','operator:revoke_sessions','operator:delete'];
 const state = {operator: {operator_id:'operator_self', effective_permissions:permissions}};
@@ -37,7 +40,7 @@ const revokeOperatorSessions = (...args) => record('sessions', ...args);
 const deleteOperatorAccount = (...args) => record('delete', ...args);
 const accounts = [
  {operator_id:'operator_self', username:'self.fixture', display_name:'현재 관리자', status:'ACTIVE', roles:['ADMIN'], resource_version:11},
- {operator_id:'operator_active', username:'active.fixture', display_name:'여러 역할을 가진 사용자', status:'ACTIVE', roles:['VIEWER','AUTHOR','REVIEWER','EDITOR','ADMIN'], resource_version:23},
+ {operator_id:'operator_active', username:'active.fixture', display_name:'여러 역할을 가진 사용자', status:'ACTIVE', roles:['VIEWER','AUTHOR','REVIEWER','EDITOR','QNA','ADMIN'], resource_version:23},
  {operator_id:'operator_disabled', username:'disabled.fixture', display_name:'정지된 사용자', status:'DISABLED', roles:['VIEWER'], resource_version:37},
 ];
 ${primitives}
@@ -70,7 +73,9 @@ try {
   assert.equal(await cards.nth(0).locator("button, .operator-caution").count(), 0, "no self-administration actions");
   const active = cards.nth(1), disabled = cards.nth(2);
   assert.equal(await active.locator(".operator-role-actions button").isDisabled(), true, "all roles already assigned");
-  assert.equal(await disabled.locator(".operator-role-actions select option").count(), 4);
+  assert.equal(await disabled.locator(".operator-role-actions select option").count(), 5);
+  assert.equal(await disabled.locator('.operator-role-actions option[value="QNA"]').textContent(), 'Q&A');
+  assert.equal(await page.locator('#operator-create-form input[value="QNA"]').isChecked(), false);
   assert.equal(await page.locator(".operator-caution[open]").count(), 0, "caution sections default closed");
   assert.equal(await page.locator(".operator-caution > summary").first().textContent(), "주의가 필요한 작업");
   for (const button of await page.locator("#operator-list .button.danger").all()) {
@@ -85,7 +90,7 @@ try {
   for (const width of [1440, 1024, 390]) {
     await page.setViewportSize({width, height:1100});
     await page.locator(".operator-caution").evaluateAll(nodes => nodes.forEach(node => {node.open = true;}));
-    assert.equal(await active.locator(".operator-role-revocations button").count(), 5);
+    assert.equal(await active.locator(".operator-role-revocations button").count(), 6);
     assert.equal(await active.locator(".operator-security-actions button").count(), 2);
     assert.equal(await active.locator(".operator-delete-action button").count(), 1);
     assert.equal(await disabled.locator(".operator-security-actions button").count(), 1);
@@ -142,7 +147,7 @@ try {
   await page.evaluate(() => {accountFixture.confirmed = true;});
   await active.locator('[data-guide-key="operator:delete"]').click();
   await disabled.locator('[data-guide-key="operator:enable"]').click();
-  await disabled.locator(".operator-role-actions select").selectOption("AUTHOR");
+  await disabled.locator(".operator-role-actions select").selectOption("QNA");
   await disabled.locator('[data-guide-key="operator:assign_role"]').click();
   const calls = await page.evaluate(() => accountFixture.calls);
   assert.deepEqual(calls.map(value => value.operation), ["revoke","disable","sessions","delete","enable","assign"]);
@@ -152,7 +157,7 @@ try {
   assert.equal(calls[1].args[1],"TEST_ONLY layout regression");
   assert.equal(calls[3].args[1],"TEST_ONLY layout regression");
   assert.equal(calls[4].args[0].operator_id,"operator_disabled");
-  assert.equal(calls[5].args[1],"AUTHOR");
+  assert.equal(calls[5].args[1],"QNA");
   assert.match((await page.evaluate(() => accountFixture.confirmations))[0], /여러 역할을 가진 사용자.*영구 삭제/);
 
   await page.evaluate(() => {accountFixture.state.operator.effective_permissions = [];accountFixture.render();});

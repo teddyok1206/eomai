@@ -23,6 +23,7 @@ class RoleKey(StrEnum):
     AUTHOR = "AUTHOR"
     REVIEWER = "REVIEWER"
     EDITOR = "EDITOR"
+    QNA = "QNA"
     ADMIN = "ADMIN"
 
 
@@ -54,6 +55,7 @@ class PermissionKey(StrEnum):
     KAKAO_ARCHIVE_EDIT = "kakao_archive:edit"
     KAKAO_ARCHIVE_EXPORT = "kakao_archive:export"
     KAKAO_ARCHIVE_REMOTE = "kakao_archive:remote"
+    KAKAO_ARCHIVE_QA = "kakao_archive:qa"
     WORKFLOW_READ = "workflow:read"
     WORKFLOW_START = "workflow:start"
     WORKFLOW_APPROVE = "workflow:approve"
@@ -129,6 +131,7 @@ ROLE_PERMISSIONS = MappingProxyType(
             PermissionKey.USAGE_CANCEL_PLAN,
             PermissionKey.USAGE_FULFILL_PLAN,
         },
+        RoleKey.QNA: frozenset({PermissionKey.SYSTEM_READ, PermissionKey.KAKAO_ARCHIVE_QA}),
         RoleKey.ADMIN: frozenset(PermissionKey),
     }
 )

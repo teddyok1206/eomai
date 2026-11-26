@@ -593,7 +593,7 @@ def test_release_migration_wrapper_pins_source_and_database_owner() -> None:
     assert 'MIGRATION_REVISION = "20261010_0051"' in operator
     # Current releases retain independently admitted historical successors;
     # the legacy standalone wrapper still cannot turn into an implicit head upgrade.
-    assert CURRENT_MIGRATION_REVISION == "20261123_0099"
+    assert CURRENT_MIGRATION_REVISION == "20261126_0101"
     assert "target_revision != CURRENT_MIGRATION_REVISION" in operator
     assert 'owner[0] != owner[1] or owner[2] is not True or "app" not in owner[3]' in operator
     assert 'Callback.MIGRATION_UPGRADE_0051: (MIGRATION_REVISION, "20261009_0050")' in operator
