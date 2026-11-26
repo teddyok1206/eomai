@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal, Protocol, cast
 
 from eom_kakao_archive_contracts.kakao_remote import ProfileFence
+from eom_kakao_archive_contracts.render import sha256
 from eom_kakao_archive_contracts.supervised_room import (
     SUPERVISED_MAX_BYTES,
     SUPERVISED_SLOT_LIMIT,
@@ -24,6 +25,12 @@ from eom_kakao_archive_contracts.supervised_room import (
     SupervisedState,
     SupervisedStopReason,
     supervised_file_key,
+)
+from eom_kakao_archive_contracts.supervised_source_evidence import (
+    SOURCE_EVIDENCE_SUFFIX,
+    SupervisedRetainedDownload,
+    SupervisedRetainedPhoto,
+    SupervisedSourceEvidence,
 )
 
 from .manual_capture_files import write_capture_receipt
@@ -107,6 +114,8 @@ class _Receipts:
     unassigned_photo: bool = False
     photos: list[str] = field(default_factory=list)
     csv: str | None = None
+    csv_evidence: SupervisedRetainedDownload | None = field(default=None, repr=False)
+    photos_evidence: list[SupervisedRetainedPhoto] = field(default_factory=list, repr=False)
 
 
 async def _open_room(
@@ -281,14 +290,15 @@ async def _read(
             raise BrowserRuntimeError("KAKAO_EXPORT_MENU_NOT_CLOSED")
     check()
     receipts.phase = "CSV_DOWNLOAD"
-    receipts.csv = await downloads.capture_from_reserved_page(
+    csv = await downloads.capture_from_reserved_page(
         RoomReadAction.EXPORT_CSV,
         channel_key=start.channel_key,
         room_key=start.room_key,
         expected_path=path,
     )
-    if receipts.csv is None:
+    if not csv.target_verified:
         raise BrowserRuntimeError("KAKAO_CSV_RECEIPT_MISSING")
+    receipts.csv, receipts.csv_evidence = csv.capture_id, csv.evidence
     check()
     if not targets or not downloads.has_capacity():
         return
@@ -328,12 +338,23 @@ async def _read(
             if photo_probe is not None:
                 photo_probe.transfer = "GUARD_REFUSED"
             continue
-        if receipt is None:
+        if receipt.evidence is not None:
+            receipts.photos_evidence.append(
+                SupervisedRetainedPhoto(
+                    transfer=receipt.evidence,
+                    scope="PHOTO_TARGET_VERIFIED" if receipt.target_verified else "ROOM_ONLY",
+                )
+            )
+        if not receipt.target_verified:
             receipts.unassigned_photo = True
             if photo_probe is not None:
                 photo_probe.transfer = "RECEIVED_UNASSIGNED"
-            break  # Unassigned photo retained as manual evidence, never counted as linked.
-        receipts.photos.append(receipt)
+            # Only a completed download with the same independently observed room
+            # permits the next distinct target. This never promotes a photo location.
+            if receipt.evidence is None or receipts.csv_evidence is None:
+                break
+            continue
+        receipts.photos.append(receipt.capture_id)
         if photo_probe is not None:
             photo_probe.transfer = "RECEIVED_VERIFIED"
     check()
@@ -497,7 +518,21 @@ class SupervisedRoomDriver:
             photo_capture_ids=tuple(receipts.photos),
             unresolved_photo_count=receipts.unresolved + receipts.targets - len(receipts.photos),
         )
-        self._write(result_name, result.encoded())
+        result_bytes = result.encoded()
+        if receipts.csv_evidence is not None:
+            try:
+                evidence = SupervisedSourceEvidence(
+                    operation_id=start.operation_id,
+                    command_sha256=start.digest,
+                    result_sha256=sha256(result_bytes),
+                    csv=receipts.csv_evidence,
+                    photos=tuple(receipts.photos_evidence),
+                ).verify_transfer_group(start, result)
+                self._write(start.file_key + SOURCE_EVIDENCE_SUFFIX, evidence.encoded())
+            except (OSError, ValueError):
+                # The original terminal transfer record survives optional evidence failure.
+                diagnostic = diagnostic or "SOURCE_EVIDENCE_UNAVAILABLE"
+        self._write(result_name, result_bytes)
         if photo_probe is not None:
             with suppress(OSError, ValueError):
                 self._write(start.file_key + ".photo-probe.json", photo_probe.encoded(result))

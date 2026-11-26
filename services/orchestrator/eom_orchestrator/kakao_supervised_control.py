@@ -9,8 +9,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from eom_kakao_archive_contracts.kakao_remote import ProfileFence
+from eom_kakao_archive_contracts.open_room_download import observes_only_room
+from eom_kakao_archive_contracts.render import sha256
 from eom_kakao_archive_contracts.supervised_room import (
     SUPERVISED_MAX_BYTES,
     SUPERVISED_SLOT_LIMIT,
@@ -19,9 +22,15 @@ from eom_kakao_archive_contracts.supervised_room import (
     SupervisedRoomStop,
     supervised_file_key,
 )
+from eom_kakao_archive_contracts.supervised_source_evidence import (
+    SOURCE_EVIDENCE_SUFFIX,
+    SupervisedRetainedDownload,
+    SupervisedSourceEvidence,
+)
 
 from . import kakao_runtime_os as runtime_os
 from .kakao_browser_runtime import REQUEST, FixedKakaoBrowserRuntime
+from .kakao_download_inputs import KakaoDownloadMetadata
 
 DOWNLOADS = Path("/var/lib/eom-kakao/downloads")
 
@@ -83,6 +92,26 @@ class FixedKakaoSupervisedControl:
             start = SupervisedRoomStart.decode(raw).verify_fence(fence, slot)
             attempts.append(self._observe(start))
         return tuple(attempts)
+
+    def read_retained_evidence(
+        self,
+        observation: SupervisedObservation,
+        *,
+        read_metadata: Callable[[ProfileFence, str], KakaoDownloadMetadata],
+    ) -> SupervisedSourceEvidence | None:
+        """Check one observed terminal slot; this neither authorizes nor reads source payloads."""
+        start, result = observation.start, observation.result
+        if result is None:
+            return None  # Never consume a prepublished bundle while the operation is active.
+        raw = self._read(
+            self.downloads / start.fence.browser_run_id / (start.file_key + SOURCE_EVIDENCE_SUFFIX),
+            self.worker,
+        )
+        if raw is None:
+            return None  # Older attempts have no authoritative transfer group.
+        evidence = SupervisedSourceEvidence.decode(raw).verify_transfer_group(start, result)
+        _verify_retained_downloads(start, result, evidence, read_metadata)
+        return evidence
 
     def _publish(self, name: str, raw: bytes) -> None:
         with runtime_os.protected_directory(
@@ -157,3 +186,60 @@ class FixedKakaoSupervisedControl:
             stop = SupervisedRoomStop(operation_id=start.operation_id, command_sha256=start.digest)
             self._publish(start.file_key + ".stop.json", stop.encoded())
             return self._observe(start)
+
+
+def _verify_retained_downloads(
+    start: SupervisedRoomStart,
+    result: SupervisedRoomResult,
+    evidence: SupervisedSourceEvidence,
+    read_metadata: Callable[[ProfileFence, str], KakaoDownloadMetadata],
+) -> None:
+    page_scope: tuple[str, str] | None = None
+    not_before = start.created_at
+
+    def verify(
+        pin: SupervisedRetainedDownload, kind: Literal["BLOB", "SAME_ORIGIN_PATH", "UNAVAILABLE"]
+    ) -> None:
+        nonlocal page_scope, not_before
+        data = read_metadata(start.fence, pin.capture_id)
+        receipt, seen = data.receipt, data.observation
+        invalid = "KAKAO_SUPERVISED_SOURCE_EVIDENCE_INVALID"
+        if (
+            receipt is None
+            or seen is None
+            or receipt.phase != "RECEIVED"
+            or receipt.member is None
+            or seen.status != "OBSERVED"
+            or seen.document is None
+            or seen.target.kind != kind
+            or (kind == "SAME_ORIGIN_PATH" and seen.target.path is None)
+            or receipt.capture_id != pin.capture_id
+            or seen.capture_id != pin.capture_id
+            or receipt.page_instance_id != seen.page_instance_id
+            or (receipt.profile_id, receipt.browser_run_id, receipt.fence_epoch)
+            != (start.fence.profile_id, start.fence.browser_run_id, start.fence.fence_epoch)
+            or data.receipt_bytes is None
+            or sha256(data.receipt_bytes) != pin.receipt_sha256
+            or data.observation_bytes is None
+            or sha256(data.observation_bytes) != pin.observation_sha256
+            or not (not_before <= receipt.started_at < start.expires_at)
+            or not (receipt.started_at <= receipt.completed_at <= result.finished_at)
+            or seen.document.path not in {start.channel_path, start.room_path}
+            or not observes_only_room(
+                seen.document,
+                (start.channel_key, start.room_key),
+                photo_target=seen.target.path if kind == "SAME_ORIGIN_PATH" else None,
+            )
+        ):
+            raise SupervisedControlError(invalid)
+        page = receipt.page_instance_id, seen.document.path
+        if page_scope is not None and page_scope != page:
+            raise SupervisedControlError(invalid)
+        page_scope, not_before = page, receipt.completed_at
+
+    verify(evidence.csv, "BLOB")
+    for photo in evidence.photos:
+        verify(
+            photo.transfer,
+            "SAME_ORIGIN_PATH" if photo.scope == "PHOTO_TARGET_VERIFIED" else "UNAVAILABLE",
+        )

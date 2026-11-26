@@ -8,14 +8,25 @@ from uuid import uuid4
 import pytest
 from eom_catalog_contracts.kakao_capture_intake import ConfirmKakaoManualCapture
 from eom_catalog_contracts.kakao_manual import KakaoManualRenew
+from eom_catalog_contracts.kakao_manual_runtime_values import manual_profile_fence
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
+from eom_catalog_service.kakao_capability_service import KakaoCapabilityService
 from eom_catalog_service.kakao_capture_intake_service import KakaoCaptureIntakeService
 from eom_catalog_service.kakao_source_service import KakaoSourceService
 from eom_identity_service.models import OperatorRecord
+from eom_kakao_archive_contracts.render import sha256
+from eom_kakao_archive_contracts.supervised_room import SupervisedRoomResult, SupervisedRoomStart
+from eom_kakao_archive_contracts.supervised_source_evidence import (
+    SOURCE_EVIDENCE_SUFFIX,
+    SupervisedRetainedDownload,
+    SupervisedRetainedPhoto,
+    SupervisedSourceEvidence,
+)
 from eom_orchestrator.kakao_download_inputs import (
     list_kakao_download_ids,
     read_kakao_download_metadata,
 )
+from eom_orchestrator.kakao_supervised_control import FixedKakaoSupervisedControl
 from eom_orchestrator.models import ArtifactRecord
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -175,6 +186,132 @@ def test_capture_reads_survive_renewal_of_same_browser(capture_intake, monkeypat
         assert occurrence is not None and occurrence.row_ordinal == 3
         assert h.calls == [pair["csv_capture_id"], pair["photo_capture_id"]]
     assert renewed
+
+
+@pytest.mark.parametrize("during_read", ["UNCHANGED", "HEARTBEAT", "REVOKED"])
+def test_supervised_transfer_group_rechecks_actual_owner_and_room(
+    capture_intake, monkeypatch, during_read
+):
+    h, service = capture_intake.intake, capture_intake.service
+    registered = h.service.confirm_room(
+        h.actor,
+        h.prepare(channel="channel1", room="room1"),
+        idempotency_key="register-supervised-room-" + uuid4().hex,
+    ).room
+    h.calls.clear()
+    binding = service.list_captures(h.actor, registered.source_binding_id)
+    fence = manual_profile_fence(h.current)
+    started_at = h.h.now
+    start = SupervisedRoomStart(
+        operation_id="kakaosupervised_" + uuid4().hex,
+        lease_id=h.current.lease_id,
+        slot=1,
+        fence=fence,
+        source_binding_id=registered.source_binding_id,
+        room_id=registered.room_id,
+        binding_version=binding.binding_resource_version,
+        space_key="workspace",
+        channel_key="channel1",
+        room_key="room1",
+        created_at=started_at,
+        expires_at=started_at + timedelta(seconds=45),
+    )
+    page = "kakaopage_" + uuid4().hex
+    observed_doc = document(GROUPS, path=start.channel_path)
+    csv = h.prepare(
+        page=page,
+        document=observed_doc,
+        target=dict(kind="BLOB", path=None),
+        payload=csv_bytes([["2026-11-18 20:01:00", "synthetic", "질문"]]),
+    )
+    h.h.now += timedelta(milliseconds=10)
+    photo = h.prepare(page=page, document=observed_doc, target=dict(kind="UNAVAILABLE", path=None))
+
+    def reference(capture):
+        data = service.read_metadata(fence, capture.capture_id)
+        return SupervisedRetainedDownload(
+            capture_id=capture.capture_id,
+            receipt_sha256=sha256(data.receipt_bytes),
+            observation_sha256=sha256(data.observation_bytes),
+        )
+
+    terminal = SupervisedRoomResult(
+        operation_id=start.operation_id,
+        command_sha256=start.digest,
+        state="FAILED",
+        finished_at=h.h.now + timedelta(milliseconds=4),
+        control_restored=True,
+        csv_capture_id=csv.capture_id,
+        photo_capture_ids=(),
+        unresolved_photo_count=1,
+        reason="TRANSFER_FAILED",
+    )
+    evidence = SupervisedSourceEvidence(
+        operation_id=start.operation_id,
+        command_sha256=start.digest,
+        result_sha256=sha256(terminal.encoded()),
+        csv=reference(csv),
+        photos=(SupervisedRetainedPhoto(transfer=reference(photo), scope="ROOM_ONLY"),),
+    )
+    control = object.__new__(FixedKakaoSupervisedControl)
+    control.control = h.root / "control"
+    control.control.mkdir(mode=0o750)
+    control.downloads = h.root
+    control.owner = control.worker = os.getuid()
+    for path, raw in {
+        control.control / (start.file_key + ".start.json"): start.encoded(),
+        h.run / (start.file_key + SOURCE_EVIDENCE_SUFFIX): evidence.encoded(),
+        h.run / (start.file_key + ".result.json"): terminal.encoded(),
+    }.items():
+        path.write_bytes(raw)
+        path.chmod(0o640)
+    options = dict(
+        binding=start.source_binding_id,
+        room=start.room_id,
+        lease=start.lease_id,
+        operation=start.operation_id,
+        control=control,
+        capabilities=KakaoCapabilityService(
+            h.engine, artifacts=h.artifacts, adapter_release_sha256=sha256(b"synthetic adapter")
+        ),
+    )
+    calls = []
+    read = service.read_metadata
+
+    def observe(expected, capture):
+        current = read(expected, capture)
+        calls.append(capture)
+        if capture == photo.capture_id and during_read == "HEARTBEAT":
+            h.h.now += timedelta(seconds=2)
+            renewed = h.h.service.renew_session(
+                h.actor,
+                start.lease_id,
+                KakaoManualRenew(expected_grant_revision=1),
+                idempotency_key="supervised-admission-renew-" + uuid4().hex,
+                observe_runtime=lambda before: h.h.observe(before, gateway=True),
+            )
+            assert renewed.session.grant_revision == 2
+        if capture == photo.capture_id and during_read == "REVOKED":
+            with Session(h.engine) as session, session.begin():
+                session.execute(
+                    update(OperatorRecord)
+                    .where(OperatorRecord.operator_id == h.actor.operator_id)
+                    .values(must_change_password=True)
+                )
+        return current
+
+    monkeypatch.setattr(service, "read_metadata", observe)
+    with pytest.raises(KakaoArchiveError, match="RESOURCE_NOT_FOUND"):
+        service.resolve_supervised_transfers(make_actor(h.engine), **options)
+    assert not calls
+    if during_read == "REVOKED":
+        with pytest.raises(KakaoArchiveError, match="PERMISSION_DENIED"):
+            service.resolve_supervised_transfers(h.actor, **options)
+    else:
+        resolved = service.resolve_supervised_transfers(h.actor, **options)
+        assert resolved.evidence == evidence and resolved.result.state == "FAILED"
+        assert resolved.start == start and resolved.room_observation.sha256
+    assert calls == [csv.capture_id, photo.capture_id] and not h.calls
 
 
 def prepare_public(capture_intake):

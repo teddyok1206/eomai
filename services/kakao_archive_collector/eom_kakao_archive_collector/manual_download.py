@@ -1,7 +1,7 @@
 """Receive authorized manual browser downloads into local staging, never NAS or DB.
 
-This adapter registers no click/keyboard code and asserts no provider-room identity.
-The Catalog owner must separately validate the run fence and actual source association.
+This adapter registers no click/keyboard code. A reserved room action may record
+room evidence; only the Catalog owner decides whether to accept it as a source.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import os
 import stat
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
@@ -26,7 +27,9 @@ from eom_kakao_archive_contracts.manual_observation import (
     ManualDownloadTarget,
     ManualPageObservation,
 )
-from eom_kakao_archive_contracts.render import canonical_bytes
+from eom_kakao_archive_contracts.open_room_download import observes_only_room
+from eom_kakao_archive_contracts.render import canonical_bytes, sha256
+from eom_kakao_archive_contracts.supervised_source_evidence import SupervisedRetainedDownload
 
 from .download_origins import DownloadRequestOrigins, OriginCode
 from .manual_capture_files import commit_download_payload
@@ -41,7 +44,7 @@ from .photo_control_probe import PhotoObserver
 from .photo_dom_diagnostic import PhotoDomPage, compare_displayed_photo_urls
 from .profile import BrowserRuntimeError, protected_directory, read_protected
 from .room_read_actions import RoomReadAction
-from .room_read_transfer import RoomTransferPage, receive_room_transfer
+from .room_read_transfer import RoomTransferPage, observe_room_document, receive_room_transfer
 
 ROOT = Path("/var/lib/eom-kakao/downloads")
 MAX_FILES = 16
@@ -62,6 +65,13 @@ class Download(Protocol):
 
 class Page(PhotoDomPage, Protocol):
     def on(self, event: str, callback: Callable[..., None]) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ReservedRoomDownload:
+    capture_id: str
+    target_verified: bool
+    evidence: SupervisedRetainedDownload | None
 
 
 def _copy_payload(source: Path, directory: Path, incoming: Path) -> ManualDownloadMember:
@@ -191,7 +201,7 @@ class ManualDownloads:
         member: ManualDownloadMember | None,
         name: str | None = None,
         error: str | None = None,
-    ) -> None:
+    ) -> str:
         result = ManualDownloadResult.model_validate(
             {
                 **started.model_dump(mode="json"),
@@ -202,7 +212,9 @@ class ManualDownloads:
                 "error_code": error,
             }
         )
-        _write_once(directory / "result.json", canonical_bytes(result.model_dump(mode="json")))
+        raw = canonical_bytes(result.model_dump(mode="json"))
+        _write_once(directory / "result.json", raw)
+        return sha256(raw)
 
     async def capture_from_reserved_page(
         self,
@@ -213,8 +225,8 @@ class ManualDownloads:
         expected_path: str,
         image_path: str | None = None,
         photo_observer: PhotoObserver | None = None,
-    ) -> str | None:
-        """Retain proven receipts; a completed but unassigned photo is observable, not returned."""
+    ) -> ReservedRoomDownload:
+        """Return the exact retained transfer and its independently confirmed room, if known."""
         page = self._reserved_page
         if page is None or not self.has_capacity():
             raise BrowserRuntimeError("CAPTURE_LIMIT")
@@ -233,6 +245,11 @@ class ManualDownloads:
                 retain_unassociated_photo=True,
                 photo_observer=photo_observer,
             )
+            document = received.document
+            if not received.photo_target_verified:
+                # Direct CDN downloads may lack a target chain. Confirm the room after
+                # that transfer, without inventing the missing photo target.
+                document = await observe_room_document(page, expected_path=expected_path)
         except asyncio.CancelledError:
             self._finish(started, directory, member=None, error="DOWNLOAD_CANCELLED")
             raise
@@ -243,7 +260,7 @@ class ManualDownloads:
             size_bytes=received.payload.size_bytes, sha256=received.payload.sha256
         )
         self._bytes += member.size_bytes
-        observed = received.document is not None
+        observed = document is not None
         target = (
             ManualDownloadTarget(kind="UNAVAILABLE", path=None)
             if not received.photo_target_verified
@@ -260,19 +277,32 @@ class ManualDownloads:
             observed_at=datetime.now(UTC),
             status="OBSERVED" if observed else "UNAVAILABLE",
             target=target,
-            document=received.document,
+            document=document,
             error_code=None if observed else "OBSERVATION_FAILED",
         )
-        _write_once(
-            directory / "page-observation.json",
-            canonical_bytes(observation.model_dump(mode="json", by_alias=True)),
-        )
+        observation_bytes = canonical_bytes(observation.model_dump(mode="json", by_alias=True))
+        _write_once(directory / "page-observation.json", observation_bytes)
         # A protected receipt requires a name hint, not an identity. The guarded transfer
         # above owns identity and never exposes the provider's suggested path.
-        self._finish(
+        receipt_sha256 = self._finish(
             started, directory, member=member, name="photo.bin" if image_path else "source.csv"
         )
-        return started.capture_id if received.photo_target_verified else None
+        evidence = None
+        if (
+            document is not None
+            and document.path == expected_path
+            and observes_only_room(
+                document,
+                (channel_key, room_key),
+                photo_target=image_path if received.photo_target_verified else None,
+            )
+        ):
+            evidence = SupervisedRetainedDownload(
+                capture_id=started.capture_id,
+                receipt_sha256=receipt_sha256,
+                observation_sha256=sha256(observation_bytes),
+            )
+        return ReservedRoomDownload(started.capture_id, received.photo_target_verified, evidence)
 
     def receive(self, download: Download, page_id: str, *, page: Page | None = None) -> None:
         if id(download) in self._events:

@@ -111,6 +111,8 @@ TEXT_ONLY = AUTO_HTML.replace(
         "auto-wrong-popup",
         "supervised-room",
         "supervised-ambiguous",
+        "supervised-source-two-unassigned",
+        "supervised-source-wrong-photo-room",
         "supervised-open-menu",
         "supervised-hidden-photo-controls",
         "supervised-hover-photo-control",
@@ -536,6 +538,7 @@ from eom_kakao_archive_contracts.open_room_download import (
 from eom_kakao_archive_contracts.render import canonical_bytes, sha256
 from eom_kakao_archive_contracts.supervised_room import (
     SupervisedRoomResult,SupervisedRoomStart,SupervisedRoomStop)
+from eom_kakao_archive_contracts.supervised_source_evidence import SupervisedSourceEvidence
 
 def isolated_browser_options():
  return dict(proxy={'server':sys.argv[1]},ignore_https_errors=True,
@@ -595,6 +598,21 @@ async def visible_manual(sdk, root, manager, fence):
   location='https://business.kakao.com/space/synthetic/channel/p/chats/'
   await page.goto(location+('room' if scenario=='supervised-wrong-room' else 'r'))
   await page.evaluate('window.sameOriginalWindow=17')
+  if scenario.startswith('supervised-source-'):
+   await page.evaluate('''scenario => {
+     const seed=document.querySelector('.item_chat'), popup=seed.closest('.chat_popup');
+     const two=seed.cloneNode(true), later=two.querySelector('a.btn_save');
+     later.removeAttribute('id'); later.href=later.href.replace('/message/', '/later/');
+     popup.append(two); window.photoClicks=0;
+     for (const button of [seed.querySelector('a.btn_save'),later]) {
+       button.href+='?download=NEVER_PERSIST_QUERY';
+       button.addEventListener('click',event=>{
+         window.photoClicks++; event.preventDefault();
+         if (scenario.endsWith('wrong-photo-room')) popup.dataset.chatId='not-the-room';
+         location.assign('https://k.kakaocdn.net/synthetic.png?signature=NEVER_PERSIST_QUERY');
+       });
+     }
+   }''',scenario)
   if armed:
    await page.evaluate('''scenario => {
      const seed=document.querySelector('.item_chat'), selected=seed.querySelector('a.btn_save');
@@ -712,12 +730,38 @@ async def visible_manual(sdk, root, manager, fence):
   assert context.pages==[page] and await page.evaluate('window.sameOriginalWindow')==17
   assert await page.evaluate('window.danger')==0 and manager.failure is None
   records=list(manager.run.glob('kakaodownload_*/result.json'))
+  evidence_path=manager.run/(intent.file_key+'.source-evidence.json')
+  if scenario.startswith('supervised-source-'):
+   raw=evidence_path.read_bytes()
+   evidence=SupervisedSourceEvidence.decode(raw).verify_transfer_group(intent,receipt)
+   assert receipt.state=='FILES_RECEIVED' and not receipt.photo_capture_ids
+   assert receipt.unresolved_photo_count==2 and receipt.csv_capture_id==evidence.csv.capture_id
+   assert b'NEVER_PERSIST_QUERY' not in raw and b'/api/' not in raw and b'first line' not in raw
+   if scenario.endswith('wrong-photo-room'):
+    assert len(records)==2 and not evidence.photos
+    assert await page.evaluate('window.photoClicks')==1
+   else:
+    assert len(records)==3 and await page.evaluate('window.photoClicks')==2
+    assert [item.scope for item in evidence.photos]==['ROOM_ONLY','ROOM_ONLY']
+    for pin in (evidence.csv, *(item.transfer for item in evidence.photos)):
+     folder=manager.run/pin.capture_id
+     assert pin.receipt_sha256==sha256((folder/'result.json').read_bytes())
+     assert pin.observation_sha256==sha256((folder/'page-observation.json').read_bytes())
+    assert len({item.transfer.capture_id for item in evidence.photos})==2
+    assert all((manager.run/item.transfer.capture_id/'payload.bin').read_bytes()==
+               b'synthetic download bytes' for item in evidence.photos)
+    assert all('NEVER_PERSIST_QUERY' in link for link in
+               await page.locator('a.btn_save').evaluate_all('nodes=>nodes.map(link=>link.href)'))
+   await driver.close(); await manager.close(); await context.close()
+   print(json.dumps({'synthetic_real_chromium_redirect':'PASS','supervised':scenario}))
+   return
   if comparing:
    raw=(manager.run/(intent.file_key+'.photo-query-trial.json')).read_bytes()
    trial=json.loads(raw)
    assert trial['operation_id']==receipt.operation_id and trial['command_sha256']==intent.digest
    assert trial['control_restored'] and not records and receipt.state=='FAILED'
    assert not receipt.csv_capture_id and not receipt.photo_capture_ids
+   assert not evidence_path.exists()
    assert not list(manager.run.glob('.photo-query-trial-*'))
    assert all(word not in raw for word in (b'NEVER_PERSIST_QUERY',b'business.kakao.com',b'/api/'))
    assert 'NEVER_PERSIST_QUERY' in await page.locator('#download').get_attribute('href')
@@ -781,6 +825,8 @@ async def visible_manual(sdk, root, manager, fence):
       assert report['transfer']=='RECEIVED_UNASSIGNED' and not receipt.photo_capture_ids
       assert any((row.parent/'payload.bin').read_bytes()==b'synthetic download bytes'
                  for row in records)
+      evidence=SupervisedSourceEvidence.decode(evidence_path.read_bytes()).verify_transfer_group(intent,receipt)
+      assert len(evidence.photos)==1 and evidence.photos[0].scope=='ROOM_ONLY'
     elif final_refusal:
      assert after['decision']=='PHOTO_READY' and 'after_hover' not in checks
      assert checks['before_click']['decision']=='CONTROL_DISABLED'
@@ -908,7 +954,9 @@ async def visible_manual(sdk, root, manager, fence):
     assert receipt.unresolved_photo_count==1 and not receipt.photo_capture_ids
     retained=next(row.parent for row in records if row.parent!=csv_path)
     unresolved=ManualPageObservation.model_validate_json((retained/'page-observation.json').read_bytes())
-    assert unresolved.target.kind=='UNAVAILABLE' and unresolved.document is None
+    assert unresolved.target.kind=='UNAVAILABLE' and unresolved.document is not None
+    evidence=SupervisedSourceEvidence.decode(evidence_path.read_bytes()).verify_transfer_group(intent,receipt)
+    assert len(evidence.photos)==1 and evidence.photos[0].scope=='ROOM_ONLY'
     assert (retained/'payload.bin').read_bytes()==b'synthetic download bytes'
    else:
     assert receipt.unresolved_photo_count==0 and len(receipt.photo_capture_ids)==1

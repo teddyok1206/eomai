@@ -20,6 +20,7 @@ from eom_kakao_archive_contracts.manual_observation import (
 )
 from eom_kakao_archive_contracts.render import canonical_bytes, sha256
 from eom_kakao_archive_contracts.supervised_room import SUPERVISED_SLOT_LIMIT, supervised_file_key
+from eom_kakao_archive_contracts.supervised_source_evidence import SOURCE_EVIDENCE_SUFFIX
 
 from .kakao_runtime_os import KakaoRuntimeOsError, protected_directory, read_protected
 
@@ -248,7 +249,13 @@ def list_kakao_download_ids(
         metadata = {"run.json", ".incoming"} | {
             supervised_file_key(fence, slot) + suffix
             for slot in range(1, SUPERVISED_SLOT_LIMIT + 1)
-            for suffix in (".claim.json", ".result.json", ".result.next")
+            for suffix in (
+                ".claim.json",
+                ".result.json",
+                ".result.next",
+                SOURCE_EVIDENCE_SUFFIX,
+                ".source-evidence.next",
+            )
         }
         with (
             protected_directory(run, owners=owners) as descriptor,

@@ -5,6 +5,7 @@ Readers are composition-owned local input adapters, never paths supplied by clie
 """
 
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from eom_catalog_contracts.kakao_capture_intake import (
@@ -21,6 +22,8 @@ from eom_catalog_contracts.kakao_room_intake import (
 from eom_catalog_contracts.kakao_rooms import KakaoRoomMutation
 from eom_identifiers import sha256_bytes
 from eom_kakao_archive_contracts.kakao_remote import ProfileFence
+from eom_kakao_archive_contracts.supervised_room import SupervisedRoomResult, SupervisedRoomStart
+from eom_kakao_archive_contracts.supervised_source_evidence import SupervisedSourceEvidence
 from eom_operator_identity import ActorContext
 from eom_orchestrator.database import build_session_factory
 from eom_orchestrator.kakao_download_inputs import (
@@ -28,10 +31,13 @@ from eom_orchestrator.kakao_download_inputs import (
     KakaoDownloadMetadata,
     ReceivedKakaoDownload,
 )
+from eom_orchestrator.kakao_supervised_control import FixedKakaoSupervisedControl
+from eom_protocol.artifact_members import ArtifactMemberPointer
 from sqlalchemy import Engine
 
 from .kakao_archive_authorization import KakaoArchiveError
 from .kakao_archive_commands import validate_kakao_idempotency_key
+from .kakao_capability_service import KakaoCapabilityService
 from .kakao_csv_parser import read_kakao_csv_messages
 from .kakao_manual_capture_access import (
     OwnedManualCaptureRun,
@@ -44,6 +50,16 @@ from .kakao_room_intake import DownloadReader, KakaoRoomIntakeService
 
 MetadataReader = Callable[[ProfileFence, str], KakaoDownloadMetadata]
 CaptureIdsReader = Callable[[ProfileFence], tuple[tuple[str, ...], bool]]
+
+
+@dataclass(frozen=True, slots=True)
+class ScopedSupervisedTransfers:
+    """Retained input under the current owner; not a persisted source or a grant."""
+
+    start: SupervisedRoomStart = field(repr=False)
+    result: SupervisedRoomResult
+    evidence: SupervisedSourceEvidence
+    room_observation: ArtifactMemberPointer
 
 
 def _observed_keys(metadata: KakaoDownloadMetadata) -> tuple[str, str] | None:
@@ -110,6 +126,87 @@ class KakaoCaptureIntakeService:
             list_capture_ids,
         )
 
+    def _capture_run(self, actor: ActorContext, binding: str, lease: str) -> OwnedManualCaptureRun:
+        with self._sessions.begin() as session:
+            return authorize_owned_manual_capture_run(
+                session, actor, source_binding_id=binding, manual_lease_id=lease
+            )
+
+    def resolve_supervised_transfers(
+        self,
+        actor: ActorContext,
+        *,
+        binding: str,
+        room: str,
+        lease: str,
+        operation: str,
+        control: FixedKakaoSupervisedControl,
+        capabilities: KakaoCapabilityService,
+    ) -> ScopedSupervisedTransfers:
+        """Resolve one terminal supervised read without guessing from neighboring files."""
+        run = self._capture_run(actor, binding, lease)
+        selection = capabilities.select_supervised_room(
+            actor, binding, room, expected_version=run.binding_version
+        )
+        unavailable = "KAKAO_ARCHIVE_MANUAL_CAPTURE_UNAVAILABLE"
+
+        def read(fence: ProfileFence, capture: str) -> KakaoDownloadMetadata:
+            data = self.read_metadata(fence, capture)
+            if data.receipt is not None:
+                run.validate_transfer_interval(data.receipt.started_at, data.receipt.completed_at)
+            return data
+
+        try:
+            observed = next(
+                (
+                    item
+                    for item in control.observations(run.fence)
+                    if item.start.operation_id == operation
+                ),
+                None,
+            )
+            if observed is None or observed.result is None:
+                raise KakaoArchiveError(unavailable)
+            start, result = observed.start, observed.result
+            if (
+                (
+                    start.lease_id,
+                    start.source_binding_id,
+                    start.room_id,
+                    start.binding_version,
+                    start.space_key,
+                    start.channel_key,
+                    start.room_key,
+                )
+                != (
+                    lease,
+                    binding,
+                    room,
+                    run.binding_version,
+                    selection.space_key,
+                    selection.channel_key,
+                    selection.room_key,
+                )
+                or start.created_at < run.capture_not_before
+                or start.created_at >= run.absolute_expires_at
+            ):
+                raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+            if not result.control_restored and run.closed_at is None:
+                raise KakaoArchiveError(unavailable)
+            evidence = control.read_retained_evidence(observed, read_metadata=read)
+        except KakaoArchiveError:
+            raise
+        except (OSError, ValueError):
+            raise KakaoArchiveError(unavailable) from None
+        if evidence is None:
+            raise KakaoArchiveError(unavailable)
+        capabilities.authorize_supervised_scope(
+            actor, binding, room, mutate=True, selection=selection
+        )
+        if self._capture_run(actor, binding, lease) != run:
+            raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+        return ScopedSupervisedTransfers(start, result, evidence, selection.scope.observation)
+
     def inspect_photo_occurrence(
         self,
         actor: ActorContext,
@@ -121,16 +218,7 @@ class KakaoCaptureIntakeService:
     ) -> KakaoPhotoOccurrence | None:
         """Internal read of two exact owned captures; no source publication or workflow."""
 
-        def context() -> OwnedManualCaptureRun:
-            with self._sessions.begin() as session:
-                return authorize_owned_manual_capture_run(
-                    session,
-                    actor,
-                    source_binding_id=source_binding_id,
-                    manual_lease_id=manual_lease_id,
-                )
-
-        run = context()
+        run = self._capture_run(actor, source_binding_id, manual_lease_id)
         if csv_capture_id == photo_capture_id:
             raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
 
@@ -164,7 +252,7 @@ class KakaoCaptureIntakeService:
                 photo_receipt=photo.receipt,
                 photo_observation=photo.observation,
             )
-        if context() != run:
+        if self._capture_run(actor, source_binding_id, manual_lease_id) != run:
             raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
         return occurrence
 

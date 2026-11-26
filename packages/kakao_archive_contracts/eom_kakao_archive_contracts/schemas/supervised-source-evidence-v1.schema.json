@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/supervised-source-evidence-v1/1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "operation_id", "command_sha256", "result_sha256", "csv", "photos"],
+  "properties": {
+    "schema_version": {"const": "kakao-supervised-source-evidence/1.0"},
+    "operation_id": {"type": "string", "pattern": "^kakaosupervised_[0-9a-f]{32}$"},
+    "command_sha256": {"$ref": "#/$defs/digest"},
+    "result_sha256": {"$ref": "#/$defs/digest"},
+    "csv": {"$ref": "#/$defs/received"},
+    "photos": {
+      "type": "array",
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["transfer", "scope"],
+        "properties": {
+          "transfer": {"$ref": "#/$defs/received"},
+          "scope": {"enum": ["PHOTO_TARGET_VERIFIED", "ROOM_ONLY"]}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "received": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capture_id", "receipt_sha256", "observation_sha256"],
+      "properties": {
+        "capture_id": {"type": "string", "pattern": "^kakaodownload_[0-9a-f]{32}$"},
+        "receipt_sha256": {"$ref": "#/$defs/digest"},
+        "observation_sha256": {"$ref": "#/$defs/digest"}
+      }
+    }
+  }
+}
