@@ -274,6 +274,24 @@ CATALOG_SCHEMA_RESOURCES: Mapping[str, CatalogSchemaResource] = MappingProxyType
             "1.0",
             "sha256:d16ba6932eb0943c209e19486bae3913a829a8edd5d842f15ed9453efcae3600",
         ),
+        "kakao-source-admission-v2": CatalogSchemaResource(
+            "schemas/kakao-archive/source-admission-v2.schema.json",
+            "resources/kakao-archive/source-admission-v2.schema.json",
+            "2.0",
+            "sha256:3bd9818454b9c8c94fe7c27a2a2fed766422e2c3997b5e45d2c02f9f7f77ccc0",
+        ),
+        "kakao-source-resolution-v2": CatalogSchemaResource(
+            "schemas/kakao-archive/source-resolution-v2.schema.json",
+            "resources/kakao-archive/source-resolution-v2.schema.json",
+            "2.0",
+            "sha256:1922f1b0894df5bd45f183c8667ba8acb20c3ca516c8a9a7c520bd4e8572400d",
+        ),
+        "kakao-supervised-source-proof-v1": CatalogSchemaResource(
+            "schemas/kakao-archive/supervised-source-proof-v1.schema.json",
+            "resources/kakao-archive/supervised-source-proof-v1.schema.json",
+            "1.0",
+            "sha256:13d6bc73faf5bdbbc6c390c636fc6387e6cb46a5f1be640ba35a83f2a632bc05",
+        ),
         "kakao-student-archive-manifest-v1": CatalogSchemaResource(
             "schemas/kakao-archive/student-archive-manifest-v1.schema.json",
             "resources/kakao-archive/student-archive-manifest-v1.schema.json",

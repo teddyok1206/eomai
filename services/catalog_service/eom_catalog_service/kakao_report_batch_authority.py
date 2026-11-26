@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from eom_catalog_contracts.kakao_report_requests import KakaoReportStudentSources
-from eom_catalog_contracts.kakao_source import KakaoSourceAdmission
+from eom_catalog_contracts.kakao_source import KakaoAdmittedSourceInput
 from eom_operator_identity import PermissionKey
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -115,7 +115,7 @@ class AcceptedKakaoReportRead:
             raise KakaoArchiveError(_STALE)
         return owner, row
 
-    def authorize_capture(self, session: Session, admission: KakaoSourceAdmission) -> None:
+    def authorize_capture(self, session: Session, admission: KakaoAdmittedSourceInput) -> None:
         """Read authority only for a capture whose accepted source already belongs to this child."""
         owner, room = self.authorize_room(
             session,
@@ -141,7 +141,8 @@ class AcceptedKakaoReportRead:
                 source.source_binding_id == admission.source_binding_id,
                 source.snapshot_revision_id == admission.snapshot_revision_id,
                 source.normalization_revision_id == admission.normalization_revision_id,
-                command.capture_attempt_id == admission.authority.attempt_id,
+                command.capture_attempt_id == admission.capture_identity,
+                command.request_sha256 == kakao_command_sha256(admission),
                 command.state == "COMPLETED",
             )
         )
@@ -152,9 +153,11 @@ class AcceptedKakaoReportRead:
             observed.manifest_artifact_id,
             observed.manifest_artifact_revision_id,
             observed.manifest_sha256,
+            observed.manifest_schema_ref,
         ) != (
             pin.resolution.artifact_id,
             pin.resolution.artifact_revision_id,
             pin.resolution.sha256,
+            pin.resolution.schema_ref,
         ):
             raise KakaoArchiveError(_STALE)

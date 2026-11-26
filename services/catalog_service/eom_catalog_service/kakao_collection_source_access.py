@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from eom_catalog_contracts.kakao_collection_attempt import KakaoCollectionAttempt
-from eom_catalog_contracts.kakao_source import KakaoSourceAdmission
+from eom_catalog_contracts.kakao_source import KakaoAdmittedSourceInput, KakaoSourceAdmission
 from eom_operator_identity import PermissionKey
 from sqlalchemy.orm import Session
 
@@ -34,5 +34,7 @@ class KakaoCollectionSourceAccess:
         owner = self.authorize_operator(session, permission)
         return owner, read_owned_kakao_room_scope(session, owner, binding, room, lock=lock)
 
-    def authorize_capture(self, session: Session, admission: KakaoSourceAdmission) -> None:
+    def authorize_capture(self, session: Session, admission: KakaoAdmittedSourceInput) -> None:
+        if not isinstance(admission, KakaoSourceAdmission):
+            raise KakaoArchiveError("KAKAO_ARCHIVE_ADMISSION_AUTHORITY_REQUIRED")
         self.service.authorize_accepted_source(session, self, admission)

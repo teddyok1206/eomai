@@ -9,7 +9,7 @@ from eom_protocol.artifact_members import ArtifactMemberPointer
 from pydantic import Field, StrictBool, model_validator
 
 from .kakao_archive import KakaoBindingId, KakaoRoomId
-from .kakao_source import SOURCE_RESOLUTION_REF, SourceRevisionId
+from .kakao_source import SOURCE_RESOLUTION_REFS, SourceRevisionId
 from .kakao_students import KakaoStudentId, KakaoStudentRevisionId
 from .models import FrozenModel
 from .validation import validate_contract
@@ -31,11 +31,10 @@ class KakaoReportSourcePin(FrozenModel):
 
     @model_validator(mode="after")
     def exact_resolution(self) -> Self:
-        if (
-            self.resolution.schema_ref,
+        if self.resolution.schema_ref not in SOURCE_RESOLUTION_REFS or (
             self.resolution.media_type,
             self.resolution.member_path,
-        ) != (SOURCE_RESOLUTION_REF, "application/json", "resolution.json"):
+        ) != ("application/json", "resolution.json"):
             raise ValueError("KAKAO_REPORT_SOURCE_PIN_INVALID")
         return self
 

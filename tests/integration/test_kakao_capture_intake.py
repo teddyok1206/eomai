@@ -1,7 +1,10 @@
 """Real bounded local readers and room owner in guarded disposable PostgreSQL."""
 
 import os
-from datetime import timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime, timedelta
+from threading import Barrier
+from time import sleep
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -9,12 +12,29 @@ import pytest
 from eom_catalog_contracts.kakao_capture_intake import ConfirmKakaoManualCapture
 from eom_catalog_contracts.kakao_manual import KakaoManualRenew
 from eom_catalog_contracts.kakao_manual_runtime_values import manual_profile_fence
+from eom_catalog_contracts.kakao_report_requests import KakaoReportBatchCreate
+from eom_catalog_contracts.kakao_source import (
+    SUPERVISED_SOURCE_RESOLUTION_REF,
+    KakaoSupervisedSourceResolution,
+)
+from eom_catalog_service import kakao_student_archive_composition
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_capability_service import KakaoCapabilityService
 from eom_catalog_service.kakao_capture_intake_service import KakaoCaptureIntakeService
+from eom_catalog_service.kakao_report_evidence import KakaoReportEvidencePreparer
+from eom_catalog_service.kakao_report_sources import KakaoReportSources
+from eom_catalog_service.kakao_source_models import (
+    KakaoSourceCommandRecord,
+    KakaoSourceRevisionRecord,
+    KakaoStudentArchiveUpdateRecord,
+)
 from eom_catalog_service.kakao_source_service import KakaoSourceService
+from eom_catalog_service.kakao_student_archive_rows import decode_student_archive_csv
+from eom_catalog_service.kakao_student_archive_updates import record_student_archive_update
+from eom_catalog_service.kakao_supervised_source_publication import KakaoSupervisedSourcePublication
 from eom_identity_service.models import OperatorRecord
 from eom_kakao_archive_contracts.render import sha256
+from eom_kakao_archive_contracts.report_coupling import KakaoReportPeriod
 from eom_kakao_archive_contracts.supervised_room import SupervisedRoomResult, SupervisedRoomStart
 from eom_kakao_archive_contracts.supervised_source_evidence import (
     SOURCE_EVIDENCE_SUFFIX,
@@ -22,6 +42,7 @@ from eom_kakao_archive_contracts.supervised_source_evidence import (
     SupervisedRetainedPhoto,
     SupervisedSourceEvidence,
 )
+from eom_orchestrator import kakao_student_archive
 from eom_orchestrator.kakao_download_inputs import (
     list_kakao_download_ids,
     read_kakao_download_metadata,
@@ -32,9 +53,11 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from tests.integration.test_kakao_archive_storage import make_actor
+from tests.integration.test_kakao_collection_attempt_storage import photo as png_photo
 from tests.integration.test_kakao_question_http import question_api, studio_api
 from tests.integration.test_kakao_room_intake import h as h
 from tests.integration.test_kakao_room_intake import intake as intake
+from tests.integration.test_kakao_room_storage import student_and_map
 from tests.unit.test_kakao_archive_rules import csv_bytes
 from tests.unit.test_kakao_photo_alignment import GROUPS, document
 
@@ -188,16 +211,23 @@ def test_capture_reads_survive_renewal_of_same_browser(capture_intake, monkeypat
     assert renewed
 
 
-@pytest.mark.parametrize("during_read", ["UNCHANGED", "HEARTBEAT", "REVOKED"])
-def test_supervised_transfer_group_rechecks_actual_owner_and_room(
-    capture_intake, monkeypatch, during_read
+def prepare_supervised_group(
+    capture_intake,
+    *,
+    registered=None,
+    slot=1,
+    payload=None,
+    photo_payload=None,
 ):
     h, service = capture_intake.intake, capture_intake.service
-    registered = h.service.confirm_room(
-        h.actor,
-        h.prepare(channel="channel1", room="room1"),
-        idempotency_key="register-supervised-room-" + uuid4().hex,
-    ).room
+    if registered is None:
+        registered = h.service.confirm_room(
+            h.actor,
+            h.prepare(channel="channel1", room="room1"),
+            idempotency_key="register-supervised-room-" + uuid4().hex,
+        ).room
+    else:
+        h.h.now = datetime.now(UTC)
     h.calls.clear()
     binding = service.list_captures(h.actor, registered.source_binding_id)
     fence = manual_profile_fence(h.current)
@@ -205,7 +235,7 @@ def test_supervised_transfer_group_rechecks_actual_owner_and_room(
     start = SupervisedRoomStart(
         operation_id="kakaosupervised_" + uuid4().hex,
         lease_id=h.current.lease_id,
-        slot=1,
+        slot=slot,
         fence=fence,
         source_binding_id=registered.source_binding_id,
         room_id=registered.room_id,
@@ -222,10 +252,15 @@ def test_supervised_transfer_group_rechecks_actual_owner_and_room(
         page=page,
         document=observed_doc,
         target=dict(kind="BLOB", path=None),
-        payload=csv_bytes([["2026-11-18 20:01:00", "synthetic", "질문"]]),
+        payload=payload or csv_bytes([["2026-11-18 20:01:00", "synthetic", "질문"]]),
     )
     h.h.now += timedelta(milliseconds=10)
-    photo = h.prepare(page=page, document=observed_doc, target=dict(kind="UNAVAILABLE", path=None))
+    photo = h.prepare(
+        page=page,
+        document=observed_doc,
+        target=dict(kind="UNAVAILABLE", path=None),
+        payload=photo_payload,
+    )
 
     def reference(capture):
         data = service.read_metadata(fence, capture.capture_id)
@@ -255,7 +290,7 @@ def test_supervised_transfer_group_rechecks_actual_owner_and_room(
     )
     control = object.__new__(FixedKakaoSupervisedControl)
     control.control = h.root / "control"
-    control.control.mkdir(mode=0o750)
+    control.control.mkdir(mode=0o750, exist_ok=True)
     control.downloads = h.root
     control.owner = control.worker = os.getuid()
     for path, raw in {
@@ -275,6 +310,18 @@ def test_supervised_transfer_group_rechecks_actual_owner_and_room(
             h.engine, artifacts=h.artifacts, adapter_release_sha256=sha256(b"synthetic adapter")
         ),
     )
+    if payload is not None:
+        # Real authority rejects downloads that have not completed at wall-clock time.
+        sleep(max(0, (terminal.finished_at - datetime.now(UTC)).total_seconds()))
+    return start, evidence, csv, photo, options
+
+
+@pytest.mark.parametrize("during_read", ["UNCHANGED", "HEARTBEAT", "REVOKED"])
+def test_supervised_transfer_group_rechecks_actual_owner_and_room(
+    capture_intake, monkeypatch, during_read
+):
+    h, service = capture_intake.intake, capture_intake.service
+    start, evidence, csv, photo, options = prepare_supervised_group(capture_intake)
     calls = []
     read = service.read_metadata
 
@@ -312,6 +359,272 @@ def test_supervised_transfer_group_rechecks_actual_owner_and_room(
         assert resolved.evidence == evidence and resolved.result.state == "FAILED"
         assert resolved.start == start and resolved.room_observation.sha256
     assert calls == [csv.capture_id, photo.capture_id] and not h.calls
+
+
+def supervised_publication_setup(capture_intake, *, record_archive=False):
+    h = capture_intake.intake
+    original = h.service.confirm_room(
+        h.actor,
+        h.prepare(channel="channel1", room="room1"),
+        idempotency_key="supervised-source-room-" + uuid4().hex,
+    ).room
+    student, mapping = student_and_map(h.engine, h.actor, original)
+    registered = h.rooms.command_room(
+        h.actor,
+        original.source_binding_id,
+        original.room_id,
+        mapping,
+        idempotency_key="supervised-source-mapping-" + uuid4().hex,
+    ).room
+    source = csv_bytes(
+        [
+            ["2026-11-18 20:01:00", "synthetic", "질문"],
+            ["2026-11-18 20:01:00", "synthetic", "질문"],
+            ["2026-11-18 20:01:02", "synthetic", "사진"],
+        ]
+    )
+    start, evidence, csv, photo, options = prepare_supervised_group(
+        capture_intake,
+        registered=registered,
+        payload=source,
+        photo_payload=png_photo(),
+    )
+    sources = KakaoSourceService(
+        h.engine,
+        artifacts=h.artifacts,
+        authorize_capture=lambda *_: pytest.fail("not an AUTO admission"),
+        record_student_archive=record_student_archive_update if record_archive else None,
+    )
+    publisher = KakaoSupervisedSourcePublication(
+        h.engine,
+        intake=capture_intake.service,
+        sources=sources,
+        capabilities=options["capabilities"],
+        control=options["control"],
+    )
+    return SimpleNamespace(
+        h=h,
+        registered=registered,
+        student=student,
+        start=start,
+        evidence=evidence,
+        csv=csv,
+        photo=photo,
+        source=source,
+        sources=sources,
+        publisher=publisher,
+    )
+
+
+def adopt_supervised(setup, *, start=None, parent=None, actor=None):
+    start = setup.start if start is None else start
+    return setup.publisher.adopt(
+        actor or setup.h.actor,
+        binding=start.source_binding_id,
+        room=start.room_id,
+        lease=start.lease_id,
+        operation=start.operation_id,
+        expected_source_revision_id=parent.resolution.source_revision_id if parent else None,
+        expected_resource_version=parent.resolution.resource_version if parent else 0,
+    )
+
+
+@pytest.fixture
+def supervised_archive_setup(capture_intake):
+    setup = supervised_publication_setup(capture_intake, record_archive=True)
+    try:
+        yield setup
+    finally:
+        # A failed assertion must not leave this disposable room's archive obligation
+        # pending for a different test's private root.
+        queue = KakaoStudentArchiveUpdateRecord
+        with setup.h.engine.begin() as connection:
+            connection.execute(
+                update(queue)
+                .where(
+                    queue.room_id == setup.registered.room_id,
+                    queue.state == "PENDING",
+                )
+                .values(
+                    state="WITHHELD",
+                    completed_at=func.now(),
+                    next_attempt_at=None,
+                    last_error="KAKAO_SUPERVISED_FIXTURE_END",
+                )
+            )
+
+
+def test_supervised_accepted_source_reopens_and_feeds_student_archive_and_report(
+    capture_intake,
+    supervised_archive_setup,
+    tmp_path,
+    monkeypatch,
+):
+    setup = supervised_archive_setup
+    h, start = setup.h, setup.start
+    qa = make_actor(h.engine, role_key="QNA")
+    with pytest.raises(KakaoArchiveError, match="PERMISSION_DENIED"):
+        adopt_supervised(setup, actor=qa)
+    with pytest.raises(KakaoArchiveError, match="RESOURCE_NOT_FOUND"):
+        adopt_supervised(setup, actor=make_actor(h.engine))
+    assert not h.calls
+
+    accepted = adopt_supervised(setup)
+    assert isinstance(accepted.resolution, KakaoSupervisedSourceResolution)
+    assert accepted.manifest.schema_ref == SUPERVISED_SOURCE_RESOLUTION_REF
+    assert accepted.resolution.admission.source.sha256 == sha256(setup.source)
+    assert accepted.resolution.admission.capture_identity == start.operation_id
+    assert h.calls == [setup.csv.capture_id, setup.photo.capture_id]
+    for capture in (setup.csv, setup.photo):
+        (h.run / capture.capture_id / "payload.bin").unlink()
+    assert adopt_supervised(setup).replayed
+    assert h.calls == [setup.csv.capture_id, setup.photo.capture_id]
+    with pytest.raises(KakaoArchiveError, match="IDEMPOTENCY_CONFLICT"):
+        adopt_supervised(
+            setup, start=start.model_copy(update={"lease_id": "kakaoremotelease_" + uuid4().hex})
+        )
+
+    def read_archived(accepted_source):
+        return setup.sources.resolve_archive_material(
+            h.actor,
+            start.source_binding_id,
+            start.room_id,
+            source_revision_id=accepted_source.resolution.source_revision_id,
+        )
+
+    material = read_archived(accepted)
+    evidence = material.photo_review.evidence
+    assert evidence.terminal_state == "FAILED" and evidence.handoff_sha256 == sha256(
+        setup.evidence.encoded()
+    )
+    assert material.snapshot.csv_scope == material.normalization.source_order == "unknown"
+    assert not any(row.attachments for row in material.normalization.messages)
+    assert evidence.photos[0].disposition == "UNASSIGNED"
+    assert evidence.photos[0].original.sha256 == sha256(png_photo())
+    assert len({row.occurrence_id for row in accepted.resolution.rows}) == 3
+
+    scopes = KakaoReportSources(h.engine)
+    (selected,) = scopes.select_for_request(
+        h.actor,
+        KakaoReportBatchCreate(
+            source_binding_id=start.source_binding_id,
+            student_ids=(setup.student.student_id,),
+            period=KakaoReportPeriod(
+                start_date=date(2026, 11, 18), end_date_inclusive=date(2026, 11, 18)
+            ),
+        ),
+    )
+    assert selected.sources[0].resolution == accepted.manifest
+    prepared = KakaoReportEvidencePreparer(scopes, setup.sources).prepare(h.actor, selected)
+    assert len(prepared.worker_input.messages) == 3 and prepared.media_incomplete
+    assert prepared.worker_input.photos[0].existing_message_key is None
+    assert prepared.photos[0].review_evidence == material.photo_review.pointer
+
+    next_start, *_ = prepare_supervised_group(
+        capture_intake,
+        registered=setup.registered,
+        slot=2,
+        payload=csv_bytes([["2026-11-19 09:00:00", "synthetic", "추가 질문"]]),
+        photo_payload=b"not a supported static image",
+    )
+    newer = adopt_supervised(setup, start=next_start, parent=accepted)
+    assert (
+        newer.resolution.admission.expected_source_revision_id
+        == accepted.resolution.source_revision_id
+    )
+    next_material = read_archived(newer)
+    assert next_material.photo_review.evidence.rejected_count == 1
+    assert not next_material.photos and next_material.photo_review.media_incomplete
+    assert adopt_supervised(setup).manifest == accepted.manifest
+
+    root = tmp_path / "private-archive"
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(kakao_student_archive_composition, "_PRIVATE_ROOT", root)
+    attempts = SimpleNamespace(
+        artifacts=h.artifacts,
+        sources=setup.sources,
+        accepted_source_access=lambda *_: pytest.fail("not an AUTO archive source"),
+    )
+    projection = kakao_student_archive_composition.build_student_archive_projection(
+        h.engine, attempts
+    )
+    assert [projection.advance_once() for _ in range(3)] == ["PUBLISHED", "PUBLISHED", "IDLE"]
+    (folder,) = root.iterdir()
+    (stored,) = (folder / "사진").iterdir()
+    assert stored.read_bytes() == png_photo()
+    view = kakao_student_archive.KakaoStudentArchivePublisher(
+        root, lambda *_: pytest.fail("archive read must not materialize photos")
+    ).read_current(
+        setup.student.student_id,
+        setup.student.display_name,
+        authorize=lambda: None,
+    )
+    assert view is not None
+    assert view.manifest.rooms[0].source_resolution == newer.manifest
+    assert len(decode_student_archive_csv(view.csv, expected=view.manifest.csv)) == 4
+
+
+def test_supervised_source_rejects_reassignment_after_capture(capture_intake):
+    setup = supervised_publication_setup(capture_intake)
+    h, registered = setup.h, setup.registered
+    _, changed = student_and_map(h.engine, h.actor, registered)
+    h.rooms.command_room(
+        h.actor,
+        registered.source_binding_id,
+        registered.room_id,
+        changed,
+        idempotency_key="supervised-source-reassignment-" + uuid4().hex,
+    )
+    with pytest.raises(KakaoArchiveError, match="PRECONDITION_FAILED"):
+        adopt_supervised(setup)
+    assert not h.calls
+    with Session(h.engine) as session:
+        assert (
+            session.scalar(
+                select(KakaoSourceRevisionRecord).where(
+                    KakaoSourceRevisionRecord.room_id == registered.room_id
+                )
+            )
+            is None
+        )
+
+
+def test_supervised_source_same_operation_adopts_once_concurrently(capture_intake):
+    setup = supervised_publication_setup(capture_intake)
+    ready = Barrier(2, timeout=20)
+
+    def submit():
+        ready.wait()
+        return adopt_supervised(setup)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(submit) for _ in range(2)]
+        first, second = (future.result(timeout=30) for future in pending)
+    assert first.manifest == second.manifest
+    assert sorted((first.replayed, second.replayed)) == [False, True]
+    with Session(setup.h.engine) as session:
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(KakaoSourceCommandRecord)
+                .where(KakaoSourceCommandRecord.capture_attempt_id == setup.start.operation_id)
+            )
+            == 1
+        )
+
+
+def test_supervised_source_rejects_tampered_transfer_before_adoption(capture_intake):
+    setup = supervised_publication_setup(capture_intake)
+    staged = setup.h.run / setup.csv.capture_id / "payload.bin"
+    staged.write_bytes(b"!" + setup.source[1:])
+    with pytest.raises(KakaoArchiveError, match="MANUAL_CAPTURE_UNAVAILABLE"):
+        adopt_supervised(setup)
+    assert (
+        setup.sources.current_source_revision(
+            setup.h.actor, setup.start.source_binding_id, setup.start.room_id
+        )
+        is None
+    )
 
 
 def prepare_public(capture_intake):

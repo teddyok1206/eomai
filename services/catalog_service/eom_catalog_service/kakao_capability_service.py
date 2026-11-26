@@ -335,14 +335,29 @@ class KakaoCapabilityService:
         selection: SupervisedRoomSelection | None = None,
     ) -> _RoomScope:
         with self._sessions.begin() as session:
-            if mutate:
-                authorize_kakao_actor(
-                    session, actor, PermissionKey.KAKAO_ARCHIVE_READ, now=datetime.now(UTC)
-                )
-            scope = self._scope(session, actor, binding, room, mutate=mutate)
-            if selection is not None and scope != selection.scope:
-                raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
-            return scope
+            return self.validate_supervised_scope(
+                session, actor, binding, room, mutate=mutate, selection=selection
+            )
+
+    def validate_supervised_scope(
+        self,
+        session: Session,
+        actor: ActorContext,
+        binding: str,
+        room: str,
+        *,
+        mutate: bool,
+        selection: SupervisedRoomSelection | None = None,
+    ) -> _RoomScope:
+        """Check the installed room/owner pin in the caller's transaction, without I/O."""
+        if mutate:
+            authorize_kakao_actor(
+                session, actor, PermissionKey.KAKAO_ARCHIVE_READ, now=datetime.now(UTC)
+            )
+        scope = self._scope(session, actor, binding, room, mutate=mutate)
+        if selection is not None and scope != selection.scope:
+            raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+        return scope
 
     def select_supervised_room(
         self,

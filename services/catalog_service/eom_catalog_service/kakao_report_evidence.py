@@ -174,7 +174,7 @@ def _window(
         "CSV_LOCAL_UNVERIFIED" if normalized.source_order == "unknown" else "VERIFIED",
         bool(left or right < len(indices))
         or not (normalized.context_start_verified and normalized.context_end_verified),
-        bool(sidecar is not None and sidecar.evidence.rejected_count),
+        bool(sidecar is not None and sidecar.media_incomplete),
         {photo.attachment_id: photo for photo in admission.attachments},
         {photo.original.sha256: photo.byte_count for photo in material.photos},
         unassigned,

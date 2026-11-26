@@ -73,6 +73,12 @@ exact attempt/fence 검증이 필수다. 같은 요청은 원래 identity를 재
 근거의 metadata와 현재 owner 권한을 다시 검사한다. 정규화/사진만 확인하는 것으로 원본
 접근 철회 검사를 대신하지 않는다. 이 내부 context는 새로운 실행 권한을 부여하지 않는다.
 
+열린 창 수집은 `kakao_supervised_source_publication.py`에서 보호된 인계와 실제 관리자의
+권한·방·lease/fence를 확인한 뒤 같은 source owner의 v2 원본으로 채택한다. 0105는 원본마다
+실제 스키마와 수집 ID를 고정한다. `kakao_supervised_archive_access.py`는 채택된 보관 의무의
+해당 학생·방·원본만 읽는다. 미확정 사진은 기존 미디어 포인터로 누적하되 질문의 확정 첨부로
+만들지 않는다. 앱 조립 및 실방 운영 반영은 최신 체크포인트에서 따로 확인한다.
+
 `kakao_question_service.py`는 accepted source 후보의 최초 저장과 exact revision 조회·검토
 수정을 담당한다. 서버 ID/시각/mapping을 작은 command에 예약하고 기존 publisher 밖의 I/O
 뒤에 current를 CAS로 채택한다. 다른 key의 같은 origin은 명시적 중복 오류이며 수동 결과를

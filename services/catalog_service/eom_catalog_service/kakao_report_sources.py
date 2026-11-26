@@ -8,7 +8,6 @@ from eom_catalog_contracts.kakao_report_requests import (
     KakaoReportSourcePin,
     KakaoReportStudentSources,
 )
-from eom_catalog_contracts.kakao_source import SOURCE_RESOLUTION_REF
 from eom_catalog_contracts.kakao_students import student_display_sha256
 from eom_kakao_archive_contracts.report_coupling import MAX_REPORT_WINDOWS
 from eom_operator_identity import ActorContext, PermissionKey
@@ -28,7 +27,7 @@ from .kakao_student_models import KakaoStudentDisplayRevisionRecord as Display
 from .kakao_student_models import KakaoStudentRecord as Student
 
 _STALE = "KAKAO_REPORT_SOURCE_SCOPE_CHANGED"
-type SourceColumns = tuple[str, str, str, str, int, str, str, str]
+type SourceColumns = tuple[str, str, str, str, int, str, str, str, str]
 
 
 class AcceptedReportSourceReader(KakaoSourceAuthorization, Protocol):
@@ -53,6 +52,7 @@ def _eligible(owner: str, binding: str, students: tuple[str, ...]) -> Select[Sou
             Source.manifest_artifact_id,
             Source.manifest_artifact_revision_id,
             Source.manifest_sha256,
+            Source.manifest_schema_ref,
         )
         .select_from(Room)
         .join(
@@ -91,7 +91,7 @@ def _eligible(owner: str, binding: str, students: tuple[str, ...]) -> Select[Sou
 
 
 def _pin(values: SourceColumns) -> KakaoReportSourcePin:
-    _, room, mapping, revision, version, artifact, artifact_revision, digest = values
+    _, room, mapping, revision, version, artifact, artifact_revision, digest, schema_ref = values
     return KakaoReportSourcePin(
         room_id=room,
         mapping_revision_id=mapping,
@@ -101,7 +101,7 @@ def _pin(values: SourceColumns) -> KakaoReportSourcePin:
             artifact_id=artifact,
             artifact_revision_id=artifact_revision,
             member_path="resolution.json",
-            schema_ref=SOURCE_RESOLUTION_REF,
+            schema_ref=schema_ref,
             media_type="application/json",
             sha256=digest,
         ),

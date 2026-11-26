@@ -11,11 +11,14 @@ from eom_orchestrator.kakao_student_archive import KakaoStudentArchivePublisher
 from eom_protocol.artifact_members import ArtifactMemberPointer
 from sqlalchemy import Engine
 
+from .kakao_source_access import KakaoSourceAuthorization
 from .kakao_student_archive_projection import KakaoStudentArchiveProjection
 from .kakao_student_archive_updates import (
+    KakaoStudentArchiveUpdate,
     KakaoStudentArchiveUpdateStore,
     record_student_archive_update,
 )
+from .kakao_supervised_archive_access import AcceptedSupervisedArchiveRead
 
 if TYPE_CHECKING:
     from .kakao_collection_attempt_service import KakaoCollectionAttemptService
@@ -55,9 +58,14 @@ def build_student_archive_projection(
                 raise ValueError("KAKAO_STUDENT_ARCHIVE_PHOTO_HASH_MISMATCH")
             yield stream
 
+    def access_for_capture(update: KakaoStudentArchiveUpdate) -> KakaoSourceAuthorization:
+        if update.capture_attempt_id.startswith("kakaosupervised_"):
+            return AcceptedSupervisedArchiveRead(update)
+        return attempts.accepted_source_access(update.capture_attempt_id)
+
     return KakaoStudentArchiveProjection(
         KakaoStudentArchiveUpdateStore(engine),
         attempts.sources,
-        attempts.accepted_source_access,
+        access_for_capture,
         KakaoStudentArchivePublisher(_PRIVATE_ROOT, open_photo),
     )

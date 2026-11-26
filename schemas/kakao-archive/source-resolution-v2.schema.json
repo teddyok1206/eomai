@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/source-resolution-v2/2.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "source_revision_id",
+    "command_id",
+    "resource_version",
+    "admission",
+    "created_by",
+    "created_at",
+    "observed_at",
+    "rows",
+    "previous_unmatched_rows"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "kakao-source-resolution/2.0"
+    },
+    "source_revision_id": {
+      "$ref": "eom://schemas/kakao-archive/source-resolution-v1/1.0#/$defs/SourceRevisionId"
+    },
+    "command_id": {
+      "type": "string",
+      "pattern": "^kakaocommand_[0-9a-f]{32}$"
+    },
+    "resource_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "admission": {
+      "$ref": "eom://schemas/kakao-archive/source-admission-v2/2.0"
+    },
+    "created_by": {
+      "type": "string",
+      "pattern": "^operator_[0-9a-f]{32}$"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "(?:Z|\\+00:00)$"
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "(?:Z|\\+00:00)$"
+    },
+    "rows": {
+      "type": "array",
+      "maxItems": 100000,
+      "items": {
+        "$ref": "eom://schemas/kakao-archive/source-resolution-v1/1.0#/$defs/Row"
+      }
+    },
+    "previous_unmatched_rows": {
+      "type": "array",
+      "maxItems": 100000,
+      "uniqueItems": true,
+      "items": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100000
+      }
+    }
+  }
+}

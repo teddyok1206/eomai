@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/source-admission-v2/2.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "source_binding_id",
+    "room_id",
+    "snapshot_revision_id",
+    "normalization_revision_id",
+    "expected_source_revision_id",
+    "expected_resource_version",
+    "source",
+    "snapshot",
+    "normalization",
+    "authority",
+    "attachments"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "kakao-source-admission/2.0"
+    },
+    "source_binding_id": {
+      "type": "string",
+      "pattern": "^kakaobinding_[0-9a-f]{32}$"
+    },
+    "room_id": {
+      "type": "string",
+      "pattern": "^kakaoroom_[0-9a-f]{32}$"
+    },
+    "snapshot_revision_id": {
+      "type": "string",
+      "pattern": "^kakaosnapshotrev_[0-9a-f]{32}$"
+    },
+    "normalization_revision_id": {
+      "type": "string",
+      "pattern": "^kakaonormalizationrev_[0-9a-f]{32}$"
+    },
+    "expected_source_revision_id": {
+      "anyOf": [
+        {
+          "$ref": "eom://schemas/kakao-archive/source-admission-v1/1.0#/$defs/SourceRevisionId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "expected_resource_version": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483646
+    },
+    "source": {
+      "$ref": "eom://schemas/kakao-archive/source-admission-v1/1.0#/$defs/Pointer"
+    },
+    "snapshot": {
+      "$ref": "eom://schemas/kakao-archive/source-admission-v1/1.0#/$defs/Pointer"
+    },
+    "normalization": {
+      "$ref": "eom://schemas/kakao-archive/source-admission-v1/1.0#/$defs/Pointer"
+    },
+    "authority": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation_id",
+        "room_observation",
+        "proof"
+      ],
+      "properties": {
+        "operation_id": {
+          "type": "string",
+          "pattern": "^kakaosupervised_[0-9a-f]{32}$"
+        },
+        "room_observation": {
+          "$ref": "eom://schemas/kakao-archive/source-admission-v1/1.0#/$defs/Pointer"
+        },
+        "proof": {
+          "$ref": "eom://schemas/kakao-archive/source-admission-v1/1.0#/$defs/Pointer"
+        }
+      }
+    },
+    "attachments": {
+      "type": "array",
+      "maxItems": 0
+    }
+  }
+}

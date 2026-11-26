@@ -9,7 +9,7 @@ from pydantic import Field, model_validator
 
 from .kakao_archive import KakaoBindingId, KakaoRoomId
 from .kakao_question import QUESTION_REF, QuestionId, QuestionRevisionId
-from .kakao_source import SOURCE_RESOLUTION_REF, SourceRevisionId
+from .kakao_source import SOURCE_RESOLUTION_REFS, SourceRevisionId
 from .models import FrozenModel, Sha256, UtcDatetime
 from .validation import validate_contract
 
@@ -43,7 +43,7 @@ class KakaoConceptSourcePin(FrozenModel):
     @model_validator(mode="after")
     def accepted_source(self) -> Self:
         if (
-            self.manifest.schema_ref != SOURCE_RESOLUTION_REF
+            self.manifest.schema_ref not in SOURCE_RESOLUTION_REFS
             or self.manifest.media_type != "application/json"
             or len(set(self.closure)) != len(self.closure)
         ):

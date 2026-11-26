@@ -14,11 +14,19 @@ from eom_catalog_contracts.kakao_archive import (
 )
 from eom_catalog_contracts.kakao_media import MEDIA_BLOB_REF, MEDIA_FORMAT_REF
 from eom_catalog_contracts.kakao_question import NORMALIZATION_REF
+from eom_catalog_contracts.kakao_rooms import ROOM_OBSERVATION_REF
 from eom_catalog_contracts.kakao_snapshot import CSV_FORMAT_REF, SNAPSHOT_REF
+from eom_catalog_contracts.kakao_supervised_source import (
+    SUPERVISED_PROOF_MEMBER,
+    SUPERVISED_PROOF_REF,
+    SupervisedSourceOperationId,
+)
 from eom_catalog_contracts.models import FrozenModel, Sha256, UtcDatetime
 from eom_catalog_contracts.validation import validate_contract
 
 SOURCE_RESOLUTION_REF = "eom://schemas/kakao-archive/source-resolution-v1/1.0"
+SUPERVISED_SOURCE_RESOLUTION_REF = "eom://schemas/kakao-archive/source-resolution-v2/2.0"
+SOURCE_RESOLUTION_REFS = frozenset({SOURCE_RESOLUTION_REF, SUPERVISED_SOURCE_RESOLUTION_REF})
 CAPTURE_REF = "eom://schemas/kakao-archive/worker-collection-v1/1.0"
 SourceRevisionId = Annotated[str, Field(pattern=r"^kakaosourcerev_[0-9a-f]{32}$")]
 CommandId = Annotated[str, Field(pattern=r"^kakaocommand_[0-9a-f]{32}$")]
@@ -50,6 +58,23 @@ class KakaoCaptureAuthority(FrozenModel):
         return self
 
 
+class KakaoSupervisedCaptureAuthority(FrozenModel):
+    operation_id: SupervisedSourceOperationId
+    room_observation: ArtifactMemberPointer
+    proof: ArtifactMemberPointer
+
+    @model_validator(mode="after")
+    def evidence_pointers(self) -> Self:
+        _pointer(self.room_observation, ROOM_OBSERVATION_REF, "application/json")
+        _pointer(self.proof, SUPERVISED_PROOF_REF, "application/json")
+        if (
+            self.room_observation.member_path != "observation.json"
+            or self.proof.member_path != SUPERVISED_PROOF_MEMBER
+        ):
+            raise ValueError("KAKAO_ARCHIVE_SOURCE_POINTER_INVALID")
+        return self
+
+
 class KakaoSourceAttachment(FrozenModel):
     attachment_id: str = Field(pattern=r"^kakaoattachment_[0-9a-f]{32}$")
     attachment_revision_id: str = Field(pattern=r"^kakaoattachmentrev_[0-9a-f]{32}$")
@@ -76,8 +101,7 @@ class KakaoSourceAttachment(FrozenModel):
         return self
 
 
-class KakaoSourceAdmission(FrozenModel):
-    schema_version: Literal["kakao-source-admission/1.0"] = "kakao-source-admission/1.0"
+class _SourceAdmission(FrozenModel):
     source_binding_id: KakaoBindingId
     room_id: KakaoRoomId
     snapshot_revision_id: KakaoSnapshotRevisionId
@@ -87,7 +111,6 @@ class KakaoSourceAdmission(FrozenModel):
     source: ArtifactMemberPointer
     snapshot: ArtifactMemberPointer
     normalization: ArtifactMemberPointer
-    authority: KakaoCaptureAuthority
     attachments: tuple[KakaoSourceAttachment, ...] = Field(max_length=2000)
 
     @model_validator(mode="after")
@@ -99,8 +122,39 @@ class KakaoSourceAdmission(FrozenModel):
             raise ValueError("KAKAO_ARCHIVE_SOURCE_PRECONDITION_INVALID")
         if len({a.attachment_id for a in self.attachments}) != len(self.attachments):
             raise ValueError("KAKAO_ARCHIVE_ATTACHMENT_DUPLICATED")
+        return self
+
+
+class KakaoSourceAdmission(_SourceAdmission):
+    schema_version: Literal["kakao-source-admission/1.0"] = "kakao-source-admission/1.0"
+    authority: KakaoCaptureAuthority
+
+    @model_validator(mode="after")
+    def installed_schema(self) -> Self:
         validate_contract("kakao-source-admission-v1", self.model_dump(mode="json"))
         return self
+
+    @property
+    def capture_identity(self) -> str:
+        return self.authority.attempt_id
+
+
+class KakaoSupervisedSourceAdmission(_SourceAdmission):
+    schema_version: Literal["kakao-source-admission/2.0"] = "kakao-source-admission/2.0"
+    authority: KakaoSupervisedCaptureAuthority
+    attachments: tuple[KakaoSourceAttachment, ...] = Field(max_length=0)
+
+    @model_validator(mode="after")
+    def installed_schema(self) -> Self:
+        validate_contract("kakao-source-admission-v2", self.model_dump(mode="json"))
+        return self
+
+    @property
+    def capture_identity(self) -> str:
+        return self.authority.operation_id
+
+
+type KakaoAdmittedSourceInput = KakaoSourceAdmission | KakaoSupervisedSourceAdmission
 
 
 class KakaoSourceRow(FrozenModel):
@@ -124,12 +178,11 @@ class KakaoSourceRow(FrozenModel):
         return self
 
 
-class KakaoSourceResolution(FrozenModel):
-    schema_version: Literal["kakao-source-resolution/1.0"] = "kakao-source-resolution/1.0"
+class _SourceResolution(FrozenModel):
     source_revision_id: SourceRevisionId
     command_id: CommandId
     resource_version: int = Field(strict=True, ge=1, le=2147483647)
-    admission: KakaoSourceAdmission
+    admission: KakaoAdmittedSourceInput
     created_by: str = Field(pattern=r"^operator_[0-9a-f]{32}$")
     created_at: UtcDatetime
     observed_at: UtcDatetime
@@ -159,5 +212,35 @@ class KakaoSourceResolution(FrozenModel):
             previous or self.previous_unmatched_rows
         ):
             raise ValueError("KAKAO_ARCHIVE_SOURCE_CORRESPONDENCE_INVALID")
+        return self
+
+
+class KakaoSourceResolution(_SourceResolution):
+    schema_version: Literal["kakao-source-resolution/1.0"] = "kakao-source-resolution/1.0"
+    admission: KakaoSourceAdmission
+
+    @model_validator(mode="after")
+    def installed_schema(self) -> Self:
         validate_contract("kakao-source-resolution-v1", self.model_dump(mode="json"))
         return self
+
+    @property
+    def manifest_schema_ref(self) -> str:
+        return SOURCE_RESOLUTION_REF
+
+
+class KakaoSupervisedSourceResolution(_SourceResolution):
+    schema_version: Literal["kakao-source-resolution/2.0"] = "kakao-source-resolution/2.0"
+    admission: KakaoSupervisedSourceAdmission
+
+    @model_validator(mode="after")
+    def installed_schema(self) -> Self:
+        validate_contract("kakao-source-resolution-v2", self.model_dump(mode="json"))
+        return self
+
+    @property
+    def manifest_schema_ref(self) -> str:
+        return SUPERVISED_SOURCE_RESOLUTION_REF
+
+
+type KakaoAcceptedSourceResolution = KakaoSourceResolution | KakaoSupervisedSourceResolution

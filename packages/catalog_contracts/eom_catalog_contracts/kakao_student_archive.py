@@ -8,7 +8,7 @@ from pydantic import Field, model_validator
 
 from .kakao_archive import KakaoBindingId, KakaoRoomId
 from .kakao_media import MEDIA_FORMAT_REF
-from .kakao_source import SOURCE_RESOLUTION_REF, SourceRevisionId
+from .kakao_source import SOURCE_RESOLUTION_REFS, SourceRevisionId
 from .kakao_students import KakaoStudentId, KakaoStudentRevisionId
 from .models import FrozenModel, Sha256, UtcDatetime
 from .validation import validate_contract
@@ -33,10 +33,10 @@ class KakaoStudentArchiveRoomPin(FrozenModel):
 
     @model_validator(mode="after")
     def correct_resolution_schema(self) -> Self:
-        if (self.source_resolution.schema_ref, self.source_resolution.media_type) != (
-            SOURCE_RESOLUTION_REF,
-            "application/json",
-        ):
+        if self.source_resolution.schema_ref not in SOURCE_RESOLUTION_REFS or (
+            self.source_resolution.media_type,
+            self.source_resolution.member_path,
+        ) != ("application/json", "resolution.json"):
             raise ValueError("KAKAO_STUDENT_ARCHIVE_SOURCE_POINTER_INVALID")
         return self
 

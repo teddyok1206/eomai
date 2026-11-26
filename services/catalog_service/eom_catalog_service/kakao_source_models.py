@@ -2,6 +2,10 @@
 
 from datetime import datetime
 
+from eom_catalog_contracts.kakao_source import (
+    SOURCE_RESOLUTION_REF,
+    SUPERVISED_SOURCE_RESOLUTION_REF,
+)
 from eom_orchestrator.models import Base
 from sqlalchemy import (
     CheckConstraint,
@@ -86,7 +90,7 @@ class KakaoSourceCommandRecord(Base):
             name="ck_kakao_source_command_ids",
         ),
         CheckConstraint(
-            "capture_attempt_id ~ '^kakaoattempt_[0-9a-f]{32}$'",
+            "capture_attempt_id ~ '^(kakaoattempt|kakaosupervised)_[0-9a-f]{32}$'",
             name="ck_kakao_source_command_attempt",
         ),
         CheckConstraint(
@@ -111,7 +115,7 @@ class KakaoSourceCommandRecord(Base):
     room_id: Mapped[str] = mapped_column(String(42), nullable=False)
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
     request_sha256: Mapped[str] = mapped_column(String(71), nullable=False)
-    capture_attempt_id: Mapped[str] = mapped_column(String(45), nullable=False)
+    capture_attempt_id: Mapped[str] = mapped_column(String(48), nullable=False)
     source_revision_id: Mapped[str] = mapped_column(String(47), nullable=False)
     previous_revision_id: Mapped[str | None] = mapped_column(String(47))
     expected_resource_version: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -168,6 +172,11 @@ class KakaoSourceRevisionRecord(Base):
         ),
         CheckConstraint("manifest_sha256 ~ '^sha256:[0-9a-f]{64}$'", name="ck_kakao_source_hash"),
         CheckConstraint(
+            f"manifest_schema_ref IN ('{SOURCE_RESOLUTION_REF}', "
+            f"'{SUPERVISED_SOURCE_RESOLUTION_REF}')",
+            name="ck_kakao_source_manifest_schema",
+        ),
+        CheckConstraint(
             "(resource_version = 1 AND previous_revision_id IS NULL) OR "
             "(resource_version BETWEEN 2 AND 2147483647 AND previous_revision_id IS NOT NULL "
             "AND previous_revision_id <> source_revision_id)",
@@ -190,6 +199,9 @@ class KakaoSourceRevisionRecord(Base):
     manifest_artifact_id: Mapped[str] = mapped_column(String(41), nullable=False)
     manifest_artifact_revision_id: Mapped[str] = mapped_column(String(36), nullable=False)
     manifest_sha256: Mapped[str] = mapped_column(String(71), nullable=False)
+    manifest_schema_ref: Mapped[str] = mapped_column(
+        String(96), nullable=False, server_default=SOURCE_RESOLUTION_REF
+    )
     publication_job_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("jobs.job_id", ondelete="RESTRICT"), nullable=False
     )

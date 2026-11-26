@@ -4,6 +4,7 @@ from datetime import date, datetime
 
 from eom_orchestrator.models import Base
 from sqlalchemy import (
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -35,6 +36,21 @@ class KakaoReportBatchRecord(Base):
             "source_binding_id",
             "idempotency_key",
             name="uq_kakao_report_batch_request",
+        ),
+        CheckConstraint(
+            "batch_id ~ '^kakaoreportbatch_[0-9a-f]{32}$' "
+            "AND identity_session_id ~ '^apisession_[0-9a-f]{32}$' "
+            "AND idempotency_key ~ '^[!-~]{16,128}$' "
+            "AND request_sha256 ~ '^sha256:[0-9a-f]{64}$'",
+            name="ck_kakao_report_batch_ids",
+        ),
+        CheckConstraint(
+            "end_date-start_date BETWEEN 0 AND 91", name="ck_kakao_report_batch_period"
+        ),
+        CheckConstraint(
+            "student_count BETWEEN 1 AND 20 AND next_ordinal BETWEEN 1 AND student_count+1 "
+            "AND (due_at IS NULL) = (next_ordinal = student_count+1)",
+            name="ck_kakao_report_batch_cursor",
         ),
         Index(
             "ix_kakao_report_due", "due_at", "batch_id", postgresql_where=text("due_at IS NOT NULL")
@@ -80,6 +96,35 @@ class KakaoReportChildRecord(Base):
             name="fk_kakao_report_result",
             ondelete="RESTRICT",
         ),
+        CheckConstraint(
+            "ordinal BETWEEN 1 AND 20 AND child_id ~ '^kakaoreportchild_[0-9a-f]{32}$' "
+            "AND selection_sha256 ~ '^sha256:[0-9a-f]{64}$' "
+            "AND jsonb_typeof(source_selection) = 'object' "
+            "AND pg_column_size(source_selection) <= 16384 "
+            "AND source_selection ? 'student_id' AND source_selection->>'student_id' = student_id",
+            name="ck_kakao_report_child_scope",
+        ),
+        CheckConstraint(
+            "num_nonnulls(input_artifact_id,input_artifact_revision_id,input_sha256) IN (0,3) "
+            "AND num_nonnulls(result_artifact_id,result_artifact_revision_id,result_sha256) "
+            "IN (0,3) "
+            "AND (input_sha256 IS NULL OR input_sha256 ~ '^sha256:[0-9a-f]{64}$') "
+            "AND (result_sha256 IS NULL OR result_sha256 ~ '^sha256:[0-9a-f]{64}$') "
+            "AND (workflow_id IS NULL) = (start_command_id IS NULL) "
+            "AND (workflow_id IS NULL OR input_artifact_id IS NOT NULL)",
+            name="ck_kakao_report_child_pins",
+        ),
+        CheckConstraint(
+            "((state='WAITING' AND input_artifact_id IS NULL AND workflow_id IS NULL) "
+            "OR (state='PREPARED' AND input_artifact_id IS NOT NULL AND workflow_id IS NULL) "
+            "OR (state IN ('SUBMITTED','DRAFT_READY') AND workflow_id IS NOT NULL) "
+            "OR state='FAILED') "
+            "AND (result_artifact_id IS NOT NULL) = (state='DRAFT_READY') "
+            "AND (completed_at IS NOT NULL) = (state IN ('DRAFT_READY','FAILED')) "
+            "AND (error_code IS NOT NULL) = (state='FAILED') "
+            "AND (error_code IS NULL OR error_code ~ '^KAKAO_REPORT_[A-Z0-9_]{2,80}$')",
+            name="ck_kakao_report_child_state",
+        ),
     )
     child_id: Mapped[str] = mapped_column(String(49), primary_key=True)
     batch_id: Mapped[str] = mapped_column(
@@ -95,10 +140,26 @@ class KakaoReportChildRecord(Base):
     input_artifact_id: Mapped[str | None] = mapped_column(String(41))
     input_artifact_revision_id: Mapped[str | None] = mapped_column(String(36))
     input_sha256: Mapped[str | None] = mapped_column(String(71))
-    # Migration 0103 enforces the cross-owner FKs. Catalog-only reads must not
-    # import the Workflow runner just to resolve an ORM metadata relationship.
-    workflow_id: Mapped[str | None] = mapped_column(String(41))
-    start_command_id: Mapped[str | None] = mapped_column(String(38))
+    # Mirror the existing DB constraints in composed metadata. Catalog's own flush
+    # order does not depend on importing Workflow's ORM or traversing a relationship.
+    workflow_id: Mapped[str | None] = mapped_column(
+        String(41),
+        ForeignKey(
+            "workflow_instances.workflow_id",
+            name="kakao_report_children_workflow_id_fkey",
+            ondelete="RESTRICT",
+            use_alter=True,
+        ),
+    )
+    start_command_id: Mapped[str | None] = mapped_column(
+        String(38),
+        ForeignKey(
+            "workflow_commands.command_id",
+            name="kakao_report_children_start_command_id_fkey",
+            ondelete="RESTRICT",
+            use_alter=True,
+        ),
+    )
     result_artifact_id: Mapped[str | None] = mapped_column(String(41))
     result_artifact_revision_id: Mapped[str | None] = mapped_column(String(36))
     result_sha256: Mapped[str | None] = mapped_column(String(71))

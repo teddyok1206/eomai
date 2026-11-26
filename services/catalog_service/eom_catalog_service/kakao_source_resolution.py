@@ -8,10 +8,15 @@ from eom_catalog_contracts.kakao_archive import KakaoMessageNormalization, Kakao
 from eom_catalog_contracts.kakao_media import KakaoMediaBlobReceipt
 from eom_catalog_contracts.kakao_snapshot import KakaoRoomSnapshot
 from eom_catalog_contracts.kakao_source import (
+    KakaoAcceptedSourceResolution,
+    KakaoAdmittedSourceInput,
     KakaoSourceAdmission,
     KakaoSourceResolution,
     KakaoSourceRow,
+    KakaoSupervisedSourceAdmission,
+    KakaoSupervisedSourceResolution,
 )
+from eom_catalog_contracts.kakao_supervised_source import KakaoSupervisedSourceProof
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 
 from eom_catalog_service.kakao_csv_parser import parse_kakao_csv
@@ -182,17 +187,50 @@ def validate_capture_source(
                 raise ValueError("KAKAO_ARCHIVE_ATTACHMENT_MEDIA_INVALID")
 
 
+def validate_supervised_capture_source(
+    admission: KakaoSupervisedSourceAdmission,
+    *,
+    proof: KakaoSupervisedSourceProof,
+    snapshot: KakaoRoomSnapshot,
+    normalization: KakaoMessageNormalization,
+    source: bytes,
+) -> None:
+    if (
+        (snapshot.source_binding_id, snapshot.room_id, snapshot.snapshot_revision_id)
+        != (admission.source_binding_id, admission.room_id, admission.snapshot_revision_id)
+        or snapshot.observed_at_utc != proof.observed_at
+        or snapshot.csv_scope != "unknown"
+        or snapshot.source_sha256 != proof.csv_sha256
+        or snapshot.source_bytes != proof.csv_bytes
+        or len(source) != proof.csv_bytes
+        or sha256_bytes(source) != proof.csv_sha256
+    ):
+        raise ValueError("KAKAO_ARCHIVE_CAPTURE_SOURCE_MISMATCH")
+    # The protected transfer proves a received file and its room, not the CSV's
+    # complete range, timezone, sender direction, or any photo's message row.
+    rebuilt = parse_kakao_csv(
+        source,
+        source_binding_id=admission.source_binding_id,
+        room_id=admission.room_id,
+        snapshot_revision_id=admission.snapshot_revision_id,
+        normalization_revision_id=admission.normalization_revision_id,
+        observed_at_utc=snapshot.observed_at_utc,
+    )
+    if rebuilt != normalization:
+        raise ValueError("KAKAO_ARCHIVE_NORMALIZATION_MISMATCH")
+
+
 def build_source_resolution(
-    admission: KakaoSourceAdmission,
+    admission: KakaoAdmittedSourceInput,
     normalization: KakaoMessageNormalization,
     *,
     source_revision_id: str,
     command_id: str,
     owner: str,
     reserved_at: datetime,
-    previous: KakaoSourceResolution | None = None,
+    previous: KakaoAcceptedSourceResolution | None = None,
     previous_normalization: KakaoMessageNormalization | None = None,
-) -> KakaoSourceResolution:
+) -> KakaoAcceptedSourceResolution:
     if (previous is None) != (previous_normalization is None) or (previous is None) != (
         admission.expected_source_revision_id is None
     ):
@@ -206,7 +244,13 @@ def build_source_resolution(
             or previous.resource_version != admission.expected_resource_version
             or previous.admission.normalization_revision_id
             != previous_normalization.normalization_revision_id
+            or previous.admission.snapshot_revision_id
+            != previous_normalization.snapshot_revision_id
+            or previous.admission.source.sha256 != previous_normalization.source_sha256
+            or previous.observed_at != previous_normalization.observed_at_utc
             or (previous.admission.source_binding_id, previous.admission.room_id)
+            != (admission.source_binding_id, admission.room_id)
+            or (previous_normalization.source_binding_id, previous_normalization.room_id)
             != (admission.source_binding_id, admission.room_id)
         ):
             raise ValueError("KAKAO_ARCHIVE_SOURCE_PRECONDITION_INVALID")
@@ -234,14 +278,16 @@ def build_source_resolution(
                 evidence_changed=match.evidence_changed if match else False,
             )
         )
-    return KakaoSourceResolution(
+    values = dict(
         source_revision_id=source_revision_id,
         command_id=command_id,
         resource_version=admission.expected_resource_version + 1,
-        admission=admission,
         created_by=owner,
         created_at=reserved_at,
         observed_at=normalization.observed_at_utc,
         rows=tuple(rows),
         previous_unmatched_rows=unmatched,
     )
+    if isinstance(admission, KakaoSupervisedSourceAdmission):
+        return KakaoSupervisedSourceResolution.model_validate({**values, "admission": admission})
+    return KakaoSourceResolution.model_validate({**values, "admission": admission})

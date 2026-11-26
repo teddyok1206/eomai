@@ -23,7 +23,10 @@ from eom_catalog_contracts.kakao_rooms import KakaoRoomMutation
 from eom_identifiers import sha256_bytes
 from eom_kakao_archive_contracts.kakao_remote import ProfileFence
 from eom_kakao_archive_contracts.supervised_room import SupervisedRoomResult, SupervisedRoomStart
-from eom_kakao_archive_contracts.supervised_source_evidence import SupervisedSourceEvidence
+from eom_kakao_archive_contracts.supervised_source_evidence import (
+    SupervisedRetainedDownload,
+    SupervisedSourceEvidence,
+)
 from eom_operator_identity import ActorContext
 from eom_orchestrator.database import build_session_factory
 from eom_orchestrator.kakao_download_inputs import (
@@ -37,7 +40,7 @@ from sqlalchemy import Engine
 
 from .kakao_archive_authorization import KakaoArchiveError
 from .kakao_archive_commands import validate_kakao_idempotency_key
-from .kakao_capability_service import KakaoCapabilityService
+from .kakao_capability_service import KakaoCapabilityService, SupervisedRoomSelection
 from .kakao_csv_parser import read_kakao_csv_messages
 from .kakao_manual_capture_access import (
     OwnedManualCaptureRun,
@@ -59,7 +62,11 @@ class ScopedSupervisedTransfers:
     start: SupervisedRoomStart = field(repr=False)
     result: SupervisedRoomResult
     evidence: SupervisedSourceEvidence
-    room_observation: ArtifactMemberPointer
+    selection: SupervisedRoomSelection = field(repr=False)
+
+    @property
+    def room_observation(self) -> ArtifactMemberPointer:
+        return self.selection.scope.observation
 
 
 def _observed_keys(metadata: KakaoDownloadMetadata) -> tuple[str, str] | None:
@@ -205,7 +212,43 @@ class KakaoCaptureIntakeService:
         )
         if self._capture_run(actor, binding, lease) != run:
             raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
-        return ScopedSupervisedTransfers(start, result, evidence, selection.scope.observation)
+        return ScopedSupervisedTransfers(start, result, evidence, selection)
+
+    def read_supervised_payload(
+        self,
+        actor: ActorContext,
+        transfers: ScopedSupervisedTransfers,
+        reference: SupervisedRetainedDownload,
+    ) -> bytes:
+        """Read only a transfer from the sealed group; verify the same receipt/observation."""
+        start = transfers.start
+        if reference != transfers.evidence.csv and not any(
+            photo.transfer == reference for photo in transfers.evidence.photos
+        ):
+            raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+        run = self._capture_run(actor, start.source_binding_id, start.lease_id)
+        if (run.fence, run.binding_version) != (start.fence, start.binding_version):
+            raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+        try:
+            received = self._read_download(run.fence, reference.capture_id)
+        except KakaoDownloadInputError:
+            raise KakaoArchiveError("KAKAO_ARCHIVE_MANUAL_CAPTURE_UNAVAILABLE") from None
+        run.validate_transfer_interval(received.receipt.started_at, received.receipt.completed_at)
+        member = received.receipt.member
+        if (
+            received.receipt.capture_id != reference.capture_id
+            or received.receipt.phase != "RECEIVED"
+            or member is None
+            or received.observation_bytes is None
+            or sha256_bytes(received.receipt_bytes) != reference.receipt_sha256
+            or sha256_bytes(received.observation_bytes) != reference.observation_sha256
+            or len(received.payload) != member.size_bytes
+        ):
+            raise KakaoArchiveError("KAKAO_ARCHIVE_MANUAL_CAPTURE_UNAVAILABLE")
+        latest = self._capture_run(actor, start.source_binding_id, start.lease_id)
+        if latest != run:
+            raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+        return received.payload
 
     def inspect_photo_occurrence(
         self,

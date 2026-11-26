@@ -24,10 +24,19 @@ from eom_catalog_contracts.kakao_media import KakaoMediaBlobReceipt
 from eom_catalog_contracts.kakao_snapshot import KakaoRoomSnapshot
 from eom_catalog_contracts.kakao_source import (
     SOURCE_RESOLUTION_REF,
+    SUPERVISED_SOURCE_RESOLUTION_REF,
+    KakaoAcceptedSourceResolution,
+    KakaoAdmittedSourceInput,
     KakaoSourceAdmission,
     KakaoSourceResolution,
+    KakaoSupervisedSourceAdmission,
+    KakaoSupervisedSourceResolution,
 )
 from eom_catalog_contracts.kakao_student_archive import KakaoStudentArchivePhoto
+from eom_catalog_contracts.kakao_supervised_source import (
+    MAX_SUPERVISED_PROOF_BYTES,
+    KakaoSupervisedSourceProof,
+)
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_operator_identity.contracts import ActorContext, PermissionKey
 from eom_orchestrator.database import build_session_factory
@@ -38,6 +47,7 @@ from sqlalchemy.orm import Session
 from eom_catalog_service.artifacts import CatalogArtifactService
 from eom_catalog_service.kakao_archive_authorization import (
     KakaoArchiveError,
+    authorize_kakao_actor,
     authorize_kakao_room_scopes,
 )
 from eom_catalog_service.kakao_archive_commands import (
@@ -70,6 +80,7 @@ from eom_catalog_service.kakao_source_pointers import (
 from eom_catalog_service.kakao_source_resolution import (
     build_source_resolution,
     validate_capture_source,
+    validate_supervised_capture_source,
 )
 
 MAX_RESOLUTION_BYTES = 64 * 1024 * 1024
@@ -78,7 +89,7 @@ type StudentArchiveUpdateRecorder = Callable[[Session, KakaoSourceRevisionRecord
 
 @dataclass(frozen=True, slots=True)
 class AcceptedKakaoSource:
-    resolution: KakaoSourceResolution
+    resolution: KakaoAcceptedSourceResolution
     manifest: ArtifactMemberPointer
     publication_job_id: str
     replayed: bool = False
@@ -95,7 +106,13 @@ class AcceptedKakaoQuestionSource:
 @dataclass(frozen=True, slots=True)
 class AcceptedKakaoCapturePhotoReview:
     pointer: ArtifactMemberPointer
-    evidence: KakaoCaptureReviewPhotos
+    evidence: KakaoCaptureReviewPhotos | KakaoSupervisedSourceProof
+
+    @property
+    def media_incomplete(self) -> bool:
+        if isinstance(self.evidence, KakaoSupervisedSourceProof):
+            return self.evidence.media_incomplete
+        return self.evidence.rejected_count > 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,16 +133,25 @@ class _Reservation:
     completed: bool
 
 
-def source_admission_pointers(admission: KakaoSourceAdmission) -> tuple[ArtifactMemberPointer, ...]:
-    authority = admission.authority
+def source_admission_pointers(
+    admission: KakaoAdmittedSourceInput,
+) -> tuple[ArtifactMemberPointer, ...]:
+    evidence: tuple[ArtifactMemberPointer, ...]
+    if isinstance(admission, KakaoSourceAdmission):
+        authority = admission.authority
+        evidence = (
+            authority.command,
+            authority.capability,
+            authority.capture_report,
+            authority.capture_result,
+        )
+    else:
+        evidence = admission.authority.room_observation, admission.authority.proof
     values = (
         admission.source,
         admission.snapshot,
         admission.normalization,
-        authority.command,
-        authority.capability,
-        authority.capture_report,
-        authority.capture_result,
+        *evidence,
         *(
             pointer
             for attachment in admission.attachments
@@ -189,7 +215,7 @@ class KakaoSourceService:
         return owner
 
     def _authority(
-        self, session: Session, actor: KakaoSourcePrincipal, admission: KakaoSourceAdmission
+        self, session: Session, actor: KakaoSourcePrincipal, admission: KakaoAdmittedSourceInput
     ) -> None:
         try:
             source_authorization(actor, self._authorize_capture).authorize_capture(
@@ -202,7 +228,7 @@ class KakaoSourceService:
         validate_source_pointer_metadata_batch(session, source_admission_pointers(admission))
 
     @staticmethod
-    def _precondition(head: KakaoSourceHeadRecord, admission: KakaoSourceAdmission) -> None:
+    def _precondition(head: KakaoSourceHeadRecord, admission: KakaoAdmittedSourceInput) -> None:
         if (head.current_source_revision_id, head.resource_version) != (
             admission.expected_source_revision_id,
             admission.expected_resource_version,
@@ -210,7 +236,7 @@ class KakaoSourceService:
             raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
 
     def _reserve(
-        self, actor: KakaoSourcePrincipal, admission: KakaoSourceAdmission, key: str
+        self, actor: KakaoSourcePrincipal, admission: KakaoAdmittedSourceInput, key: str
     ) -> _Reservation:
         digest = kakao_command_sha256(admission)
         with self._sessions.begin() as session:
@@ -241,8 +267,7 @@ class KakaoSourceService:
                 session.scalar(
                     select(KakaoSourceCommandRecord.command_id).where(
                         KakaoSourceCommandRecord.source_binding_id == admission.source_binding_id,
-                        KakaoSourceCommandRecord.capture_attempt_id
-                        == admission.authority.attempt_id,
+                        KakaoSourceCommandRecord.capture_attempt_id == admission.capture_identity,
                     )
                 )
                 is not None
@@ -274,7 +299,7 @@ class KakaoSourceService:
                     room_id=admission.room_id,
                     idempotency_key=key,
                     request_sha256=digest,
-                    capture_attempt_id=admission.authority.attempt_id,
+                    capture_attempt_id=admission.capture_identity,
                     source_revision_id=reserved.source_revision_id,
                     previous_revision_id=admission.expected_source_revision_id,
                     expected_resource_version=admission.expected_resource_version,
@@ -285,10 +310,16 @@ class KakaoSourceService:
             )
             return reserved
 
-    def _check(self, actor: KakaoSourcePrincipal, admission: KakaoSourceAdmission) -> None:
+    def _check(
+        self,
+        actor: KakaoSourcePrincipal,
+        admission: KakaoAdmittedSourceInput,
+        media: tuple[ArtifactMemberPointer, ...],
+    ) -> None:
         with self._sessions.begin() as session:
             self._scope(session, actor, admission.source_binding_id, admission.room_id, mutate=True)
             self._authority(session, actor, admission)
+            validate_source_pointer_metadata_batch(session, media)
 
     def _read(self, pointer: ArtifactMemberPointer, *, limit: int) -> bytes:
         try:
@@ -306,6 +337,82 @@ class KakaoSourceService:
             return payload
         except (ValueError, OSError):
             raise KakaoArchiveError("KAKAO_ARCHIVE_SOURCE_ARTIFACT_UNAVAILABLE") from None
+
+    def _supervised_proof(
+        self, admission: KakaoSupervisedSourceAdmission, owner: str, *, observed_at: datetime
+    ) -> KakaoSupervisedSourceProof:
+        raw = self._read(admission.authority.proof, limit=MAX_SUPERVISED_PROOF_BYTES)
+        proof = KakaoSupervisedSourceProof.model_validate_json(raw)
+        if raw != canonical_json_bytes(proof.model_dump(mode="json")) or (
+            proof.source_binding_id,
+            proof.room_id,
+            proof.owner_operator_id,
+            proof.operation_id,
+            proof.room_observation,
+            proof.csv_sha256,
+            proof.observed_at,
+        ) != (
+            admission.source_binding_id,
+            admission.room_id,
+            owner,
+            admission.capture_identity,
+            admission.authority.room_observation,
+            admission.source.sha256,
+            observed_at,
+        ):
+            raise ValueError("KAKAO_ARCHIVE_CAPTURE_SOURCE_MISMATCH")
+        return proof
+
+    def _verify_supervised_media(self, proof: KakaoSupervisedSourceProof) -> None:
+        checked: dict[tuple[ArtifactMemberPointer, ArtifactMemberPointer], int] = {}
+        for photo in proof.photos:
+            original, manifest = photo.original, photo.media_receipt
+            pair = original, manifest
+            if pair not in checked:
+                receipt = KakaoMediaBlobReceipt.model_validate_json(
+                    self._read(manifest, limit=32_768)
+                )
+                if (receipt.source_binding_id, receipt.source_sha256, receipt.media_type) != (
+                    proof.source_binding_id,
+                    original.sha256,
+                    original.media_type,
+                ) or receipt.source_bytes != photo.byte_count:
+                    raise ValueError("KAKAO_ARCHIVE_ATTACHMENT_MEDIA_INVALID")
+                member = self._artifacts.open_verified_member(
+                    artifact_id=original.artifact_id,
+                    revision_id=original.artifact_revision_id,
+                    member_path=original.member_path,
+                    sha256=original.sha256,
+                    media_type=original.media_type,
+                    schema_ref=original.schema_ref,
+                    max_bytes=photo.byte_count,
+                )
+                with member.stream:
+                    checked[pair] = member.content_length
+            if checked[pair] != photo.byte_count:
+                raise ValueError("KAKAO_ARCHIVE_ATTACHMENT_MEDIA_INVALID")
+
+    def _supervised_input(
+        self,
+        admission: KakaoSupervisedSourceAdmission,
+        owner: str,
+    ) -> tuple[KakaoMessageNormalization, tuple[ArtifactMemberPointer, ...]]:
+        normalization = KakaoMessageNormalization.model_validate_json(
+            self._read(admission.normalization, limit=128 * 1024 * 1024)
+        )
+        snapshot = KakaoRoomSnapshot.model_validate_json(
+            self._read(admission.snapshot, limit=32768)
+        )
+        proof = self._supervised_proof(admission, owner, observed_at=snapshot.observed_at_utc)
+        validate_supervised_capture_source(
+            admission,
+            proof=proof,
+            snapshot=snapshot,
+            normalization=normalization,
+            source=self._read(admission.source, limit=32 * 1024 * 1024),
+        )
+        self._verify_supervised_media(proof)
+        return normalization, proof.references()
 
     def _inputs(self, admission: KakaoSourceAdmission) -> KakaoMessageNormalization:
         normalization = KakaoMessageNormalization.model_validate_json(
@@ -363,10 +470,14 @@ class KakaoSourceService:
         return normalization
 
     def admit_source(
-        self, actor: KakaoSourcePrincipal, admission: KakaoSourceAdmission, *, idempotency_key: str
+        self,
+        actor: KakaoSourcePrincipal,
+        admission: KakaoAdmittedSourceInput,
+        *,
+        idempotency_key: str,
     ) -> AcceptedKakaoSource:
         try:
-            admission = KakaoSourceAdmission.model_validate(admission.model_dump(mode="json"))
+            admission = type(admission).model_validate(admission.model_dump(mode="json"))
             key = validate_kakao_idempotency_key(idempotency_key)
             reserved = self._reserve(actor, admission, key)
             if reserved.completed:
@@ -379,16 +490,24 @@ class KakaoSourceService:
                 return AcceptedKakaoSource(
                     accepted.resolution, accepted.manifest, accepted.publication_job_id, True
                 )
-            normalization = self._inputs(admission)
+            if isinstance(admission, KakaoSupervisedSourceAdmission):
+                normalization, media = self._supervised_input(admission, reserved.owner)
+            else:
+                normalization, media = self._inputs(admission), ()
             previous = None
             previous_normalization = None
             if admission.expected_source_revision_id is not None:
-                previous = self.get_source(
+                previous = self._read_accepted_source(
                     actor,
                     admission.source_binding_id,
                     admission.room_id,
                     source_revision_id=admission.expected_source_revision_id,
+                    aligning_for=admission,
                 ).resolution
+                if isinstance(admission, KakaoSupervisedSourceAdmission) and (
+                    normalization.observed_at_utc < previous.observed_at
+                ):
+                    raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
                 previous_normalization = KakaoMessageNormalization.model_validate_json(
                     self._read(previous.admission.normalization, limit=128 * 1024 * 1024)
                 )
@@ -405,7 +524,7 @@ class KakaoSourceService:
             payload = canonical_json_bytes(resolution.model_dump(mode="json"))
             if len(payload) > MAX_RESOLUTION_BYTES:
                 raise ValueError("KAKAO_ARCHIVE_SOURCE_BYTES_LIMIT")
-            self._check(actor, admission)
+            self._check(actor, admission, media)
             with tempfile.TemporaryDirectory(
                 prefix="kakao-source.", dir=self._artifacts.settings.staging_root
             ) as directory:
@@ -430,7 +549,7 @@ class KakaoSourceService:
                     },
                     file_metadata={
                         "resolution.json": {
-                            "schema_ref": SOURCE_RESOLUTION_REF,
+                            "schema_ref": resolution.manifest_schema_ref,
                             "media_type": "application/json",
                         }
                     },
@@ -444,11 +563,11 @@ class KakaoSourceService:
                 artifact_id=artifact.artifact_id,
                 artifact_revision_id=artifact.revision_id,
                 member_path="resolution.json",
-                schema_ref=SOURCE_RESOLUTION_REF,
+                schema_ref=resolution.manifest_schema_ref,
                 media_type="application/json",
                 sha256=artifact.content_hash,
             )
-            replayed = self._adopt(actor, resolution, pointer, artifact.job_id, key)
+            replayed = self._adopt(actor, resolution, pointer, artifact.job_id, key, media)
             return AcceptedKakaoSource(resolution, pointer, artifact.job_id, replayed)
         except KakaoArchiveError:
             raise
@@ -458,10 +577,11 @@ class KakaoSourceService:
     def _adopt(
         self,
         actor: KakaoSourcePrincipal,
-        resolution: KakaoSourceResolution,
+        resolution: KakaoAcceptedSourceResolution,
         pointer: ArtifactMemberPointer,
         job_id: str,
         key: str,
+        media: tuple[ArtifactMemberPointer, ...],
     ) -> bool:
         admission = resolution.admission
         with self._sessions.begin() as session:
@@ -471,6 +591,7 @@ class KakaoSourceService:
             lock_kakao_intent(session, owner, "source/" + admission.room_id, key)
             self._scope(session, actor, admission.source_binding_id, admission.room_id, mutate=True)
             self._authority(session, actor, admission)
+            validate_source_pointer_metadata_batch(session, media)
             command = session.get(KakaoSourceCommandRecord, resolution.command_id)
             if (
                 command is None
@@ -481,6 +602,7 @@ class KakaoSourceService:
             logical, revision = validate_source_pointer_metadata(session, pointer)
             if (
                 logical.artifact_type != "kakao-source-resolution"
+                or pointer.schema_ref != resolution.manifest_schema_ref
                 or revision.job_id != job_id
                 or revision.content_hash != pointer.sha256
                 or revision.manifest.get("primary_file") != "resolution.json"
@@ -492,6 +614,7 @@ class KakaoSourceService:
                     stored is None
                     or stored.manifest_sha256 != pointer.sha256
                     or stored.manifest_artifact_revision_id != pointer.artifact_revision_id
+                    or stored.manifest_schema_ref != pointer.schema_ref
                 ):
                     raise KakaoArchiveError("KAKAO_ARCHIVE_STORED_SOURCE_INVALID")
                 return True
@@ -512,6 +635,7 @@ class KakaoSourceService:
                 manifest_artifact_id=pointer.artifact_id,
                 manifest_artifact_revision_id=pointer.artifact_revision_id,
                 manifest_sha256=pointer.sha256,
+                manifest_schema_ref=pointer.schema_ref,
                 publication_job_id=job_id,
                 row_count=len(resolution.rows),
                 observed_at=resolution.observed_at,
@@ -576,6 +700,62 @@ class KakaoSourceService:
             revision_id = command.source_revision_id
         return self.get_source(actor, source_binding_id, room_id, source_revision_id=revision_id)
 
+    def completed_supervised_source(
+        self,
+        actor: ActorContext,
+        binding: str,
+        room: str,
+        *,
+        operation: str,
+        lease: str,
+        idempotency_key: str,
+        expected_source_revision_id: str | None,
+        expected_resource_version: int,
+    ) -> AcceptedKakaoSource | None:
+        """A completed read relies on the accepted proof, not an expired browser directory."""
+        with self._sessions.begin() as session:
+            authorize_kakao_actor(
+                session,
+                actor,
+                PermissionKey.KAKAO_ARCHIVE_COLLECT,
+                now=datetime.now(UTC),
+                admin_only=True,
+            )
+        accepted = self.completed_capture_source(
+            actor,
+            binding,
+            room,
+            capture_attempt_id=operation,
+            idempotency_key=idempotency_key,
+            expected_source_revision_id=expected_source_revision_id,
+            expected_resource_version=expected_resource_version,
+        )
+        if accepted is None:
+            return None
+        resolution = accepted.resolution
+        if not isinstance(resolution, KakaoSupervisedSourceResolution):
+            raise KakaoArchiveError("KAKAO_ARCHIVE_STORED_SOURCE_INVALID")
+        try:
+            proof = self._supervised_proof(
+                resolution.admission, resolution.created_by, observed_at=resolution.observed_at
+            )
+        except KakaoArchiveError:
+            raise
+        except ValueError:
+            raise KakaoArchiveError("KAKAO_ARCHIVE_STORED_SOURCE_INVALID") from None
+        if (proof.operation_id, proof.manual_lease_id) != (operation, lease):
+            raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
+        with self._sessions.begin() as session:
+            authorize_kakao_actor(
+                session,
+                actor,
+                PermissionKey.KAKAO_ARCHIVE_COLLECT,
+                now=datetime.now(UTC),
+                admin_only=True,
+            )
+            self.validate_accepted_source_metadata(session, actor, (accepted,))
+        return AcceptedKakaoSource(resolution, accepted.manifest, accepted.publication_job_id, True)
+
     def get_source(
         self,
         actor: KakaoSourcePrincipal,
@@ -585,8 +765,34 @@ class KakaoSourceService:
         source_revision_id: str,
     ) -> AcceptedKakaoSource:
         """Exact immutable revision read; no current/latest fallback and no runtime work."""
+        return self._read_accepted_source(
+            actor,
+            source_binding_id,
+            room_id,
+            source_revision_id=source_revision_id,
+        )
+
+    def _read_accepted_source(
+        self,
+        actor: KakaoSourcePrincipal,
+        source_binding_id: str,
+        room_id: str,
+        *,
+        source_revision_id: str,
+        aligning_for: KakaoAdmittedSourceInput | None = None,
+    ) -> AcceptedKakaoSource:
+        # Alignment is internal to a currently authorized admission. It needs the
+        # exact same-room predecessor, not general authority over historical captures.
+        if aligning_for is not None and (source_binding_id, room_id, source_revision_id) != (
+            aligning_for.source_binding_id,
+            aligning_for.room_id,
+            aligning_for.expected_source_revision_id,
+        ):
+            raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
         with self._sessions.begin() as session:
             owner = self._scope(session, actor, source_binding_id, room_id, mutate=False)
+            if aligning_for is not None:
+                self._authority(session, actor, aligning_for)
             row = session.scalar(
                 select(KakaoSourceRevisionRecord).where(
                     KakaoSourceRevisionRecord.source_revision_id == source_revision_id,
@@ -601,7 +807,7 @@ class KakaoSourceService:
                 artifact_id=row.manifest_artifact_id,
                 artifact_revision_id=row.manifest_artifact_revision_id,
                 member_path="resolution.json",
-                schema_ref=SOURCE_RESOLUTION_REF,
+                schema_ref=row.manifest_schema_ref,
                 media_type="application/json",
                 sha256=row.manifest_sha256,
             )
@@ -618,7 +824,14 @@ class KakaoSourceService:
             )
             job_id = row.publication_job_id
         try:
-            resolution = KakaoSourceResolution.model_validate_json(
+            contract: type[KakaoSourceResolution] | type[KakaoSupervisedSourceResolution]
+            if pointer.schema_ref == SOURCE_RESOLUTION_REF:
+                contract = KakaoSourceResolution
+            elif pointer.schema_ref == SUPERVISED_SOURCE_RESOLUTION_REF:
+                contract = KakaoSupervisedSourceResolution
+            else:
+                raise ValueError("unsupported stored source contract")
+            resolution = contract.model_validate_json(
                 self._read(pointer, limit=MAX_RESOLUTION_BYTES)
             )
             admission = resolution.admission
@@ -642,7 +855,9 @@ class KakaoSourceService:
             raise KakaoArchiveError("KAKAO_ARCHIVE_STORED_SOURCE_INVALID") from None
         with self._sessions.begin() as session:
             self._scope(session, actor, source_binding_id, room_id, mutate=False)
-            if not isinstance(actor, ActorContext):
+            if aligning_for is not None:
+                self._authority(session, actor, aligning_for)
+            elif not isinstance(actor, ActorContext):
                 # Accepted-work access is narrower than an authenticated room read:
                 # returning a source must also match this exact capture attempt.
                 self._authority(session, actor, admission)
@@ -651,6 +866,41 @@ class KakaoSourceService:
                 raise KakaoArchiveError("KAKAO_ARCHIVE_STORED_SOURCE_INVALID")
             validate_source_pointer_metadata_batch(session, source_admission_pointers(admission))
         return AcceptedKakaoSource(resolution, pointer, job_id)
+
+    def _photo_review(
+        self, accepted: AcceptedKakaoSource
+    ) -> AcceptedKakaoCapturePhotoReview | None:
+        resolution = accepted.resolution
+        admission = resolution.admission
+        if isinstance(admission, KakaoSupervisedSourceAdmission):
+            return AcceptedKakaoCapturePhotoReview(
+                admission.authority.proof,
+                self._supervised_proof(
+                    admission, resolution.created_by, observed_at=resolution.observed_at
+                ),
+            )
+        with self._sessions.begin() as session:
+            pointer = resolve_optional_kakao_json_sibling(
+                session,
+                admission.authority.capture_result,
+                member_path=CAPTURE_REVIEW_PHOTOS_MEMBER,
+                schema_ref=CAPTURE_REVIEW_PHOTOS_REF,
+            )
+        if pointer is None:
+            return None
+        raw = self._read(pointer, limit=MAX_CAPTURE_REVIEW_PHOTOS_BYTES)
+        review = KakaoCaptureReviewPhotos.model_validate_json(raw)
+        if raw != canonical_json_bytes(
+            review.model_dump(mode="json")
+        ) or not review.matches_capture(
+            binding_id=admission.source_binding_id,
+            room_id=admission.room_id,
+            attempt_id=admission.capture_identity,
+            command_sha256=admission.authority.command_sha256,
+            csv_sha256=admission.source.sha256,
+        ):
+            raise ValueError("accepted photo review identity mismatch")
+        return AcceptedKakaoCapturePhotoReview(pointer, review)
 
     def resolve_archive_material(
         self,
@@ -666,28 +916,7 @@ class KakaoSourceService:
         )
         admission = accepted.resolution.admission
         try:
-            with self._sessions.begin() as session:
-                review_pointer = resolve_optional_kakao_json_sibling(
-                    session,
-                    admission.authority.capture_result,
-                    member_path=CAPTURE_REVIEW_PHOTOS_MEMBER,
-                    schema_ref=CAPTURE_REVIEW_PHOTOS_REF,
-                )
-            photo_review = None
-            if review_pointer is not None:
-                raw_review = self._read(review_pointer, limit=MAX_CAPTURE_REVIEW_PHOTOS_BYTES)
-                review = KakaoCaptureReviewPhotos.model_validate_json(raw_review)
-                if raw_review != canonical_json_bytes(review.model_dump(mode="json")) or (
-                    not review.matches_capture(
-                        binding_id=source_binding_id,
-                        room_id=room_id,
-                        attempt_id=admission.authority.attempt_id,
-                        command_sha256=admission.authority.command_sha256,
-                        csv_sha256=admission.source.sha256,
-                    )
-                ):
-                    raise ValueError("accepted photo review identity mismatch")
-                photo_review = AcceptedKakaoCapturePhotoReview(review_pointer, review)
+            photo_review = self._photo_review(accepted)
             normalization = KakaoMessageNormalization.model_validate_json(
                 self._read(admission.normalization, limit=128 * 1024 * 1024)
             )
@@ -856,10 +1085,7 @@ class KakaoSourceService:
         # File I/O is complete. Recheck the actual owner's mutable access and the
         # same immutable source closure before returning any original content.
         with self._sessions.begin() as session:
-            self._scope(session, actor, source_binding_id, room_id, mutate=False)
-            validate_source_pointer_metadata_batch(
-                session, (accepted.manifest, *source_admission_pointers(admission))
-            )
+            self.validate_accepted_source_metadata(session, actor, (accepted,))
         return AcceptedKakaoQuestionSource(accepted, resolved)
 
     def validate_question_source_metadata(
@@ -942,6 +1168,7 @@ class KakaoSourceService:
                 row.manifest_artifact_id,
                 row.manifest_artifact_revision_id,
                 row.manifest_sha256,
+                row.manifest_schema_ref,
                 row.publication_job_id,
             ) != (
                 admission.source_binding_id,
@@ -950,6 +1177,7 @@ class KakaoSourceService:
                 accepted.manifest.artifact_id,
                 accepted.manifest.artifact_revision_id,
                 accepted.manifest.sha256,
+                accepted.manifest.schema_ref,
                 accepted.publication_job_id,
             ):
                 raise KakaoArchiveError("KAKAO_ARCHIVE_STORED_SOURCE_INVALID")

@@ -18,6 +18,7 @@ from .kakao_capture_review_photos import CAPTURE_REVIEW_PHOTOS_MEMBER, CAPTURE_R
 from .kakao_media import MAX_MEDIA_BYTES, MEDIA_BLOB_REF, MEDIA_FORMAT_REF
 from .kakao_report_requests import KakaoReportStudentSources
 from .kakao_source import SourceRevisionId
+from .kakao_supervised_source import SUPERVISED_PROOF_MEMBER, SUPERVISED_PROOF_REF
 from .models import FrozenModel, Sha256
 from .validation import validate_contract
 
@@ -68,7 +69,14 @@ class ReportPhotoReference(FrozenModel):
                 review is not None
                 and (
                     (review.schema_ref, review.media_type, review.member_path)
-                    != (CAPTURE_REVIEW_PHOTOS_REF, "application/json", CAPTURE_REVIEW_PHOTOS_MEMBER)
+                    not in {
+                        (
+                            CAPTURE_REVIEW_PHOTOS_REF,
+                            "application/json",
+                            CAPTURE_REVIEW_PHOTOS_MEMBER,
+                        ),
+                        (SUPERVISED_PROOF_REF, "application/json", SUPERVISED_PROOF_MEMBER),
+                    }
                     or (self.original.artifact_id, self.original.artifact_revision_id)
                     != (self.media_receipt.artifact_id, self.media_receipt.artifact_revision_id)
                 )

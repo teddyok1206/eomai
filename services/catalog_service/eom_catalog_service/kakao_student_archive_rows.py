@@ -7,7 +7,7 @@ from io import StringIO
 from typing import Self
 
 from eom_catalog_contracts.kakao_archive import KakaoMessageNormalization
-from eom_catalog_contracts.kakao_source import KakaoSourceResolution
+from eom_catalog_contracts.kakao_source import KakaoAcceptedSourceResolution
 from eom_catalog_contracts.kakao_student_archive import (
     CSV_MAX_BYTES,
     CSV_MAX_ROWS,
@@ -85,7 +85,7 @@ class StudentArchiveRow:
 
 
 def archive_rows_from_source(
-    resolution: KakaoSourceResolution, normalization: KakaoMessageNormalization
+    resolution: KakaoAcceptedSourceResolution, normalization: KakaoMessageNormalization
 ) -> tuple[StudentArchiveRow, ...]:
     """Convert an already authorized, exact source; caller still owns authorization."""
     admission = resolution.admission

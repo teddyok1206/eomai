@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/supervised-source-proof-v1/1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "source_binding_id",
+    "room_id",
+    "owner_operator_id",
+    "operation_id",
+    "manual_lease_id",
+    "browser_run_id",
+    "fence_epoch",
+    "binding_resource_version",
+    "room_observation",
+    "command_sha256",
+    "result_sha256",
+    "handoff_sha256",
+    "terminal_state",
+    "observed_at",
+    "csv_sha256",
+    "csv_bytes",
+    "photos",
+    "rejected_count",
+    "media_incomplete"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "kakao-supervised-source-proof/1.0"
+    },
+    "source_binding_id": {
+      "type": "string",
+      "pattern": "^kakaobinding_[0-9a-f]{32}$"
+    },
+    "room_id": {
+      "type": "string",
+      "pattern": "^kakaoroom_[0-9a-f]{32}$"
+    },
+    "owner_operator_id": {
+      "type": "string",
+      "pattern": "^operator_[0-9a-f]{32}$"
+    },
+    "operation_id": {
+      "type": "string",
+      "pattern": "^kakaosupervised_[0-9a-f]{32}$"
+    },
+    "manual_lease_id": {
+      "type": "string",
+      "pattern": "^kakaoremotelease_[0-9a-f]{32}$"
+    },
+    "browser_run_id": {
+      "type": "string",
+      "pattern": "^kakaobrowserrun_[0-9a-f]{32}$"
+    },
+    "fence_epoch": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "binding_resource_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "room_observation": {
+      "$ref": "eom://schemas/kakao-archive/source-admission-v1/1.0#/$defs/Pointer"
+    },
+    "command_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "result_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "handoff_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "terminal_state": {
+      "enum": [
+        "FILES_RECEIVED",
+        "STOPPED",
+        "FAILED"
+      ]
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "(?:Z|\\+00:00)$"
+    },
+    "csv_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "csv_bytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 33554432
+    },
+    "photos": {
+      "type": "array",
+      "maxItems": 6,
+      "items": {
+        "$ref": "eom://schemas/kakao-archive/capture-review-photos-v1/1.0#/$defs/Photo"
+      }
+    },
+    "rejected_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 6
+    },
+    "media_incomplete": {
+      "type": "boolean"
+    }
+  }
+}

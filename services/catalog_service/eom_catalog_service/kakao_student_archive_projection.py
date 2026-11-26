@@ -53,7 +53,7 @@ class KakaoStudentArchiveProjection:
         self,
         updates: KakaoStudentArchiveUpdateStore,
         sources: KakaoSourceService,
-        access_for_capture: Callable[[str], KakaoSourceAuthorization],
+        access_for_capture: Callable[[KakaoStudentArchiveUpdate], KakaoSourceAuthorization],
         publisher: KakaoStudentArchivePublisher,
     ) -> None:
         self._updates = updates
@@ -84,7 +84,7 @@ class KakaoStudentArchiveProjection:
         return "PUBLISHED"
 
     def _publish(self, update: KakaoStudentArchiveUpdate) -> None:
-        access = self._access_for_capture(update.capture_attempt_id)
+        access = self._access_for_capture(update)
 
         def label(material: AcceptedKakaoArchiveMaterial | None = None) -> str:
             with self._updates.sessions.begin() as session:
@@ -111,7 +111,7 @@ class KakaoStudentArchiveProjection:
         if (
             resolution.created_by,
             resolution.resource_version,
-            resolution.admission.authority.attempt_id,
+            resolution.admission.capture_identity,
         ) != (update.owner_operator_id, update.source_resource_version, update.capture_attempt_id):
             raise KakaoArchiveError("KAKAO_STUDENT_ARCHIVE_SCOPE_CHANGED")
         pin = KakaoStudentArchiveRoomPin(
