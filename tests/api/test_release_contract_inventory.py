@@ -385,6 +385,7 @@ def test_installed_support_admission_covers_materialized_workflow_contracts() ->
         "legacy-item-editorial-compatibility",
         "customer-support",
         "kakao-concepts",
+        "kakao-student-report",
         "item-inference-transfer-comparison",
         "local-embedding-index",
         "local-embedding-reference-query",
