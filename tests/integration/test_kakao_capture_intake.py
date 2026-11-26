@@ -1,11 +1,13 @@
 """Real bounded local readers and room owner in guarded disposable PostgreSQL."""
 
 import os
+from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from eom_catalog_contracts.kakao_capture_intake import ConfirmKakaoManualCapture
+from eom_catalog_contracts.kakao_manual import KakaoManualRenew
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_capture_intake_service import KakaoCaptureIntakeService
 from eom_catalog_service.kakao_source_service import KakaoSourceService
@@ -126,6 +128,53 @@ def test_photo_pair_rechecks_current_actor_after_payload_reads(capture_intake, m
     monkeypatch.setattr(service, "_read_download", revoked)
     with pytest.raises(KakaoArchiveError, match="PERMISSION_DENIED"):
         service.inspect_photo_occurrence(h.actor, **pair)
+
+
+@pytest.mark.parametrize("operation", ["list", "photo"])
+def test_capture_reads_survive_renewal_of_same_browser(capture_intake, monkeypatch, operation):
+    h, service = capture_intake.intake, capture_intake.service
+    pair = prepare_photo_pair(h)
+    renewed = False
+
+    def renew_once():
+        nonlocal renewed
+        if renewed:
+            return
+        h.h.now += timedelta(seconds=5)
+        result = h.h.service.renew_session(
+            h.actor,
+            pair["manual_lease_id"],
+            KakaoManualRenew(expected_grant_revision=1),
+            idempotency_key="capture-read-renew-" + uuid4().hex,
+            observe_runtime=lambda before: h.h.observe(before, gateway=True),
+        )
+        assert result.session.grant_revision == 2 and not result.replayed
+        renewed = True
+
+    if operation == "list":
+        list_ids = service.list_capture_ids
+        before = service.list_captures(h.actor, pair["source_binding_id"])
+
+        def during_listing(fence):
+            result = list_ids(fence)
+            renew_once()
+            return result
+
+        monkeypatch.setattr(service, "list_capture_ids", during_listing)
+        page = service.list_captures(h.actor, pair["source_binding_id"])
+        assert page == before and len(page.items) == 2 and not h.calls
+    else:
+
+        def during_photo_read(fence, capture):
+            result = h.reader(fence, capture)
+            renew_once()
+            return result
+
+        monkeypatch.setattr(service, "_read_download", during_photo_read)
+        occurrence = service.inspect_photo_occurrence(h.actor, **pair)
+        assert occurrence is not None and occurrence.row_ordinal == 3
+        assert h.calls == [pair["csv_capture_id"], pair["photo_capture_id"]]
+    assert renewed
 
 
 def prepare_public(capture_intake):

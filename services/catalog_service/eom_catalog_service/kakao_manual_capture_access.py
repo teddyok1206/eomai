@@ -4,7 +4,7 @@ A fresh current session may confirm its owner's previous download. This does not
 renew the original session, open a browser or change a failed/ended lease.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from eom_catalog_contracts.kakao_room_intake import ConfirmKakaoManualRoom, ManualRoomEvidence
@@ -28,10 +28,19 @@ class OwnedManualCaptureRun:
     owner: str
     binding_version: int
     fence: ProfileFence
-    browser_observed_at: datetime
+    # RENEW advances this heartbeat without changing ownership of saved captures.
+    browser_observed_at: datetime = field(compare=False)
     absolute_expires_at: datetime
     closed_at: datetime | None
-    browser_first_observed_at: datetime | None = None
+    browser_first_observed_at: datetime | None = field(default=None, compare=False)
+    capture_not_before: datetime = field(init=False)
+
+    def __post_init__(self) -> None:
+        # Compare the actual evidence window. A legacy row with no first
+        # observation still uses its conservative, possibly changing bound.
+        object.__setattr__(
+            self, "capture_not_before", self.browser_first_observed_at or self.browser_observed_at
+        )
 
     def validate_evidence(self, evidence: ManualRoomEvidence) -> None:
         if evidence.owner_operator_id != self.owner or (
@@ -44,7 +53,7 @@ class OwnedManualCaptureRun:
 
     def validate_transfer_interval(self, started_at: datetime, completed_at: datetime) -> None:
         if (
-            started_at < (self.browser_first_observed_at or self.browser_observed_at)
+            started_at < self.capture_not_before
             or started_at >= self.absolute_expires_at
             or completed_at < started_at
             or completed_at > datetime.now(UTC)
