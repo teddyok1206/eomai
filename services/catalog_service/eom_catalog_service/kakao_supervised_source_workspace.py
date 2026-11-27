@@ -1,6 +1,7 @@
 """Connect the existing capture reader and source owner without exposing raw inputs."""
 
 from eom_catalog_contracts.kakao_supervised_intake import (
+    MAX_SUPERVISED_SOURCE_HISTORY,
     AdoptSupervisedSource,
     AdoptSupervisedSourceResult,
     SupervisedSourceCandidate,
@@ -93,9 +94,9 @@ class KakaoSupervisedSourceWorkspace:
         return SupervisedSourcePage(
             scope=scope,
             head=current.head,
-            ready=tuple(ready),
+            ready=tuple(ready[-MAX_SUPERVISED_SOURCE_HISTORY:]),
             registered=current.registered,
-            truncated=partial or current.truncated,
+            truncated=partial or current.truncated or len(ready) > MAX_SUPERVISED_SOURCE_HISTORY,
         )
 
     def adopt_source(

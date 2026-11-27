@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pwd
+import re
 import stat
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -15,8 +16,10 @@ from eom_kakao_archive_contracts.kakao_remote import ProfileFence
 from eom_kakao_archive_contracts.open_room_download import observes_only_room
 from eom_kakao_archive_contracts.render import sha256
 from eom_kakao_archive_contracts.supervised_room import (
+    LAST_LEGACY_SUPERVISED_SLOT,
     SUPERVISED_MAX_BYTES,
-    SUPERVISED_SLOT_LIMIT,
+    SUPERVISED_SEQUENCE_MAX,
+    SupervisedRoomIndex,
     SupervisedRoomResult,
     SupervisedRoomStart,
     SupervisedRoomStop,
@@ -33,6 +36,7 @@ from .kakao_browser_runtime import REQUEST, FixedKakaoBrowserRuntime
 from .kakao_download_inputs import KakaoDownloadMetadata
 
 DOWNLOADS = Path("/var/lib/eom-kakao/downloads")
+_OPERATION = re.compile(r"kakaosupervised_[0-9a-f]{32}")
 
 
 class SupervisedControlError(ValueError):
@@ -81,15 +85,91 @@ class FixedKakaoSupervisedControl:
             stopped is not None,
         )
 
+    def _read_start(self, fence: ProfileFence, slot: int) -> SupervisedRoomStart | None:
+        raw = self._read(
+            self.control / (supervised_file_key(fence, slot) + ".start.json"), self.owner
+        )
+        return None if raw is None else SupervisedRoomStart.decode(raw).verify_fence(fence, slot)
+
+    def _tail(self, fence: ProfileFence) -> SupervisedRoomStart | None:
+        # Published sequence numbers are contiguous and immutable under the browser lock.
+        tail = self._read_start(fence, 1)
+        if tail is None:
+            return None
+        upper = min(tail.slot * 2, SUPERVISED_SEQUENCE_MAX)
+        while tail.slot < upper:
+            following = self._read_start(fence, upper)
+            if following is None:
+                break
+            tail = following
+            upper = min(tail.slot * 2, SUPERVISED_SEQUENCE_MAX)
+        while upper - tail.slot > 1:
+            middle = (upper + tail.slot) // 2
+            following = self._read_start(fence, middle)
+            if following is None:
+                upper = middle
+            else:
+                tail = following
+        return tail
+
+    def _index_path(self, fence: ProfileFence, operation_id: str) -> Path:
+        if fence.mode != "MANUAL" or not _OPERATION.fullmatch(operation_id):
+            raise SupervisedControlError("REMOTE_RUNTIME_UNAVAILABLE")
+        return self.control / f"{fence.browser_run_id}.{operation_id}.index.json"
+
+    def _find_indexed(
+        self, path: Path, fence: ProfileFence, operation_id: str
+    ) -> SupervisedRoomStart | None:
+        raw = self._read(path, self.owner)
+        if raw is None:
+            return None
+        index = SupervisedRoomIndex.decode(raw)
+        start = self._read_start(fence, index.slot)
+        if index.operation_id != operation_id or start is None:
+            raise SupervisedControlError("REMOTE_RUNTIME_UNAVAILABLE")
+        index.verify_command(start)
+        return start
+
+    def find_operation(
+        self, fence: ProfileFence, operation_id: str
+    ) -> SupervisedObservation | None:
+        path = self._index_path(fence, operation_id)
+        indexed = self._find_indexed(path, fence, operation_id)
+        if indexed is not None:
+            return self._observe(indexed)
+        for slot in range(1, LAST_LEGACY_SUPERVISED_SLOT + 1):
+            prior = self._read_start(fence, slot)
+            if prior is None:
+                return None
+            if prior.operation_id == operation_id:
+                return self._observe(prior)
+        # An interrupted append can leave only the latest start without an index.
+        tail = self._tail(fence)
+        if tail is not None and tail.operation_id == operation_id:
+            return self._observe(tail)
+        indexed = self._find_indexed(path, fence, operation_id)
+        return None if indexed is None else self._observe(indexed)
+
+    def latest_for_room(
+        self, fence: ProfileFence, *, lease: str, binding: str, room: str
+    ) -> SupervisedObservation | None:
+        start = self._tail(fence)
+        while start is not None:
+            if (start.lease_id, start.source_binding_id, start.room_id) == (lease, binding, room):
+                return self._observe(start)
+            if start.slot == 1:
+                break
+            start = self._read_start(fence, start.slot - 1)
+            if start is None:
+                raise SupervisedControlError("REMOTE_RUNTIME_UNAVAILABLE")
+        return None
+
     def observations(self, fence: ProfileFence) -> tuple[SupervisedObservation, ...]:
         attempts = []
-        for slot in range(1, SUPERVISED_SLOT_LIMIT + 1):
-            raw = self._read(
-                self.control / (supervised_file_key(fence, slot) + ".start.json"), self.owner
-            )
-            if raw is None:
+        for slot in range(1, SUPERVISED_SEQUENCE_MAX + 1):
+            start = self._read_start(fence, slot)
+            if start is None:
                 break
-            start = SupervisedRoomStart.decode(raw).verify_fence(fence, slot)
             attempts.append(self._observe(start))
         return tuple(attempts)
 
@@ -152,29 +232,47 @@ class FixedKakaoSupervisedControl:
         self, requested: SupervisedRoomStart, *, assert_current: Callable[[], None]
     ) -> SupervisedObservation:
         with self.browser.manual_control(requested.fence, assert_current=assert_current):
-            attempts = self.observations(requested.fence)
-            for row in attempts:
+            row = self.find_operation(requested.fence, requested.operation_id)
+            if row is not None:
                 prior = row.start
-                if prior.operation_id != requested.operation_id:
-                    continue
-                if (prior.source_binding_id, prior.binding_version, prior.room_id) != (
+                if (
+                    prior.lease_id,
+                    prior.source_binding_id,
+                    prior.binding_version,
+                    prior.room_id,
+                ) != (
+                    requested.lease_id,
                     requested.source_binding_id,
                     requested.binding_version,
                     requested.room_id,
                 ):
                     raise SupervisedControlError("IDEMPOTENCY_CONFLICT")
                 return row
-            if any(row.result is None or not row.result.control_restored for row in attempts):
-                raise SupervisedControlError("SUPERVISED_BUSY")
-            if len(attempts) == SUPERVISED_SLOT_LIMIT:
-                raise SupervisedControlError("SUPERVISED_LIMIT")
-            start = SupervisedRoomStart.model_validate(
-                requested.model_dump() | {"slot": len(attempts) + 1}
-            )
+            tail = self._tail(requested.fence)
+            if tail is not None:
+                terminal = self._observe(tail).result
+                if terminal is None or not terminal.control_restored:
+                    raise SupervisedControlError("SUPERVISED_BUSY")
+                self._ensure_index(tail)
+            start = requested.at_slot(1 if tail is None else tail.slot + 1)
             if datetime.now(UTC) >= start.expires_at:
                 raise SupervisedControlError("REMOTE_LEASE_EXPIRED")
             self._publish(start.file_key + ".start.json", start.encoded())
+            self._ensure_index(start)
             return SupervisedObservation(start, None, False)
+
+    def _ensure_index(self, start: SupervisedRoomStart) -> None:
+        if start.slot <= LAST_LEGACY_SUPERVISED_SLOT:
+            return
+        path = self._index_path(start.fence, start.operation_id)
+        indexed = self._find_indexed(path, start.fence, start.operation_id)
+        if indexed is None:
+            index = SupervisedRoomIndex(
+                operation_id=start.operation_id, slot=start.slot, command_sha256=start.digest
+            )
+            self._publish(path.name, index.encoded())
+        elif indexed != start:
+            raise SupervisedControlError("REMOTE_RUNTIME_UNAVAILABLE")
 
     def stop(
         self, start: SupervisedRoomStart, *, assert_current: Callable[[], None]

@@ -143,6 +143,7 @@ TEXT_ONLY = AUTO_HTML.replace(
         "supervised-menu-stays-open",
         "supervised-photo-unassociated",
         "supervised-csv-button-unavailable",
+        "supervised-repeated-window",
         "supervised-wrong-room",
         "supervised-stop",
         "supervised-expired",
@@ -583,6 +584,10 @@ async def seed_headed_profile(profile, root, sdk):
 
 async def visible_manual(sdk, root, manager, fence):
  scenario=sys.argv[2]
+ if scenario=='supervised-repeated-window':
+  from eom_kakao_archive_collector import manual_download
+  manual_download.MAX_FILES=2
+  manual_download.MAX_TOTAL_BYTES=48
  armed=scenario.startswith('supervised-probe-')
  comparing=scenario.startswith('supervised-query-compare-')
  with isolated_display(root) as environment:
@@ -970,6 +975,27 @@ async def visible_manual(sdk, root, manager, fence):
     if scenario=='supervised-hover-photo-control':
      assert await page.evaluate('window.previewMoves')==1
      await page.locator('#download').evaluate("(node)=>node.style.opacity='1'")
+  if scenario=='supervised-repeated-window':
+   histories=[path.read_bytes()]
+   for number in range(2,7):
+    later=SupervisedRoomStart.model_validate(intent.model_dump()|{
+       'operation_id':'kakaosupervised_'+f'{number+10:032x}'}).at_slot(number)
+    write_capture_receipt(control/(later.file_key+'.start.json'),later.encoded())
+    later_path=manager.run/(later.file_key+'.result.json')
+    async with asyncio.timeout(5):
+     while not later_path.is_file():
+      driver.advance(); await asyncio.sleep(.01)
+    driver.advance()
+    raw=later_path.read_bytes()
+    newest=SupervisedRoomResult.decode(raw).verify_command(later)
+    assert newest.state=='FILES_RECEIVED' and newest.control_restored
+    assert newest.csv_capture_id and len(newest.photo_capture_ids)==1
+    assert raw not in histories
+    histories.append(raw)
+   assert len(writes)==12 and path.read_bytes()==histories[0]
+   assert context.pages==[page] and await page.evaluate('window.sameOriginalWindow')==17
+   records=list(manager.run.glob('kakaodownload_*/result.json'))
+   assert len(records)==12
   # The normal listener accepts the next user-initiated fixture download on the same window.
   await page.evaluate("document.querySelector('#menu').hidden=true")
   async with page.expect_download(timeout=10000) as pending:

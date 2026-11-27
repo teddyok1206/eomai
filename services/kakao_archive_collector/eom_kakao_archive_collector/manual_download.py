@@ -14,6 +14,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from shutil import disk_usage
 from typing import Protocol
 from uuid import uuid4
 
@@ -52,6 +53,13 @@ MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_TOTAL_BYTES = 128 * 1024 * 1024
 DOWNLOAD_SECONDS = 60.0
 STOP_SECONDS = 3.0
+
+
+@dataclass(slots=True)
+class _ReservedRoom:
+    page: RoomTransferPage
+    files: int = 0
+    received_bytes: int = 0
 
 
 class Download(Protocol):
@@ -113,14 +121,15 @@ class ManualDownloads:
         self.incoming = self.run / ".incoming"
         _directory(self.incoming, private=True)
         self._pages: dict[int, tuple[Page, str]] = {}
-        self._reserved_page: RoomTransferPage | None = None
+        self._reserved: _ReservedRoom | None = None
         self._events: dict[int, Download] = {}
         self._tasks: set[asyncio.Task[None]] = set()
         self._origins = DownloadRequestOrigins()
         self._closing = False
         self.failure: BrowserRuntimeError | None = None
         self._count, self._bytes = 0, 0
-        # A resumed driver never forgets retained captures or regains a fresh run budget.
+        # Only manual event reception has a conservative lifetime budget on recovery.
+        # A supervised operation always acquires its own bounded transfer reservation.
         for path in self.run.iterdir():
             if path.name.startswith("kakaodownload_"):
                 self._count += 1
@@ -156,30 +165,35 @@ class ManualDownloads:
         page.on("download", lambda download: self._on_download(download, page, page_id))
 
     def _on_download(self, download: Download, page: Page, page_id: str) -> None:
-        if self._reserved_page is None:
+        if self._reserved is None:
             self.receive(download, page_id, page=page)
-        elif self._reserved_page is not page:
+        elif self._reserved.page is not page:
             # The human is not operating another tab during this window. An unexpected
             # browser transfer must not contend for the reserved receiver or its budget.
             self.failure = BrowserRuntimeError("KAKAO_BROWSER_DOWNLOAD_UNEXPECTED")
 
     def reserve_page(self, page: RoomTransferPage) -> None:
-        if self._closing or self._tasks or self._reserved_page is not None:
+        if self._closing or self._tasks or self._reserved is not None:
             raise BrowserRuntimeError("MANUAL_TRANSFER_BUSY")
         if id(page) not in self._pages:
             raise BrowserRuntimeError("ROOM_NOT_OPEN")
-        if not self.has_capacity():
+        # Reserve output headroom in addition to the maximum temporaries of this read.
+        if disk_usage(self.run).free < 2 * MAX_TOTAL_BYTES:
             raise BrowserRuntimeError("CAPTURE_LIMIT")
-        self._reserved_page = page
+        self._reserved = _ReservedRoom(page)
 
     def release_page(self) -> None:
-        self._reserved_page = None
+        self._reserved = None
 
     def has_capacity(self, *, files: int = 1) -> bool:
-        return self._count + files <= MAX_FILES and self._bytes < MAX_TOTAL_BYTES
+        reservation = self._reserved
+        return (
+            reservation is not None
+            and reservation.files + files <= MAX_FILES
+            and reservation.received_bytes < MAX_TOTAL_BYTES
+        )
 
     def _begin(self, page_id: str) -> tuple[ManualDownloadStart, Path]:
-        self._count += 1
         started = ManualDownloadStart(
             capture_id="kakaodownload_" + uuid4().hex,
             page_instance_id=page_id,
@@ -227,9 +241,11 @@ class ManualDownloads:
         photo_observer: PhotoObserver | None = None,
     ) -> ReservedRoomDownload:
         """Return the exact retained transfer and its independently confirmed room, if known."""
-        page = self._reserved_page
-        if page is None or not self.has_capacity():
+        reservation = self._reserved
+        if reservation is None or not self.has_capacity():
             raise BrowserRuntimeError("CAPTURE_LIMIT")
+        page = reservation.page
+        reservation.files += 1
         started, directory = self._begin(self._pages[id(page)][1])
         try:
             received = await receive_room_transfer(
@@ -241,7 +257,7 @@ class ManualDownloads:
                 destination=directory / "payload.bin",
                 image_path=image_path,
                 expected_path=expected_path,
-                limit=min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - self._bytes),
+                limit=min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - reservation.received_bytes),
                 retain_unassociated_photo=True,
                 photo_observer=photo_observer,
             )
@@ -259,7 +275,7 @@ class ManualDownloads:
         member = ManualDownloadMember(
             size_bytes=received.payload.size_bytes, sha256=received.payload.sha256
         )
-        self._bytes += member.size_bytes
+        reservation.received_bytes += member.size_bytes
         observed = document is not None
         target = (
             ManualDownloadTarget(kind="UNAVAILABLE", path=None)
@@ -311,6 +327,7 @@ class ManualDownloads:
             self.failure = BrowserRuntimeError("KAKAO_BROWSER_DOWNLOAD_LIMIT")
             return  # The driver closes its accepting context, cancelling any unhandled event.
         self._events[id(download)] = download
+        self._count += 1
         try:
             started, directory = self._begin(page_id)
         except Exception:

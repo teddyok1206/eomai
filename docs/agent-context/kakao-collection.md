@@ -62,13 +62,15 @@ worker command/task·source admission·상위 run 완료는 별도 경계다.
 
 ### 같은 원격 창에서 한 방 수집
 
-[설계](../architecture/KAKAO_SUPERVISED_ROOM_READ.md)와 `supervised-room/1.0`,
+[설계](../architecture/KAKAO_SUPERVISED_ROOM_READ.md)와 `supervised-room/1.0`·`2.0`,
 `catalog-kakao-supervised/1.0`을 확인한다. `kakao_supervised_service.py`는 기존 Manual
 owner·방 근거를 검사하고, `kakao_supervised_control.py`는 같은 browser lock 아래 시작과
 중지 기록을 한 번 발행한다. `manual_driver.py`의 `SupervisedRoomDriver`만 이미 열린 방의
 고정 다운로드를 실행한다. `remote_input.py`는 실제 화면은 유지하되 키·마우스·붙여넣기를
 일시 차단하고 원래 설정을 확인해 복귀한다. 안전한 복귀를 확인하지 못한 경우에만 정확한
 브라우저 실행을 종료한다. 슬롯 수나 GPU와 관련이 없다.
+같은 창에서 수집 횟수는 세지 않는다. 새 순번은 보호된 start에 누적되고, 같은 요청은
+operation 포인터로 읽는다. 사진 용량·작업 기한과 제어 복귀 불변조건은 그대로다.
 
 Studio의 `kakao-supervised-room.js`는 위 원격 viewer를 교체하지 않는다. 수신 영수증은
 기존 `kakao_download_inputs.py`를 사용한다. 출처 미확정 사진은 수동 수신물로 보관하고

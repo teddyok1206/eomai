@@ -43,6 +43,10 @@ def test_discovery_only_uses_valid_capture_ids_and_retains_incomplete_flag(recei
         **{key: value for key, value in arguments.items() if key != "capture_id"}
     )
     assert values == (arguments["capture_id"],) and not limited
+    (run / f"{run.name}.supervised-25.source-evidence.json").write_bytes(b"metadata only")
+    assert list_kakao_download_ids(
+        **{key: value for key, value in arguments.items() if key != "capture_id"}
+    ) == (values, False)
     (run / "untrusted-name").write_bytes(b"not a receipt")
     values, limited = list_kakao_download_ids(
         **{key: value for key, value in arguments.items() if key != "capture_id"}

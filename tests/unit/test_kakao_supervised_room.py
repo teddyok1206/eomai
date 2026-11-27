@@ -51,7 +51,12 @@ OP = "kakaosupervised_" + "8" * 32
 
 
 @pytest.mark.parametrize(
-    "name", ["supervised-room-v1.schema.json", "supervised-source-evidence-v1.schema.json"]
+    "name",
+    [
+        "supervised-room-v1.schema.json",
+        "supervised-room-v2.schema.json",
+        "supervised-source-evidence-v1.schema.json",
+    ],
 )
 def test_supervised_worker_schema_in_wheel_matches_canonical_source(name):
     root = Path(__file__).resolve().parents[2]
@@ -217,6 +222,73 @@ def test_concurrent_admission_same_key_recovery_and_stop_are_write_once(transpor
 
 def terminal_from_file(path):
     return SupervisedRoomResult.decode(path.read_bytes())
+
+
+def test_new_sequence_keeps_legacy_bytes_and_recovers_an_interrupted_lookup(transport, monkeypatch):
+    start = command()
+    results = transport.downloads / start.fence.browser_run_id
+    results.mkdir(parents=True, mode=0o750)
+    intents = []
+    published = transport._publish
+    check = lambda: None  # noqa: E731
+
+    def finish(row):
+        result = terminal(row)
+        path = results / (row.file_key + ".result.json")
+        path.write_bytes(result.encoded())
+        path.chmod(0o640)
+
+    for slot in range(1, 6):
+        intent = command(operation_id="kakaosupervised_" + f"{slot:032x}")
+        exact = intent.at_slot(slot)
+        intents.append(exact)
+        if slot == 5:
+            with monkeypatch.context() as fault:
+
+                def interrupted_index(name, raw):
+                    if name.endswith(".index.json"):
+                        raise OSError("interrupted after canonical publish")
+                    published(name, raw)
+
+                fault.setattr(transport, "_publish", interrupted_index)
+                with pytest.raises(OSError, match="interrupted"):
+                    transport.start(intent, assert_current=check)
+        else:
+            assert transport.start(intent, assert_current=check).start == exact
+            assert exact.schema_version == "kakao-supervised-room-start/1.0"
+        assert transport.find_operation(intent.fence, intent.operation_id).start == exact
+        assert transport.start(intent, assert_current=check).start == exact
+        finish(exact)
+
+    fifth = intents[-1]
+    assert fifth.schema_version == "kakao-supervised-room-start/2.0"
+    with pytest.raises(ValueError):
+        SupervisedRoomStart.model_validate(
+            fifth.model_dump() | {"schema_version": intents[0].schema_version}
+        )
+    index = transport._index_path(fifth.fence, fifth.operation_id)
+    assert not index.exists()
+    sixth = transport.start(
+        command(operation_id="kakaosupervised_" + "6" * 32, room_id="kakaoroom_" + "1" * 32),
+        assert_current=check,
+    )
+    assert sixth.start.slot == 6 and index.is_file()
+    assert (
+        transport.latest_for_room(fifth.fence, lease=LEASE, binding=BINDING, room=ROOM).start
+        == fifth
+    )
+    assert tuple(row.start for row in transport.observations(fifth.fence)) == (
+        *intents,
+        sixth.start,
+    )
+    assert transport.find_operation(fifth.fence, fifth.operation_id).result.control_restored
+    for intent in intents:
+        assert (
+            transport.control / (intent.file_key + ".start.json")
+        ).read_bytes() == intent.encoded()
+    index.write_bytes(index.read_bytes().replace(fifth.digest.encode(), sha256(b"other").encode()))
+    with pytest.raises(ValueError, match="COMMAND_MISMATCH"):
+        transport.find_operation(fifth.fence, fifth.operation_id)
 
 
 def test_revocation_during_start_or_unverified_handback_does_not_publish(transport):

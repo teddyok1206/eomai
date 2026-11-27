@@ -129,7 +129,6 @@ class KakaoSupervisedRoomService:
             room,
             mutate=isinstance(command, (StartSupervisedRoom, StopSupervisedRoom)),
         )
-        attempts = self.control.observations(fence)
         attempt: SupervisedObservation | None
 
         def live() -> None:
@@ -149,10 +148,9 @@ class KakaoSupervisedRoomService:
                 [actor.operator_id, actor.session_id, lease, idempotency_key]
             )
             operation = "kakaosupervised_" + uuid5(_NAMESPACE, name.decode()).hex
-            for prior in attempts:
+            prior = self.control.find_operation(fence, operation)
+            if prior is not None:
                 start = prior.start
-                if start.operation_id != operation:
-                    continue
                 if (
                     start.lease_id,
                     start.source_binding_id,
@@ -201,24 +199,18 @@ class KakaoSupervisedRoomService:
 
             attempt = self.control.start(requested, assert_current=authorize_publish)
         else:
-            attempt = next(
-                (
-                    row
-                    for row in reversed(attempts)
-                    if (
-                        row.start.lease_id == lease
-                        and row.start.source_binding_id == binding
-                        and row.start.room_id == room
-                        and (
-                            command.operation_id is None
-                            or row.start.operation_id == command.operation_id
-                        )
-                    )
-                ),
-                None,
-            )
-            if attempt is None and command.operation_id is not None:
-                raise _error("RESOURCE_NOT_FOUND")
+            if command.operation_id is None:
+                attempt = self.control.latest_for_room(
+                    fence, lease=lease, binding=binding, room=room
+                )
+            else:
+                attempt = self.control.find_operation(fence, command.operation_id)
+                if attempt is None or (
+                    attempt.start.lease_id,
+                    attempt.start.source_binding_id,
+                    attempt.start.room_id,
+                ) != (lease, binding, room):
+                    raise _error("RESOURCE_NOT_FOUND")
             if (
                 isinstance(command, StopSupervisedRoom)
                 and attempt is not None

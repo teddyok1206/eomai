@@ -19,12 +19,37 @@ from eom_kakao_archive_contracts.manual_observation import (
     ManualPageObservation,
 )
 from eom_kakao_archive_contracts.render import canonical_bytes, sha256
-from eom_kakao_archive_contracts.supervised_room import SUPERVISED_SLOT_LIMIT, supervised_file_key
+from eom_kakao_archive_contracts.supervised_room import SUPERVISED_SEQUENCE_MAX
 from eom_kakao_archive_contracts.supervised_source_evidence import SOURCE_EVIDENCE_SUFFIX
 
 from .kakao_runtime_os import KakaoRuntimeOsError, protected_directory, read_protected
 
 _CAPTURE_ID = re.compile(r"kakaodownload_[0-9a-f]{32}\Z")
+_SUPERVISED_METADATA = re.compile(r"([1-9][0-9]{0,9})(\.[a-z.-]+)")
+_SUPERVISED_SUFFIXES = frozenset(
+    {
+        ".claim.json",
+        ".result.json",
+        ".result.next",
+        SOURCE_EVIDENCE_SUFFIX,
+        ".source-evidence.next",
+        ".diagnostic.txt",
+        ".photo-probe.json",
+        ".photo-query-trial.json",
+    }
+)
+
+
+def _supervised_metadata(name: str, fence: ProfileFence) -> bool:
+    prefix = f"{fence.browser_run_id}.supervised-"
+    if not name.startswith(prefix):
+        return False
+    match = _SUPERVISED_METADATA.fullmatch(name[len(prefix) :])
+    return (
+        match is not None
+        and int(match[1]) <= SUPERVISED_SEQUENCE_MAX
+        and match[2] in _SUPERVISED_SUFFIXES
+    )
 
 
 class KakaoDownloadInputError(ValueError):
@@ -246,17 +271,6 @@ def list_kakao_download_ids(
             raise KakaoDownloadInputError("KAKAO_DOWNLOAD_FENCE_STALE")
         values = []
         truncated = False
-        metadata = {"run.json", ".incoming"} | {
-            supervised_file_key(fence, slot) + suffix
-            for slot in range(1, SUPERVISED_SLOT_LIMIT + 1)
-            for suffix in (
-                ".claim.json",
-                ".result.json",
-                ".result.next",
-                SOURCE_EVIDENCE_SUFFIX,
-                ".source-evidence.next",
-            )
-        }
         with (
             protected_directory(run, owners=owners) as descriptor,
             os.scandir(descriptor) as entries,
@@ -267,7 +281,9 @@ def list_kakao_download_ids(
                     break
                 if _CAPTURE_ID.fullmatch(entry.name):
                     values.append(entry.name)
-                elif entry.name not in metadata:
+                elif entry.name not in {"run.json", ".incoming"} and not _supervised_metadata(
+                    entry.name, fence
+                ):
                     truncated = True  # Unknown entries are never interpreted as room evidence.
         return tuple(sorted(values)), truncated
     except FileNotFoundError:

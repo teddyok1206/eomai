@@ -161,14 +161,7 @@ class KakaoCaptureIntakeService:
             actor, binding, room, expected_version=run.binding_version
         )
         try:
-            observed = next(
-                (
-                    item
-                    for item in control.observations(run.fence)
-                    if item.start.operation_id == operation
-                ),
-                None,
-            )
+            observed = control.find_operation(run.fence, operation)
             if observed is None:
                 raise KakaoArchiveError(_TRANSFER_UNAVAILABLE)
             value = self._supervised_slot(run, binding, room, selection, observed, control)

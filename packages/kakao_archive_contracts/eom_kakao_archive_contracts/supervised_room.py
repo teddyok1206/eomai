@@ -13,10 +13,17 @@ from .auto_room_command import ProviderKey
 from .kakao_remote import ProfileFence, UtcDatetime
 from .render import FrozenModel, canonical_bytes, sha256
 
-SUPERVISED_SLOT_LIMIT = 4
+LAST_LEGACY_SUPERVISED_SLOT = 4
+# The wire integer's representation, not an admission quota.
+SUPERVISED_SEQUENCE_MAX = 2**31 - 1
 SUPERVISED_COMMAND_TTL = timedelta(seconds=90)
 SUPERVISED_MAX_BYTES = 8192
 SUPERVISED_SCHEMA_SHA256 = "sha256:2b5d9207b932d27655fa9dbd4f3528741f746a86ef7c3881a562cd2540eabecd"
+SUPERVISED_V2_SCHEMA_SHA256 = (
+    "sha256:50a1ce2a61e8527a56a2abf5dfa46f61f832ff998210f2094e02c49989fff97a"
+)
+_NEW_START = "kakao-supervised-room-start/2.0"
+_INDEX = "kakao-supervised-room-index/1.0"
 SupervisedOperationId = Annotated[str, Field(pattern=r"^kakaosupervised_[0-9a-f]{32}$")]
 SupervisedLeaseId = Annotated[str, Field(pattern=r"^kakaoremotelease_[0-9a-f]{32}$")]
 SupervisedBindingId = Annotated[str, Field(pattern=r"^kakaobinding_[0-9a-f]{32}$")]
@@ -37,14 +44,16 @@ SupervisedReason = Literal[
 SupervisedStopReason = Literal["DEADLINE", "STOP_REQUESTED", "SESSION_ENDING"]
 
 
-@lru_cache(maxsize=1)
-def _validator() -> Draft202012Validator:
+@lru_cache(maxsize=2)
+def _validator(v2: bool) -> Draft202012Validator:
+    version = 2 if v2 else 1
+    digest = SUPERVISED_V2_SCHEMA_SHA256 if v2 else SUPERVISED_SCHEMA_SHA256
     raw = (
         files("eom_kakao_archive_contracts")
-        .joinpath("schemas", "supervised-room-v1.schema.json")
+        .joinpath("schemas", f"supervised-room-v{version}.schema.json")
         .read_bytes()
     )
-    if sha256(raw) != SUPERVISED_SCHEMA_SHA256:
+    if sha256(raw) != digest:
         raise ValueError("KAKAO_SUPERVISED_SCHEMA_MISMATCH")
     schema = json.loads(raw)
     Draft202012Validator.check_schema(schema)
@@ -56,8 +65,9 @@ class _SupervisedWire(FrozenModel):
 
     @model_validator(mode="after")
     def validate_schema(self) -> Self:
+        payload = self.model_dump(mode="json")
         try:
-            _validator().validate(self.model_dump(mode="json"))
+            _validator(payload["schema_version"] in {_NEW_START, _INDEX}).validate(payload)
         except ValidationError:
             raise ValueError("KAKAO_SUPERVISED_ROOM_CONTRACT_INVALID") from None
         return self
@@ -76,9 +86,11 @@ class _SupervisedWire(FrozenModel):
 
 
 class SupervisedRoomStart(_SupervisedWire):
-    schema_version: Literal["kakao-supervised-room-start/1.0"] = "kakao-supervised-room-start/1.0"
+    schema_version: Literal[
+        "kakao-supervised-room-start/1.0", "kakao-supervised-room-start/2.0"
+    ] = "kakao-supervised-room-start/1.0"
     lease_id: SupervisedLeaseId
-    slot: int = Field(strict=True, ge=1, le=SUPERVISED_SLOT_LIMIT)
+    slot: int = Field(strict=True, ge=1, le=SUPERVISED_SEQUENCE_MAX)
     fence: ProfileFence
     source_binding_id: SupervisedBindingId
     room_id: SupervisedRoomId
@@ -118,9 +130,17 @@ class SupervisedRoomStart(_SupervisedWire):
             raise ValueError("KAKAO_SUPERVISED_ROOM_FENCE_MISMATCH")
         return self
 
+    def at_slot(self, slot: int) -> Self:
+        version = (
+            "kakao-supervised-room-start/1.0" if slot <= LAST_LEGACY_SUPERVISED_SLOT else _NEW_START
+        )
+        return type(self).model_validate(
+            self.model_dump() | {"slot": slot, "schema_version": version}
+        )
+
 
 def supervised_file_key(fence: ProfileFence, slot: int) -> str:
-    if fence.mode != "MANUAL" or not 1 <= slot <= SUPERVISED_SLOT_LIMIT:
+    if fence.mode != "MANUAL" or not 1 <= slot <= SUPERVISED_SEQUENCE_MAX:
         raise ValueError("KAKAO_SUPERVISED_ROOM_FENCE_MISMATCH")
     return f"{fence.browser_run_id}.supervised-{slot}"
 
@@ -136,6 +156,13 @@ class _SupervisedLinked(_SupervisedWire):
 
 class SupervisedRoomStop(_SupervisedLinked):
     schema_version: Literal["kakao-supervised-room-stop/1.0"] = "kakao-supervised-room-stop/1.0"
+
+
+class SupervisedRoomIndex(_SupervisedLinked):
+    """An optional operation lookup; only the protected sequence record is canonical."""
+
+    schema_version: Literal["kakao-supervised-room-index/1.0"] = _INDEX
+    slot: int = Field(strict=True, gt=LAST_LEGACY_SUPERVISED_SLOT, le=SUPERVISED_SEQUENCE_MAX)
 
 
 class SupervisedRoomResult(_SupervisedLinked):

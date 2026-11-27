@@ -17,7 +17,7 @@ from eom_kakao_archive_contracts.kakao_remote import ProfileFence
 from eom_kakao_archive_contracts.render import sha256
 from eom_kakao_archive_contracts.supervised_room import (
     SUPERVISED_MAX_BYTES,
-    SUPERVISED_SLOT_LIMIT,
+    SUPERVISED_SEQUENCE_MAX,
     SupervisedReason,
     SupervisedRoomResult,
     SupervisedRoomStart,
@@ -564,7 +564,7 @@ class SupervisedRoomDriver:
             task, self._task = self._task, None
             task.result()  # An uncertain handback ends this exact browser, not a new run.
             self._slot += 1
-        if self.stopping.is_set() or self._slot > SUPERVISED_SLOT_LIMIT:
+        if self.stopping.is_set() or self._slot > SUPERVISED_SEQUENCE_MAX:
             return
         key = supervised_file_key(self.fence, self._slot)
         try:
