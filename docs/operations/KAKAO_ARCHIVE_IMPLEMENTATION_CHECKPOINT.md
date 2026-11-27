@@ -319,6 +319,23 @@
   거절됐고, API 서비스 계정의 같은 전용 요청은 소켓에서 거절됐다. 실제 원본은
   읽지 않았고 Workflow나 보고서도 만들지 않았다.
 
+### 보고서 최초 신청의 실행 설정 권한 — 04:05 UTC
+
+- 운영 Catalog 역할은 `execution_presets`를 읽을 수 있으나 어느 열도 수정할 수 없다.
+  이전 resolver의 `SELECT … FOR UPDATE`가 이 역할에서 SQLSTATE `42501`로 실패하는
+  것을 동일 head의 제한 역할 임시 PostgreSQL에서 재현했다. 기존 Workflow 행 잠금
+  아래 읽기 전용으로 발행된 실행 설정을 고정하는 `baefd295`로 수정했다.
+- 해당 제한 역할에서 동시 접수 2건이 시작 명령 1건으로 닫히고, Control에서 다음 버전을
+  발행한 뒤에도 기존 계획의 revision/hash가 그대로였다. 신청·실행·재열람·명부 권한
+  관련 격리 PostgreSQL 검사 8건과 focused Ruff·mypy를 통과했다. 임시 DB·전용 역할은
+  검증 뒤 제거했다. 실제 카카오와 Codex는 호출하지 않았다.
+- 새 platform wheel SHA-256은
+  `dd281329cb05b644fe4c13635d39143e827422bfb46a60f616763d16ac6678cc`다. 기존 Catalog
+  wheel과 본문 차이는 위 resolver 하나이며 계약 wheel, 기존 API wheel은 재사용했다.
+  운영 Catalog 역할의 읽기 전용 점검을 통과한 뒤 Catalog만 새 설치본으로 교체했다.
+  세 Kakao 모드와 Studio HTTPS `200/READY`를 재확인했고, API·Web·Workflow·DB 권한은
+  변경하지 않았다. 학생·방 연결·수락 원본·실제 보고서 신청은 여전히 0건이다.
+
 ## 원래 주소로 한 장 실방 수집 — 2026-11-26 11:03 UTC
 
 - `4177b614`에서 관리자와 같은 등록 방·새 MANUAL 연결의 첫 수집을 한 번 검증했다.
