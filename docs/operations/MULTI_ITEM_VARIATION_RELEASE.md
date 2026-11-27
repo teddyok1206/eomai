@@ -322,3 +322,17 @@ Manager가 실행할 때는 개별 빌드의 소유자·Item Revision·Artifact 
   격리 회귀 230건에는 중간 실패의 전체 전환 롤백, 이전 핀 보존, 종료 결과 재전송,
   기존 권한·출제·변형·Pack 경계가 포함된다. 이 검사는 신규 문항 생성이나 교육 품질
   평가가 아니다.
+
+### 신규 다중 문항 직접 설정 운영 반영 (2026-11-27 16:03 UTC)
+
+- `35a85bfb1d28b04d7a3f4c590e48b833805cd554`의 검사된 API·API 계약·Web wheel을
+  독립된 보호 릴리스에 설치했다. 기존 배점 수정과 Excel/HWPX 입력 검증을 제공하는
+  `c2d63c82`·`d81ace3e`의 import fallback은 유지했다. GitHub에는 별도
+  `hotfix/new-item-batch-completion-20261127` 브랜치를 게시했으며 `main`은 변경하지 않았다.
+- 운영 서비스 계정으로 V2 자동 설정과 V3 직접 설정의 wire를 양쪽 설치본에서 검사했다.
+  먼저 API를 전환해 16:03:07에 `READY`, Web 전환 뒤 16:03:36부터 실제 Studio HTTPS의
+  `READY/ACTIVE`를 확인했다. 새 제작 화면 JavaScript 3개가 설치 파일과 바이트 단위로
+  일치하고, 비인증 목록 조회는 401을 반환했다.
+- Catalog·Workflow Runner·HWPX Manager는 재시작하지 않았다. DB 이행, 프리셋·Pack
+  변경, Kakao 수집, 신규 실출제 및 HWPX 재생성은 이번 전환에 포함하지 않았다. 브라우저·
+  임시 PostgreSQL 및 합본의 격리 검증은 실제 신규 출제 2문항 시연과는 구분한다.
