@@ -8,6 +8,7 @@ from typing import Literal
 
 from eom_hwpx_contracts.content_team_equations import project_content_team_equation_script
 from eom_hwpx_contracts.native_item import (
+    NativeItemBlock,
     NativeItemEquation,
     NativeItemImage,
     NativeItemParagraph,
@@ -60,11 +61,31 @@ def native_item_equation_script(equation: NativeItemEquation) -> str:
     return project_content_team_equation_script(equation.source)
 
 
+def _score_paragraph(body: tuple[NativeItemBlock, ...]) -> tuple[int, NativeItemParagraph] | None:
+    for index in range(len(body) - 1, -1, -1):
+        block = body[index]
+        if isinstance(block, NativeItemParagraph):
+            return index, block
+    return None
+
+
+def _printed_points(text: str) -> int | None:
+    match = _SCORE_SUFFIX.search(text)
+    return int(match.group("points")) if match is not None else None
+
+
+def curated_item_display_points(body: tuple[NativeItemBlock, ...], *, metadata_points: int) -> int:
+    """An editable copy prints the explicit source score, if present at its score position."""
+    paragraph = _score_paragraph(body)
+    printed = _printed_points(paragraph[1].text) if paragraph is not None else None
+    return metadata_points if printed is None else printed
+
+
 def _with_score(text: str, points: int) -> str:
     """Preserve a source score once; never silently resolve conflicting scores."""
-    existing = _SCORE_SUFFIX.search(text)
+    existing = _printed_points(text)
     if existing is not None:
-        if int(existing.group("points")) != points:
+        if existing != points:
             raise ValueError("native publication source score differs from Item score")
         return text
     return text + f" [{points}점]" if points else text
@@ -78,23 +99,16 @@ def native_item_publication_elements(
     first_paragraph = isinstance(request.body[0], NativeItemParagraph)
     if not first_paragraph:
         result.append(NativeItemText(f"{request.item_number}.", "stem"))
-    score_index = next(
-        (
-            index
-            for index in range(len(request.body) - 1, -1, -1)
-            if isinstance(request.body[index], NativeItemParagraph)
-        ),
-        None,
-    )
+    score = _score_paragraph(request.body)
     for index, block in enumerate(request.body):
         if isinstance(block, NativeItemParagraph):
             text = (f"{request.item_number}. " if index == 0 else "") + block.text
-            if index == score_index:
+            if score is not None and index == score[0]:
                 text = _with_score(text, request.points)
             result.append(NativeItemText(text, "stem" if block.purpose == "stem" else "body"))
         else:
             result.append(block)
-    if score_index is None and request.points:
+    if score is None and request.points:
         result.append(NativeItemText(f"[{request.points}점]", "body"))
     result.extend(
         NativeItemText(f"{choice.label} {choice.text}", "choice") for choice in request.choices

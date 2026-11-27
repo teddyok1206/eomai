@@ -14,6 +14,7 @@ from eom_hwpx_builder.native_item_renderer import (
     render_native_item_workspace,
 )
 from eom_hwpx_builder.util import canonical_json_bytes, sha256_bytes, sha256_file
+from eom_hwpx_contracts.curated_occurrences import NativeItemRenderRequestV2
 from eom_hwpx_contracts.native_item import NativeItemImage, NativeItemRenderRequest
 from eom_hwpx_contracts.native_item_semantics import (
     expected_native_item_events,
@@ -227,6 +228,43 @@ def test_source_and_metadata_score_conflict_is_not_published(tmp_path):
     with pytest.raises(ValueError, match="source score differs"):
         render_native_item_document(workspace, plan, output)
     assert not output.exists()
+
+
+@pytest.mark.parametrize("printed", [None, "[2점]", "[ 2 점 ]"])
+def test_curated_projection_keeps_source_score_with_strict_native_acceptance(tmp_path, printed):
+    workspace, content, prior, _plan, output = local_render(tmp_path)
+    raw = content.model_dump(mode="json")
+    raw["score"]["points"] = 20
+    if printed is not None:
+        last_paragraph = next(
+            block for block in reversed(raw["body"]) if block["type"] == "paragraph"
+        )
+        last_paragraph["text"] += " " + printed
+    content = AssessmentItemContent.model_validate(raw)
+    original = content.model_dump_json()
+    projected = project_native_item(
+        content,
+        build_id=prior.document.build_id,
+        item_revision_id=prior.document.item_revision_id,
+        source_sha256=prior.document.source_sha256,
+        effective_content_sha256=prior.document.effective_content_sha256,
+        item_number=25,
+        document_type=NativeItemRenderRequestV2,
+    ).document.model_copy(update={"template_sha256": sha256_file(workspace / "template.hwpx")})
+    assert projected.points == (20 if printed is None else 2)
+    render_native_item_document(workspace, projected, output)
+    document = parse_native_document(read_package(output))
+    entries = document.package.by_name()
+    members = {
+        key: sha256_bytes(entries[path].data) for key, (path, _) in document.binaries.items()
+    }
+    events = native_item_section_events(entries["Contents/section0.xml"].data, members)
+    assert events == expected_native_item_events(projected)
+    shown = printed or "[20점]"
+    assert sum(value.count(shown) for kind, value in events if kind == "text") == 1
+    if printed is not None:
+        assert all("[20점]" not in value for kind, value in events if kind == "text")
+    assert content.model_dump_json() == original
 
 
 def test_repeated_image_uses_preserve_order_but_share_one_embedded_binary(tmp_path):

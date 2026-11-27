@@ -26,6 +26,7 @@ from eom_hwpx_contracts.native_item import (
     NativeItemStatements,
     NativeItemTable,
 )
+from eom_hwpx_contracts.native_item_format import curated_item_display_points
 from eom_hwpx_contracts.validation import validate_contract
 
 
@@ -107,6 +108,11 @@ def project_native_item(
         if isinstance(content.interaction, SingleChoiceInteraction)
         else ()
     )
+    body = tuple(blocks)
+    points = content.score.points
+    if issubclass(document_type, NativeItemRenderRequestV2):
+        # Curated delivery reproduces the printed question, not an assessment's score policy.
+        points = curated_item_display_points(body, metadata_points=points)
     document = document_type(
         build_id=build_id,
         item_revision_id=item_revision_id,
@@ -114,8 +120,8 @@ def project_native_item(
         effective_content_sha256=effective_content_sha256,
         item_number=item_number,
         title=content.title,
-        points=content.score.points,
-        body=tuple(blocks),
+        points=points,
+        body=body,
         choices=choices,
         accepted_answers=content.solution.accepted_answers,
         correct_choice_id=content.solution.correct_choice_ids[0] if choices else None,

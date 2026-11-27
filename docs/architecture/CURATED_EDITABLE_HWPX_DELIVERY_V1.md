@@ -64,6 +64,13 @@ resource/reference map과 visited-pair set으로 병합 검증을 O(입력 XML+m
 육안 편집 품질은 별도 상태로 기록한다. 못 보존한 입력은 문항 위치와 짧은
 원인을 표시하며, 일부 문항을 빼고 성공 파일을 제공하지 않는다.
 
+현재 Excel 편성의 canonical occurrence(DTO V2)는 원본 문제를 편집 가능한
+복사본으로 출력한다. 기존 점수 위치(본문 마지막 문단)의 명시적 숫자 배점은
+그대로 한 번만 출력한다. 배점 표기가 없으면 기존 구조화 값을 쓴다. 배치
+투영만 선택 값을 계산한 뒤 고정한 blueprint hash를 Builder에 넘기므로,
+Builder의 배점 일치 검증과 Manager의 결과 검증은 그대로 유지된다.
+기존 Item revision, 채점/모의고사 점수, 공개된 파일과 실패 기록은 바꾸지 않는다.
+
 ## 의존성과 더 단순한 대안
 
 HWPX 병합은 기존 lxml/ZIP 기반의 native package relocation을 사용한다.
