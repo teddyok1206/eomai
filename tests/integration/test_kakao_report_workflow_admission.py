@@ -8,11 +8,19 @@ from threading import Barrier
 from uuid import uuid4
 
 import pytest
+from eom_catalog_service.artifacts import CatalogArtifactService
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_report_batch_execution import KakaoReportBatchExecution
 from eom_catalog_service.kakao_report_batch_service import KakaoReportBatchService
+from eom_catalog_service.kakao_report_input_store import KakaoReportInputStore
 from eom_catalog_service.kakao_report_sources import KakaoReportSources
 from eom_catalog_service.kakao_report_workflow import KakaoReportWorkflowAdapter
+from eom_catalog_service.kakao_source_service import KakaoSourceService
+from eom_catalog_service.runtime_privileges import (
+    COLUMN_PRIVILEGES,
+    TABLE_PRIVILEGES,
+    catalog_runtime_privileges_ready,
+)
 from eom_identifiers import content_sha256
 from eom_orchestrator.control_models import (
     ExecutionPresetRecord,
@@ -25,6 +33,7 @@ from eom_orchestrator.control_service import (
     record_capacity_policy_revision,
     record_execution_preset_revision,
 )
+from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
 from eom_orchestrator.repository import ensure_protocol_version
 from eom_workflow.compiler import compile_definition
 from eom_workflow.control_plane import WorkerRole
@@ -128,36 +137,98 @@ def _publish_test_preset(engine, *, instruction=None):
 
 
 @pytest.fixture
-def report_admission_role(catalog_role, creative_engine):
-    # The disposable API role supplies the Catalog fixture's baseline grants.
-    # Remove its preset write grant to match Catalog's production boundary.
+def catalog_report_role(catalog_role, creative_engine):
+    """Use exactly the Catalog table/column grants, not the disposable API superset."""
+    expected_tables = {
+        (table, privilege) for privilege, tables in TABLE_PRIVILEGES for table in tables
+    }
+    expected_columns = {
+        (table, column, privilege)
+        for privilege, table, columns in COLUMN_PRIVILEGES
+        for column in columns
+    }
     with catalog_role.connect() as connection:
         runtime = connection.scalar(text("SELECT current_user"))
-        role = connection.dialect.identifier_preparer.quote_identifier(runtime)
-        had_update = connection.scalar(
-            text("SELECT has_table_privilege('app.execution_presets', 'UPDATE')")
-        )
-    if had_update:
-        with creative_engine.begin() as connection:
-            connection.exec_driver_sql(f"REVOKE UPDATE ON app.execution_presets FROM {role}")
+    restore = []
     try:
+        with creative_engine.begin() as connection:
+            quote = connection.dialect.identifier_preparer.quote_identifier
+            role = quote(runtime)
+            api_table_grants = connection.execute(
+                text(
+                    "SELECT c.relname, p.privilege_type "
+                    "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                    "CROSS JOIN LATERAL aclexplode(c.relacl) p "
+                    "JOIN pg_roles r ON r.oid=p.grantee "
+                    "WHERE n.nspname='app' AND c.relkind IN ('r','p') AND r.rolname=:role"
+                ),
+                {"role": runtime},
+            ).all()
+            api_column_grants = connection.execute(
+                text(
+                    "SELECT c.relname, a.attname, p.privilege_type "
+                    "FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "
+                    "JOIN pg_namespace n ON n.oid=c.relnamespace "
+                    "CROSS JOIN LATERAL aclexplode(a.attacl) p "
+                    "JOIN pg_roles r ON r.oid=p.grantee "
+                    "WHERE n.nspname='app' AND c.relkind IN ('r','p') AND r.rolname=:role"
+                ),
+                {"role": runtime},
+            ).all()
+            extra_targets = [
+                (privilege, f"app.{quote(table)}")
+                for table, privilege in set(api_table_grants) - expected_tables
+            ] + [
+                (f"{privilege} ({quote(column)})", f"app.{quote(table)}")
+                for table, column, privilege in set(api_column_grants) - expected_columns
+            ]
+            for privilege, target in extra_targets:
+                connection.exec_driver_sql(f"REVOKE {privilege} ON {target} FROM {role}")
+                restore.append(f"GRANT {privilege} ON {target} TO {role}")
+            # Some required columns were previously covered by a broader API table grant.
+            for table, column, privilege in sorted(expected_columns - set(api_column_grants)):
+                if (table, privilege) not in expected_tables:
+                    grant = f"{privilege} ({quote(column)}) ON app.{quote(table)}"
+                    connection.exec_driver_sql(f"GRANT {grant} TO {role}")
+                    restore.append(f"REVOKE {grant} FROM {role}")
         with catalog_role.connect() as connection:
+            assert catalog_runtime_privileges_ready(connection)
             assert not connection.scalar(
                 text("SELECT has_any_column_privilege('app.execution_presets', 'UPDATE')")
             )
         yield catalog_role
     finally:
-        if had_update:
+        if restore:
             with creative_engine.begin() as connection:
-                connection.exec_driver_sql(f"GRANT UPDATE ON app.execution_presets TO {role}")
+                for statement in reversed(restore):
+                    connection.exec_driver_sql(statement)
 
 
-def test_two_advancers_make_one_existing_queue_command_for_the_first_student(
-    batch_case, report_admission_role
-):
-    engine, actor, artifacts, command, _, inputs = batch_case
+@pytest.fixture
+def catalog_report_case(batch_case, report_source_writer, catalog_report_role):
+    engine, actor, artifacts, command, _, _ = batch_case
+    restricted_artifacts = CatalogArtifactService(catalog_report_role, artifacts.settings)
+    sources = KakaoSourceService(
+        catalog_report_role,
+        artifacts=restricted_artifacts,
+        authorize_capture=lambda session, actor, admission: report_source_writer.authorization(
+            actor
+        ).authorize_capture(session, admission),
+    )
+    scopes = KakaoReportSources(catalog_report_role)
+    inputs = KakaoReportInputStore(
+        scopes,
+        sources,
+        restricted_artifacts,
+        ControlFileSetPublisher(catalog_report_role, artifacts.settings),
+        source_commit="c" * 40,
+    )
+    return engine, actor, restricted_artifacts, command, KakaoReportBatchService(scopes), inputs
+
+
+def test_two_advancers_make_one_existing_queue_command_for_the_first_student(catalog_report_case):
+    engine, actor, artifacts, command, batches, inputs = catalog_report_case
     _publish_test_preset(engine)
-    batches = KakaoReportBatchService(KakaoReportSources(report_admission_role))
     execution = KakaoReportBatchExecution(
         batches, inputs, artifacts, KakaoReportWorkflowAdapter(batches.scopes)
     )

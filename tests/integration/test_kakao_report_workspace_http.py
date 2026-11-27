@@ -19,6 +19,7 @@ from eom_operator_identity.contracts import ROLE_PERMISSIONS, RoleKey
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
+from tests.integration.test_content_planning_runtime_role import catalog_role as catalog_role
 from tests.integration.test_kakao_archive_storage import create, make_actor
 from tests.integration.test_kakao_question_http import question_api, studio_api
 from tests.integration.test_kakao_question_storage import question_store as question_store
@@ -26,6 +27,12 @@ from tests.integration.test_kakao_report_batch import SyntheticWorkflow, _result
 from tests.integration.test_kakao_report_batch import batch_case as batch_case
 from tests.integration.test_kakao_report_evidence import (
     report_source_writer as report_source_writer,
+)
+from tests.integration.test_kakao_report_workflow_admission import (
+    catalog_report_case as catalog_report_case,
+)
+from tests.integration.test_kakao_report_workflow_admission import (
+    catalog_report_role as catalog_report_role,
 )
 from tests.integration.test_kakao_source_storage import source_store as source_store
 from tests.unit.test_kakao_concept_materialization import image_bytes
@@ -47,9 +54,9 @@ def test_disabled_report_returns_unavailable_without_creating_work(question_stor
 
 @pytest.mark.parametrize("batch_case", [True], indirect=True)
 def test_report_studio_retry_restart_and_student_photo_scope(
-    batch_case, question_store, tmp_path, monkeypatch
+    catalog_report_case, question_store, tmp_path, monkeypatch
 ):
-    engine, operator, artifacts, command, batches, inputs = batch_case
+    engine, operator, artifacts, command, batches, inputs = catalog_report_case
     runtime = SyntheticWorkflow(engine)
     execution = KakaoReportBatchExecution(batches, inputs, artifacts, runtime)
     workspace = KakaoReportWorkspace(batches, execution, artifacts)

@@ -36,9 +36,16 @@ from eom_workflow_runner.models import WorkflowCommandRecord, WorkflowInstanceRe
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from tests.integration.test_content_planning_runtime_role import catalog_role as catalog_role
 from tests.integration.test_kakao_report_workflow_admission import _publish_test_preset
 from tests.integration.test_kakao_report_workflow_admission import (
     batch_case as batch_case,
+)
+from tests.integration.test_kakao_report_workflow_admission import (
+    catalog_report_case as catalog_report_case,
+)
+from tests.integration.test_kakao_report_workflow_admission import (
+    catalog_report_role as catalog_report_role,
 )
 from tests.integration.test_kakao_report_workflow_admission import (
     report_source_writer as report_source_writer,
@@ -228,9 +235,9 @@ class SimulatedReportRunnerLoss(BaseException):
 
 @pytest.mark.parametrize("batch_case", [True], indirect=True)
 def test_actual_runner_shared_claim_accepts_photo_and_reopens_each_student(
-    batch_case, monkeypatch, tmp_path
+    catalog_report_case, monkeypatch, tmp_path
 ):
-    engine, actor, artifacts, request, batches, inputs = batch_case
+    engine, actor, artifacts, request, batches, inputs = catalog_report_case
     now = datetime.now(UTC)
     settings = Settings(
         worker_config=ROOT / "config/worker-slots.example.yaml",
