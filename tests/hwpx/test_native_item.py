@@ -230,8 +230,8 @@ def test_source_and_metadata_score_conflict_is_not_published(tmp_path):
     assert not output.exists()
 
 
-@pytest.mark.parametrize("printed", [None, "[2점]", "[ 2 점 ]"])
-def test_curated_projection_keeps_source_score_with_strict_native_acceptance(tmp_path, printed):
+@pytest.mark.parametrize("printed", [None, "[2점]", "[ 2 점 ]", "[1.5점]", "[ 2.5 점 ]"])
+def test_curated_output_keeps_source_score_without_changing_metadata(tmp_path, printed):
     workspace, content, prior, _plan, output = local_render(tmp_path)
     raw = content.model_dump(mode="json")
     raw["score"]["points"] = 20
@@ -251,7 +251,7 @@ def test_curated_projection_keeps_source_score_with_strict_native_acceptance(tmp
         item_number=25,
         document_type=NativeItemRenderRequestV2,
     ).document.model_copy(update={"template_sha256": sha256_file(workspace / "template.hwpx")})
-    assert projected.points == (20 if printed is None else 2)
+    assert projected.points == 20
     render_native_item_document(workspace, projected, output)
     document = parse_native_document(read_package(output))
     entries = document.package.by_name()

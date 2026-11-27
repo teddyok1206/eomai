@@ -4,7 +4,7 @@ import json
 from datetime import timedelta
 from functools import lru_cache
 from importlib.resources import files
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 
 from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 from pydantic import Field, model_validator
@@ -22,8 +22,8 @@ SUPERVISED_SCHEMA_SHA256 = "sha256:2b5d9207b932d27655fa9dbd4f3528741f746a86ef7c3
 SUPERVISED_V2_SCHEMA_SHA256 = (
     "sha256:50a1ce2a61e8527a56a2abf5dfa46f61f832ff998210f2094e02c49989fff97a"
 )
-_NEW_START = "kakao-supervised-room-start/2.0"
-_INDEX = "kakao-supervised-room-index/1.0"
+_NEW_START: Final = "kakao-supervised-room-start/2.0"
+_INDEX: Final = "kakao-supervised-room-index/1.0"
 SupervisedOperationId = Annotated[str, Field(pattern=r"^kakaosupervised_[0-9a-f]{32}$")]
 SupervisedLeaseId = Annotated[str, Field(pattern=r"^kakaoremotelease_[0-9a-f]{32}$")]
 SupervisedBindingId = Annotated[str, Field(pattern=r"^kakaobinding_[0-9a-f]{32}$")]
