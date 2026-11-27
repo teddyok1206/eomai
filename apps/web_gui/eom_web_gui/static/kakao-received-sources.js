@@ -30,7 +30,7 @@ function checkedPage(value, scope) {
   return value;
 }
 
-export function createKakaoReceivedSources({document, api, explainError}) {
+export function createKakaoReceivedSources({document, api, explainError, onPage}) {
   let root, view = null;
   const date = new Intl.DateTimeFormat("ko-KR", {timeZone:"Asia/Seoul", dateStyle:"short", timeStyle:"short"});
   function node(tag, text, className) {
@@ -89,6 +89,7 @@ export function createKakaoReceivedSources({document, api, explainError}) {
       const result = await api(`${PATH}?${new URLSearchParams(current.scope)}`);
       if (view !== current) return;
       current.page = checkedPage(result, current.scope);
+      onPage?.(current.page);
       const pending = current.pending;
       if (pending && current.page.registered.some(row => row.operation_id === pending.pin.operation_id &&
           row.resource_version === pending.expected_head.resource_version + 1)) {

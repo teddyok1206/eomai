@@ -109,8 +109,8 @@ class KakaoDeliveryApplication:
         if self.submit_export is None:
             raise KakaoArchiveError("KAKAO_ARCHIVE_PDF_RUNTIME_UNAVAILABLE")
         result = self.export_owner().request_export(actor, command, idempotency_key=idempotency_key)
-        # GET and completed replay never dispatch a renderer. A pending replay can
-        # restore a lost process-local wake-up without creating another DB export.
+        # GET and completed replay never dispatch a renderer. Pending replay can
+        # reattach a wake-up to the exact export without creating another DB export.
         if result.export.state in {"PENDING", "RUNNING"}:
             self.submit_export(actor, command.source_binding_id, result.export.export_id)
         return result

@@ -91,6 +91,10 @@ worker `study_pages.py`는 학생 사진/질문1쪽과11pt 답변/보강 흐름�
 Catalog publisher도 두 family를 사용하고 원래의 claim/stopped proof·member closure·현재
 권한을 유지한다. study의 쪽수는 전체 section receipt, v1은 기존1질문1쪽 규칙으로 검사한다.
 동일 완료본의 복구·Artifact 발행 replay는 원래 파일만 재검증하며 worker를 재실행하지 않는다.
+`kakao_pdf_coordinator.py`는 접수 후 Catalog 전용 로컬 wake-up을 `kakao_pdf_wakeup.py`에
+남긴다. 재시작 때 같은 Export와 기존 attempt만 이어가고, 원래 API 세션·현재 권한을
+검사한다. 소스/PDF 정본은 계속 Export/Artifact 소유다.
+[수신 표시·실행 복구 설계](../architecture/KAKAO_RECEIPT_AND_PDF_RECOVERY.md)를 참조한다.
 
 저장/공개 source는 `export-store-v2`/`catalog-kakao-delivery-v2`에서 study 응답만 추가한다.
 원래 request와 v1 schema bytes는 그대로이며 같은 DTO가 두 명시적 tag를 읽는다. tag/profile/

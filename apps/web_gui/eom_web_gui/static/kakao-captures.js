@@ -24,12 +24,12 @@ function pageValue(value, binding) {
   return value;
 }
 
-export function createKakaoCaptures({document, api, explainError, onConfirmed = async () => {}}) {
+export function createKakaoCaptures({document, api, explainError, onReceivedSources, onConfirmed = async () => {}}) {
   let root, owner = null, binding = null, room = null, active = false, roles = new Set(), permissions = new Set();
   let generation = 0, request = 0, loading = false, pending = false, page = null, selected = null, intent = null;
   let photoRequest = 0, checkingPhoto = false;
   const nodes = {};
-  const sources = createKakaoReceivedSources({document, api, explainError});
+  const sources = createKakaoReceivedSources({document, api, explainError, onPage:onReceivedSources});
   const allowed = () => active && owner && roles.has("ADMIN") && permissions.has("kakao_archive:collect") && binding && binding.state !== "RETIRED";
   const live = token => allowed() && token === generation;
   function node(tag, text, cls = "") { const result = document.createElement(tag); if (text !== undefined) result.textContent = text; if (cls) result.className = cls; return result; }

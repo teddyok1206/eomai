@@ -69,7 +69,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
   const roster = createKakaoRoster({document, api, explainError});
   const reports = createKakaoReports({document, api, explainError, schedule, unschedule, pollMilliseconds});
   const supervised = createKakaoSupervisedRoom({document, api, explainError, schedule, unschedule,
-    onReceived: () => captures.refresh()});
+    onReceived: () => captures.refresh(), onBindingStale: refreshSupervisedBinding});
   const manual = createKakaoManual({document, api, explainError, schedule, unschedule, onViewerChange: lease => {
     supervised.setLease(lease); roomCollection.setViewing(Boolean(lease));
   }});
@@ -111,7 +111,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     empty(nodes.questions, "이 대화방의 질문을 불러오고 있습니다.");
     void loadQuestions(token).catch(error => { if (live(token)) message(explainError(error), true); });
   }});
-  const captures = createKakaoCaptures({document, api, explainError, onConfirmed: async row => {
+  const captures = createKakaoCaptures({document, api, explainError, onReceivedSources: supervised.setRetainedPhotos, onConfirmed: async row => {
     const token = generation;
     if (!live(token) || row.source_binding_id !== binding?.source_binding_id) return;
     await rooms.refresh();
@@ -492,6 +492,18 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
         clearPrivateView(); message(`연결을 확인하지 못했습니다. ${explainError(error)}`, true);
       }
     } finally { if (live(token) && request === listGeneration) nodes.refresh.disabled = false; }
+  }
+
+  async function refreshSupervisedBinding(id) {
+    const token = generation;
+    if (!live(token) || !mayManage() || binding?.source_binding_id !== id) return null;
+    const detail = await api(`${BASE}/source-bindings/${identifier(id)}`);
+    if (!live(token) || !mayManage() || binding?.source_binding_id !== id || detail?.source_binding_id !== id ||
+        detail.state === "RETIRED" || !Number.isSafeInteger(detail.resource_version) ||
+        detail.resource_version < binding.resource_version) return null;
+    binding = detail;
+    bindingRows.set(id, detail);
+    return detail.resource_version;
   }
 
   async function selectBinding(value, prepared = false) {

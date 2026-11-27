@@ -12,7 +12,7 @@ const REASON = Object.freeze({ROOM_NOT_OPEN:"원격 화면에서 아래에 표�
   CAPTURE_LIMIT:"이 연결에서 받을 수 있는 파일 한도에 도달했습니다.",
   INPUT_UNAVAILABLE:"원격 화면의 조작을 안전하게 전환하지 못했습니다."});
 
-export function createKakaoSupervisedRoom({document, api, explainError, schedule, unschedule, onReceived}) {
+export function createKakaoSupervisedRoom({document, api, explainError, schedule, unschedule, onReceived, onBindingStale}) {
   let root = null, lease = null, selected = null, scope = null, timer = null;
   const nodes = {};
   function node(tag, text, className = "") {
@@ -32,9 +32,12 @@ export function createKakaoSupervisedRoom({document, api, explainError, schedule
     nodes.stop.hidden = !running;
     nodes.stop.disabled = Boolean(busy || value?.state === "STOPPING");
     nodes.refresh.hidden = !scope || Boolean(busy) || (Boolean(value) && !scope.message && !running);
+    const retained = scope?.retained?.operation === value?.operation_id ? scope?.retained?.count : undefined;
+    const files = retained === undefined ? "전체 보관 사진은 ‘받은 자료 확인’에서 확인해 주세요."
+      : `보관한 사진 ${retained}장.`;
     const result = value?.csv_received || value?.photos_received ?
-      ` 대화 CSV ${value.csv_received ? 1 : 0}개, 사진 ${value.photos_received}개 수신. 사진 위치와 수집 범위는 별도 확인이 필요합니다.` : "";
-    const unresolved = value?.unresolved_photo_count ? ` 이번에 연결하지 못한 화면 사진 ${value.unresolved_photo_count}개.` : "";
+      ` 대화 CSV ${value.csv_received ? 1 : 0}개 보관. ${files} 화면 대상 확인 ${value.photos_received}장. 대화 속 위치와 전체 수집 범위는 별도 확인이 필요합니다.` : "";
+    const unresolved = value?.unresolved_photo_count ? ` 화면 대상을 확인하지 못한 사진 후보 ${value.unresolved_photo_count}개.` : "";
     const reason = value?.reason === "TRANSFER_FAILED" ? (value.csv_received ?
       "대화 CSV는 보관했습니다. 사진 수집은 완료하지 못했습니다." :
       "대화 CSV를 받지 못했습니다. 원격 화면에 내보내기 메뉴가 열려 있다면 닫아 주세요.") :
@@ -55,6 +58,10 @@ export function createKakaoSupervisedRoom({document, api, explainError, schedule
       scope = key ? {...selected, key, leaseId:lease.lease_id, value:null, message:"", busy:false, pending:null} : null;
       watch(); draw();
       if (scope) void request(scope, "STATUS");
+    } else if (scope && selected) {
+      // A fresh binding for the same open room applies to the next START only.
+      scope.bindingVersion = selected.bindingVersion;
+      scope.roomName = selected.roomName;
     }
     draw();
   }
@@ -89,6 +96,16 @@ export function createKakaoSupervisedRoom({document, api, explainError, schedule
       if (action === "START" && ["KAKAO_ARCHIVE_SUPERVISED_LIMIT", "KAKAO_ARCHIVE_PRECONDITION_FAILED",
           "KAKAO_ARCHIVE_REMOTE_LEASE_EXPIRED", "KAKAO_ARCHIVE_REQUEST_INVALID", "KAKAO_ARCHIVE_PERMISSION_DENIED"].includes(error?.code)) view.pending = null;
       view.message = action === "START" && view.pending ? `접수 여부를 확인하지 못했습니다. 같은 요청으로 확인해 주세요. ${explainError(error)}` : explainError(error);
+      if (action === "START" && error?.code === "KAKAO_ARCHIVE_PRECONDITION_FAILED" && onBindingStale) {
+        try {
+          const version = await onBindingStale(view.bindingId);
+          if (scope === view && selected?.bindingId === view.bindingId && selected.roomId === view.roomId &&
+              Number.isSafeInteger(version) && version > selected.bindingVersion) {
+            selected = {...selected, bindingVersion:version};
+            view.message = "최신 연결 설정을 확인했습니다. 원격 창을 닫지 않고 수집 버튼을 다시 누를 수 있습니다.";
+          }
+        } catch { /* The definitive precondition error stays visible; do not submit a new START. */ }
+      }
     } finally {
       view.busy = false;
       if (scope === view) {
@@ -111,6 +128,15 @@ export function createKakaoSupervisedRoom({document, api, explainError, schedule
       root.append(nodes.room, actions, nodes.status); draw();
     },
     setLease(value) {lease = value; synchronize();},
+    setRetainedPhotos(page) {
+      const value = scope?.value;
+      if (!value?.operation_id || page?.scope?.source_binding_id !== scope.bindingId || page.scope.room_id !== scope.roomId) return;
+      const entry = page.ready.find(row => row.pin.operation_id === value.operation_id && row.pin.manual_lease_id === scope.leaseId);
+      if (entry && entry.received_photos >= value.photos_received) {
+        scope.retained = {operation:value.operation_id, count:entry.received_photos};
+        draw();
+      }
+    },
     setRoom(binding, room, permitted) {
       selected = permitted && room?.state === "ACTIVE" && room.identity_level === "MANUAL_CONFIRMED" &&
         room.source_binding_id === binding?.source_binding_id ? {bindingId:room.source_binding_id, roomId:room.room_id,

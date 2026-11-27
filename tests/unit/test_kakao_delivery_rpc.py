@@ -3,6 +3,8 @@
 import io
 import json
 import threading
+from importlib.resources import files
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -25,7 +27,9 @@ from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_delivery_dispatch import dispatch_kakao_delivery
 from eom_catalog_service.kakao_pdf_coordinator import KakaoPdfCoordinator
 from eom_catalog_service.kakao_pdf_delivery import KakaoPdfDelivery
+from eom_catalog_service.kakao_pdf_wakeup import KakaoPdfWakeup, KakaoPdfWakeupStore
 from eom_identifiers import sha256_bytes
+from eom_operator_identity import ActorContext
 from pydantic import ValidationError
 
 from tests.unit.test_kakao_export_store_contracts import export_request, pending_export
@@ -224,20 +228,36 @@ def test_root_domain_refusal_is_preserved_without_validation_input():
     assert b"input_value" not in out.getvalue()
 
 
-def test_coordinator_bounds_deduplicates_and_never_overlaps_execution():
-    delivery = Mock(spec=KakaoPdfDelivery)
+def _accepted_actor():
+    return ActorContext.model_validate(
+        dict(
+            actor_type="OPERATOR",
+            source="APPLICATION_API",
+            operator_id=IDENTITY["actor_id"],
+            session_id=IDENTITY["session_id"],
+            request_id=IDENTITY["request_id"],
+            authentication_time=IDENTITY["authentication_time"],
+            permissions=[],
+        )
+    )
+
+
+def test_coordinator_bounds_deduplicates_and_never_overlaps_execution(tmp_path):
+    root = tmp_path / "inputs"
+    root.mkdir(mode=0o700)
+    delivery = Mock(spec=KakaoPdfDelivery, input_root=root)
     queued = KakaoPdfCoordinator(delivery, capacity=1)
-    actor = Mock(operator_id=IDENTITY["actor_id"])
-    queued.submit(actor, "binding", "export")
-    queued.submit(actor, "binding", "export")
+    actor, export = _accepted_actor(), pending_export()
+    queued.submit(actor, export.source_binding_id, export.export_id)
+    queued.submit(actor, export.source_binding_id, export.export_id)
     with pytest.raises(KakaoArchiveError, match="CAPACITY_BUSY"):
-        queued.submit(actor, "binding", "other")
+        queued.submit(actor, export.source_binding_id, "kakaoexport_" + "9" * 32)
     entered, release = threading.Event(), threading.Event()
 
     def run(*_args):
         entered.set()
         assert release.wait(timeout=5)
-        return pending_export()
+        return Mock(state="FAILED")
 
     delivery.run.side_effect = run
     worker = threading.Thread(target=queued.advance_once)
@@ -245,9 +265,86 @@ def test_coordinator_bounds_deduplicates_and_never_overlaps_execution():
     assert entered.wait(timeout=5)
     try:
         assert queued.advance_once() == "WAITING"
-        queued.submit(actor, "binding", "export")
+        queued.submit(actor, export.source_binding_id, export.export_id)
     finally:
         release.set()
         worker.join(timeout=5)
     assert not worker.is_alive() and delivery.run.call_count == 1
     assert queued.advance_once() == "IDLE"
+    assert KakaoPdfWakeupStore(root).load() == ()
+
+
+def test_restart_restores_only_the_same_authorized_export(tmp_path):
+    root = tmp_path / "inputs"
+    root.mkdir(mode=0o700)
+    delivery = Mock(spec=KakaoPdfDelivery, input_root=root)
+    actor, export = _accepted_actor(), pending_export()
+    KakaoPdfCoordinator(delivery).submit(actor, export.source_binding_id, export.export_id)
+    delivery.run.return_value = Mock(state="COMPLETED")
+    started_again = KakaoPdfCoordinator(delivery)
+    assert started_again.advance_once() == "COMPLETED"
+    delivery.run.assert_called_once_with(actor, export.source_binding_id, export.export_id)
+    assert KakaoPdfCoordinator(delivery).advance_once() == "IDLE"
+
+
+def test_revocation_and_undecided_attempts_never_reassign_identity(tmp_path, monkeypatch):
+    from eom_catalog_service import kakao_pdf_coordinator
+
+    root = tmp_path / "inputs"
+    root.mkdir(mode=0o700)
+    delivery = Mock(spec=KakaoPdfDelivery, input_root=root)
+    actor, export = _accepted_actor(), pending_export()
+    other = "kakaoexport_" + "9" * 32
+    coordinator = KakaoPdfCoordinator(delivery)
+    coordinator.submit(actor, export.source_binding_id, export.export_id)
+    coordinator.submit(actor, export.source_binding_id, other)
+    clock = [100.0]
+    monkeypatch.setattr(kakao_pdf_coordinator, "monotonic", lambda: clock[0])
+    delivery.run.side_effect = [
+        OSError("synthetic interruption"),
+        Mock(state="COMPLETED"),
+        KakaoArchiveError("KAKAO_ARCHIVE_PERMISSION_DENIED"),
+    ]
+    assert coordinator.advance_once() == "ERROR"
+    assert coordinator.advance_once() == "COMPLETED"
+    assert coordinator.advance_once() == "IDLE"
+    assert tuple(value.export_id for value in KakaoPdfWakeupStore(root).load()) == (
+        export.export_id,
+    )
+    clock[0] += 31
+    assert coordinator.advance_once() == "ERROR"
+    assert [call.args for call in delivery.run.call_args_list] == [
+        (actor, export.source_binding_id, export.export_id),
+        (actor, export.source_binding_id, other),
+        (actor, export.source_binding_id, export.export_id),
+    ]
+    assert KakaoPdfWakeupStore(root).load() == ()
+
+
+def test_local_wakeup_contract_is_canonical_and_accepts_no_token_or_foreign_scope(tmp_path):
+    resource = files("eom_kakao_archive_contracts").joinpath(
+        "schemas/local-pdf-wakeup-v1.schema.json"
+    )
+    canonical = (
+        Path(__file__).resolve().parents[2]
+        / "schemas/kakao-archive/local-pdf-wakeup-v1.schema.json"
+    )
+    assert canonical.read_bytes() == resource.read_bytes()
+    root = tmp_path / "inputs"
+    root.mkdir(mode=0o700)
+    store = KakaoPdfWakeupStore(root)
+    actor, export = _accepted_actor(), pending_export()
+    wakeup = KakaoPdfWakeup.accepted(actor, export.source_binding_id, export.export_id)
+    assert KakaoPdfWakeup.decode(wakeup.encode()) == wakeup
+    with pytest.raises(ValueError):
+        KakaoPdfWakeup.decode(
+            json.dumps(wakeup.model_dump(mode="json") | {"token": "fixture"}).encode()
+        )
+    with pytest.raises(KakaoArchiveError, match="PERMISSION_DENIED"):
+        KakaoPdfWakeup.accepted(
+            actor.model_copy(update={"session_id": None}),
+            export.source_binding_id,
+            export.export_id,
+        )
+    store.save(wakeup)
+    assert store.load() == (wakeup,)

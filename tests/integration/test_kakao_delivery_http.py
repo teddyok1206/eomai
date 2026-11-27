@@ -145,10 +145,10 @@ def test_actual_http_photo_pdf_replay_and_current_download_authority(
     qcommand, _photo = photo_command(question_store, source_store)
     with delivery_api(question_store, tmp_path, layout_policy=layout_policy) as (
         api,
-        coordinator,
+        _coordinator,
         launcher,
         _exports,
-        _driver,
+        driver,
         _application,
     ):
         packet, question = create_packet(api, qcommand, final=True)
@@ -168,8 +168,11 @@ def test_actual_http_photo_pdf_replay_and_current_download_authority(
         ]
         exported, command, headers = request_export(api, packet, question["student"]["student_id"])
         assert exported["state"] == "PENDING"
-        assert coordinator.advance_once() == "COMPLETED"
         path = BASE + "/exports/" + exported["export_id"]
+        assert api.get(path, params=params).json()["data"]["state"] == "PENDING"
+        assert launcher.calls == 0  # Status is not a dispatch operation.
+        restarted = KakaoPdfCoordinator(driver)
+        assert restarted.advance_once() == "COMPLETED"
         result = api.get(path, params=params)
         assert result.status_code == 200, result.text
         completed = result.json()["data"]
@@ -186,7 +189,7 @@ def test_actual_http_photo_pdf_replay_and_current_download_authority(
             api.post(BASE + "/exports", json=command, headers=headers).json()["data"]["export"]
             == completed
         )
-        assert coordinator.advance_once() == "IDLE" and launcher.calls == 1
+        assert restarted.advance_once() == "IDLE" and launcher.calls == 1
         assert (
             api.get(
                 path + "/file", params={**params, "revision_id": "kakaoexportrev_" + "9" * 32}
@@ -217,7 +220,7 @@ def test_http_publication_interruption_recovers_same_attempt_without_render(
         coordinator,
         launcher,
         exports,
-        _driver,
+        driver,
         _application,
     ):
         packet, question = create_packet(api, question_store[3])
@@ -233,12 +236,37 @@ def test_http_publication_interruption_recovers_same_attempt_without_render(
         path = BASE + "/exports/" + exported["export_id"]
         assert api.get(path, params=params).json()["data"]["state"] == "RUNNING"
         monkeypatch.setattr(exports, "complete_export", original)
+        restarted = KakaoPdfCoordinator(driver)
+        assert restarted.advance_once() == "COMPLETED" and launcher.calls == 1
         assert api.post(BASE + "/exports", json=command, headers=headers).status_code == 202
-        assert coordinator.advance_once() == "COMPLETED" and launcher.calls == 1
+        assert restarted.advance_once() == "IDLE" and launcher.calls == 1
         result = api.get(path, params=params).json()["data"]
         assert api.get(
             path + "/file", params={**params, "revision_id": result["export_revision_id"]}
         ).content.startswith(b"%PDF-")
+
+
+def test_kakao_pdf_restart_requires_the_original_current_session(question_store, tmp_path):
+    with delivery_api(question_store, tmp_path) as (
+        api,
+        _coordinator,
+        launcher,
+        _exports,
+        driver,
+        _application,
+    ):
+        packet, question = create_packet(api, question_store[3])
+        request_export(api, packet, question["student"]["student_id"])
+        engine, actor, *_ = question_store
+        with Session(engine) as session, session.begin():
+            session.execute(
+                update(ApiSessionRecord)
+                .where(ApiSessionRecord.api_session_id == actor.session_id)
+                .values(revoked_at=datetime.now(UTC))
+            )
+        assert KakaoPdfCoordinator(driver).advance_once() == "ERROR"
+        assert KakaoPdfCoordinator(driver).advance_once() == "IDLE"
+        assert launcher.calls == 0
 
 
 @pytest.mark.parametrize("layout_policy", LAYOUTS)

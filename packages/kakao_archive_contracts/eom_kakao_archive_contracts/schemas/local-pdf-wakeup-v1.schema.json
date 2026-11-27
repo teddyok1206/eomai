@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:eom:kakao:local-pdf-wakeup:1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "export_id", "source_binding_id", "operator_id", "session_id", "request_id", "authenticated_at", "accepted_at"],
+  "properties": {
+    "schema_version": {"const": "kakao-local-pdf-wakeup/1.0"},
+    "export_id": {"type": "string", "pattern": "^kakaoexport_[a-f0-9]{32}$"},
+    "source_binding_id": {"type": "string", "pattern": "^kakaobinding_[a-f0-9]{32}$"},
+    "operator_id": {"type": "string", "pattern": "^operator_[a-f0-9]{32}$"},
+    "session_id": {"type": "string", "pattern": "^apisession_[a-f0-9]{32}$"},
+    "request_id": {"type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]+$"},
+    "authenticated_at": {"type": "string", "format": "date-time"},
+    "accepted_at": {"type": "string", "format": "date-time"}
+  }
+}

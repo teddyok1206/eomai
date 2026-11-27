@@ -75,6 +75,9 @@ operation 포인터로 읽는다. 사진 용량·작업 기한과 제어 복귀 
 Studio의 `kakao-supervised-room.js`는 위 원격 viewer를 교체하지 않는다. 수신 영수증은
 기존 `kakao_download_inputs.py`를 사용한다. 출처 미확정 사진은 수동 수신물로 보관하고
 확정 사진에 넣지 않는다. `FILES_RECEIVED`는 원본 수락·전체 방 수집·PDF 성공이 아니다.
+화면은 같은 방·lease·operation의 기존 등록대기 영수증으로 파일 보관 수를 표시하고,
+상태 응답의 화면 대상 확인 수와 분리한다. stale 연결은 다음 START만 갱신하며,
+응답 유실 재전송은 원래 조건과 키를 유지한다.
 신규 `supervised_source_evidence.py` 인계는 같은 종료 명령의 CSV·사진 영수증과 관측 SHA만
 묶는다. 같은 방만 확인된 사진은 `ROOM_ONLY`이며, 전송 자체가 불확실하면 다음 클릭을 멈춘다.
 `kakao_supervised_control.py`는 exact slot과 수신 시각·방·해시를 읽고, Catalog의
