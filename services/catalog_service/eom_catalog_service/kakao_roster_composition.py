@@ -15,6 +15,7 @@ from .kakao_student_roster_service import KakaoStudentRosterService
 _FILE = "kakao-roster-keys.json"
 _LIMIT = 2048
 _UNAVAILABLE = "KAKAO_ROSTER_PHONE_PROTECTION_UNAVAILABLE"
+_SYSTEMD_CREDENTIALS = Path("/run/credentials")
 
 
 def _key(value: object) -> bytes:
@@ -26,6 +27,48 @@ def _key(value: object) -> bytes:
     return decoded
 
 
+def _protected_systemd_copy(
+    root: Path, directory: os.stat_result, credential: os.stat_result, *, read_only: bool
+) -> bool:
+    # systemd grants the unit's UID a private ACL on a root-group, read-only mount.
+    # An ordinary group-readable file never qualifies for this representation.
+    return (
+        root.parent == _SYSTEMD_CREDENTIALS
+        and root.suffix == ".service"
+        and read_only
+        and directory.st_uid == directory.st_gid == credential.st_gid == 0
+        and stat.S_IMODE(directory.st_mode) in {0o500, 0o550}
+        and stat.S_IMODE(credential.st_mode) == 0o440
+    )
+
+
+def _read_credential(root: Path) -> object:
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        descriptor = os.open(
+            _FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory
+        )
+        with os.fdopen(descriptor, "rb") as secret:
+            metadata = os.fstat(secret.fileno())
+            if (
+                not stat.S_ISREG(metadata.st_mode)
+                or metadata.st_nlink != 1
+                or metadata.st_uid not in {0, os.geteuid()}
+                or not 1 <= metadata.st_size <= _LIMIT
+            ):
+                raise ValueError
+            if metadata.st_mode & 0o077 and not _protected_systemd_copy(
+                root,
+                os.fstat(directory),
+                metadata,
+                read_only=bool(os.fstatvfs(directory).f_flag & os.ST_RDONLY),
+            ):
+                raise ValueError
+            return json.loads(secret.read(_LIMIT + 1))
+    finally:
+        os.close(directory)
+
+
 def build_configured_kakao_roster(
     engine: Engine, *, credentials_directory: str | None
 ) -> KakaoStudentRosterService | None:
@@ -35,22 +78,12 @@ def build_configured_kakao_roster(
     if not root.is_absolute():
         raise KakaoArchiveError(_UNAVAILABLE)
     try:
-        descriptor = os.open(root / _FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        value = _read_credential(root)
     except FileNotFoundError:
         return None
-    except OSError:
+    except (ValueError, OSError):
         raise KakaoArchiveError(_UNAVAILABLE) from None
     try:
-        with os.fdopen(descriptor, "rb") as secret:
-            metadata = os.fstat(secret.fileno())
-            if (
-                not stat.S_ISREG(metadata.st_mode)
-                or metadata.st_uid not in {0, os.geteuid()}
-                or metadata.st_mode & 0o077
-                or not 1 <= metadata.st_size <= _LIMIT
-            ):
-                raise ValueError
-            value = json.loads(secret.read(_LIMIT + 1))
         if not isinstance(value, dict) or set(value) != {"active", "keys", "replay"}:
             raise ValueError
         active = value["active"]

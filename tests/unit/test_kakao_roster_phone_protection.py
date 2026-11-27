@@ -2,12 +2,17 @@
 
 import base64
 import json
+import os
+import stat
 from pathlib import Path
 from secrets import token_bytes
 
 import pytest
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
-from eom_catalog_service.kakao_roster_composition import build_configured_kakao_roster
+from eom_catalog_service.kakao_roster_composition import (
+    _protected_systemd_copy,
+    build_configured_kakao_roster,
+)
 from eom_catalog_service.kakao_roster_phone_protection import EncryptedKakaoRosterPhoneProtector
 from eom_catalog_service.kakao_student_roster_service import (
     KakaoStudentRosterService,
@@ -88,3 +93,29 @@ def test_roster_requires_a_private_catalog_runtime_credential(tmp_path: Path) ->
             build_configured_kakao_roster(engine, credentials_directory=str(tmp_path))
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("path", "directory_mode", "file_mode", "group", "read_only", "accepted"),
+    [
+        ("/run/credentials/kakao.service", 0o550, 0o440, 0, True, True),
+        ("/run/credentials/kakao.service", 0o550, 0o440, 0, False, False),
+        ("/run/credentials/kakao.service", 0o750, 0o440, 0, True, False),
+        ("/run/credentials/kakao.service", 0o550, 0o440, 42, True, False),
+        ("/run/credentials/kakao.service", 0o550, 0o444, 0, True, False),
+        ("/tmp/kakao.service", 0o550, 0o440, 0, True, False),
+    ],
+)
+def test_only_private_systemd_copy_allows_group_read_bits(
+    path: str,
+    directory_mode: int,
+    file_mode: int,
+    group: int,
+    read_only: bool,
+    accepted: bool,
+) -> None:
+    directory = os.stat_result((stat.S_IFDIR | directory_mode, 1, 1, 1, 0, 0, 0, 0, 0, 0))
+    credential = os.stat_result((stat.S_IFREG | file_mode, 2, 1, 1, 0, group, 100, 0, 0, 0))
+    assert (
+        _protected_systemd_copy(Path(path), directory, credential, read_only=read_only) is accepted
+    )
