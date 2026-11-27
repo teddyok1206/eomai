@@ -58,6 +58,7 @@ from eom_catalog_service.models import (
     ItemComponentRecord,
     ItemRevisionRecord,
 )
+from eom_catalog_service.registered_score_restoration import current_printed_score_successors
 from eom_catalog_service.registry_service import RegistryService
 from eom_catalog_service.settings import CatalogSettings
 from eom_catalog_service.staging import stage_registry_item_content
@@ -655,9 +656,15 @@ class LegacyItemPromotionService:
                     strict=True,
                 )
             )
+            compatible_score_successor = (
+                persisted is not None
+                and persisted.revision_state == "SUPERSEDED"
+                and persisted.item_revision_id
+                in current_printed_score_successors(session, (persisted.item_revision_id,))
+            )
             if (
                 persisted is None
-                or persisted.revision_state != "APPROVED"
+                or (persisted.revision_state != "APPROVED" and not compatible_score_successor)
                 or persisted.registration_key != request.registration_key
                 or persisted.content_pack_release_id != request.content_pack_release_id
                 or persisted.workflow_id != request.workflow_id

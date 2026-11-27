@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, NoReturn, Protocol
 
-from eom_catalog_contracts import AssessmentItemContent
+from eom_catalog_contracts import AssessmentItemContent, AssessmentItemContentV1_1
 from eom_catalog_contracts.creative_bitmap_presentation import read_visual_presentation_manifest
 from eom_catalog_contracts.creative_visual_derivation import derive_creative_visual_content
 from eom_catalog_service.item_content_contract import read_item_content
@@ -273,8 +273,10 @@ class CuratedInputMaterializer:
                 placement.display_content.schema_ref,
                 parse_json_object(_read(resolved[display_pointer], display_pointer)),
             )
-            if isinstance(content, AssessmentItemContent):
+            if isinstance(content, (AssessmentItemContent, AssessmentItemContentV1_1)):
                 if placement.recovery_manifest is not None:
+                    if not isinstance(content, AssessmentItemContent):
+                        _invalid("visual recovery is not a score-restoration source")
                     self._verify_recovery(
                         placement, by_id[placement.item_revision_id], content, resolved
                     )

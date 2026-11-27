@@ -9,8 +9,11 @@ from eom_catalog_contracts import (
     ASSESSMENT_ITEM_CONTENT_FILE_NAME,
     ASSESSMENT_ITEM_CONTENT_MEDIA_TYPE,
     ASSESSMENT_ITEM_CONTENT_SCHEMA_REF,
+    ASSESSMENT_ITEM_CONTENT_V1_1_SCHEMA_REF,
     ASSESSMENT_ITEM_CONTENT_V2_SCHEMA_REF,
     ASSESSMENT_ITEM_CONTENT_V3_SCHEMA_REF,
+    AssessmentItemContent,
+    AssessmentItemContentV1_1,
     AssessmentItemContentV2,
     AssessmentItemContentV3,
     ReviewedItemContentContract,
@@ -50,6 +53,11 @@ from eom_catalog_service.models import (
     ItemRecord,
     ItemRevisionRecord,
 )
+from eom_catalog_service.registered_score_restoration import (
+    SCORE_RESTORATION,
+    PrintedScoreRestoration,
+    restored_printed_score_content,
+)
 from eom_catalog_service.registry_service import RegistryService
 from eom_catalog_service.settings import CatalogSettings
 from eom_catalog_service.staging import (
@@ -86,7 +94,43 @@ class StructuredItemContentImportService:
         review_reason: str,
         expected_version: int,
     ) -> StructuredItemContentImport:
+        return self._import_reviewed(
+            base_revision_id,
+            content,
+            reviewed_by=reviewed_by,
+            review_reason=review_reason,
+            expected_version=expected_version,
+        )
+
+    def restore_printed_score(
+        self, proof: PrintedScoreRestoration, *, reviewed_by: str, expected_version: int
+    ) -> StructuredItemContentImport:
+        """Catalog maintenance only; the public reviewed-import contract is unchanged."""
+        content = self.registry.load_item_content(proof.base_revision_id)
+        if not isinstance(content, (AssessmentItemContent, AssessmentItemContentV1_1)):
+            raise ValueError("PRINTED_ITEM_SCORE_CONTENT_UNSUPPORTED")
+        corrected = restored_printed_score_content(content, proof)
+        return self._import_reviewed(
+            proof.base_revision_id,
+            corrected,
+            reviewed_by=reviewed_by,
+            review_reason="Restore the reviewed printed score from the exact base revision.",
+            expected_version=expected_version,
+            score_restoration=proof,
+        )
+
+    def _import_reviewed(
+        self,
+        base_revision_id: str,
+        content: ReviewedItemContentContract | AssessmentItemContentV1_1,
+        *,
+        reviewed_by: str,
+        review_reason: str,
+        expected_version: int,
+        score_restoration: PrintedScoreRestoration | None = None,
+    ) -> StructuredItemContentImport:
         content_data = content.model_dump(mode="json")
+        is_exact_block = isinstance(content, AssessmentItemContentV1_1)
         is_content_team_v3 = isinstance(content, AssessmentItemContentV3)
         is_content_team_v2 = isinstance(content, AssessmentItemContentV2)
         is_content_team = is_content_team_v2 or is_content_team_v3
@@ -95,6 +139,8 @@ class StructuredItemContentImportService:
             if is_content_team_v3
             else "assessment-item-content-v2"
             if is_content_team_v2
+            else "assessment-item-content-v1_1"
+            if is_exact_block
             else "assessment-item-content"
         )
         schema_ref = (
@@ -102,6 +148,8 @@ class StructuredItemContentImportService:
             if is_content_team_v3
             else ASSESSMENT_ITEM_CONTENT_V2_SCHEMA_REF
             if is_content_team_v2
+            else ASSESSMENT_ITEM_CONTENT_V1_1_SCHEMA_REF
+            if is_exact_block
             else ASSESSMENT_ITEM_CONTENT_SCHEMA_REF
         )
         validate_contract(schema_name, content_data)
@@ -113,6 +161,8 @@ class StructuredItemContentImportService:
             f"reviewed-item-content:{base_revision_id}:"
             f"{content_hash.removeprefix('sha256:')}:{review_hash}"
         )
+        if score_restoration is not None:
+            registration_key = score_restoration.registration_key
         # Serialize this exact reviewed revision through artifact and Registry commit.
         # Their existing unique keys protect replay, but their deterministic staging
         # paths must not be prepared concurrently before either commit is visible.
@@ -174,6 +224,24 @@ class StructuredItemContentImportService:
                         RegistryErrorCode.ITEM_REGISTRATION_FAILED,
                         "base item revision provenance is incomplete",
                     )
+                content_metadata: dict[str, Any] = {}
+                if score_restoration is not None:
+                    old_content = next(
+                        (
+                            row
+                            for row in components
+                            if row.component_type == "ITEM_CONTENT" and row.ordinal == 0
+                        ),
+                        None,
+                    )
+                    if (
+                        old_content is None
+                        or old_content.sha256 != score_restoration.prior_content_sha256
+                        or base.manifest_sha256 != score_restoration.base_manifest_sha256
+                    ):
+                        raise ValueError("PRINTED_ITEM_SCORE_EVIDENCE_CHANGED")
+                    content_metadata = dict(old_content.metadata_json)
+                    content_metadata[SCORE_RESTORATION] = score_restoration.model_dump(mode="json")
                 preserved = tuple(
                     ComponentPointer.model_validate(
                         {
@@ -313,6 +381,7 @@ class StructuredItemContentImportService:
                 logical_name=ASSESSMENT_ITEM_CONTENT_FILE_NAME,
                 required=True,
                 metadata={
+                    **content_metadata,
                     "import_protocol": (
                         (
                             "reviewed-content-team-item/3.0"

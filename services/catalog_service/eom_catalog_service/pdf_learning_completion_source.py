@@ -160,6 +160,7 @@ from eom_catalog_service.pinned_legacy_pdf_resolution import (
     ResolvedPinnedLegacyPdfSource,
     resolve_pinned_legacy_pdf_sources,
 )
+from eom_catalog_service.registered_score_restoration import current_printed_score_successors
 from eom_catalog_service.settings import CatalogSettings
 
 MAX_CONTROL_BYTES = 32 * 1024 * 1024
@@ -1309,6 +1310,14 @@ class PostgresPdfLearningCompletionSource:
         analysis_job_ids = {
             value.platform_job_id for value in history_rows if value.platform_job_id is not None
         }
+        score_successors = current_printed_score_successors(
+            session,
+            (
+                row.item_revision_id
+                for row in revisions.values()
+                if row.revision_state == "SUPERSEDED"
+            ),
+        )
         for evidence in analyses:
             run = evidence.run
             source = evidence.request.source
@@ -1343,9 +1352,17 @@ class PostgresPdfLearningCompletionSource:
                     f"{source.item_proposal_id}"
                 )
                 or revision.item_id != source.item_id
-                or revision.revision_state != "APPROVED"
+                or not (
+                    (
+                        revision.revision_state == "APPROVED"
+                        and item.current_revision_id == revision.item_revision_id
+                    )
+                    or (
+                        score_successors.get(revision.item_revision_id) == item.current_revision_id
+                        and item.current_revision_id is not None
+                    )
+                )
                 or item.lifecycle_state != "ACTIVE"
-                or item.current_revision_id != revision.item_revision_id
             ):
                 self._fail(
                     "PDF_LEARNING_COMPLETION_PROMOTION_INVALID",

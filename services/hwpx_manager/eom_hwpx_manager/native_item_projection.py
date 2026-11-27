@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 
 from eom_catalog_contracts import (
-    AssessmentItemContent,
+    BlockAssessmentItemContent,
     EquationBlock,
     ImageBlock,
     MediaArtifactPointer,
@@ -26,6 +27,7 @@ from eom_hwpx_contracts.native_item import (
     NativeItemStatements,
     NativeItemTable,
 )
+from eom_hwpx_contracts.native_item_format import printed_score_suffix
 from eom_hwpx_contracts.validation import validate_contract
 
 
@@ -44,7 +46,7 @@ class NativeItemProjection:
 
 
 def project_native_item(
-    content: AssessmentItemContent,
+    content: BlockAssessmentItemContent,
     *,
     build_id: str,
     item_revision_id: str,
@@ -107,6 +109,20 @@ def project_native_item(
         if isinstance(content.interaction, SingleChoiceInteraction)
         else ()
     )
+    points = content.score.points
+    if isinstance(points, str):
+        text = next(
+            (block.text for block in reversed(blocks) if isinstance(block, NativeItemParagraph)), ""
+        )
+        explicit = printed_score_suffix(text)
+        if (
+            not issubclass(document_type, NativeItemRenderRequestV2)
+            or explicit is None
+            or Decimal(explicit) != Decimal(points)
+        ):
+            raise ValueError("exact score requires a matching printed occurrence")
+        # V2's integer is only the fallback suffix. Do not cast or append a second score.
+        points = 0
     document = document_type(
         build_id=build_id,
         item_revision_id=item_revision_id,
@@ -114,7 +130,7 @@ def project_native_item(
         effective_content_sha256=effective_content_sha256,
         item_number=item_number,
         title=content.title,
-        points=content.score.points,
+        points=points,
         body=tuple(blocks),
         choices=choices,
         accepted_answers=content.solution.accepted_answers,

@@ -24,6 +24,7 @@ from eom_catalog_service.legacy_assessment_models import (
     LegacyItemExtractionDecisionRecord,
 )
 from eom_catalog_service.models import ItemRecord, ItemRevisionRecord
+from eom_catalog_service.registered_score_restoration import current_printed_score_successors
 
 
 class PastExamOriginStatus(StrEnum):
@@ -259,6 +260,10 @@ def resolve_past_exam_origins(
         row.item_id: row
         for row in session.scalars(select(ItemRecord).where(ItemRecord.item_id.in_(item_ids)))
     }
+    score_successors = current_printed_score_successors(
+        session,
+        (row.item_revision_id for row in revisions.values() if row.revision_state == "SUPERSEDED"),
+    )
 
     resolutions: list[PastExamOriginResolution] = []
     for origin in inputs:
@@ -303,13 +308,21 @@ def resolve_past_exam_origins(
 
         if (
             revision.item_id != source.item_id
-            or revision.revision_state != "APPROVED"
+            or not (
+                (
+                    revision.revision_state == "APPROVED"
+                    and item.current_revision_id == source.item_revision_id
+                )
+                or (
+                    score_successors.get(source.item_revision_id) == item.current_revision_id
+                    and item.current_revision_id is not None
+                )
+            )
             or revision.registration_key
             != (
                 f"legacy-item-promotion:{source.extraction_acceptance_id}:{source.item_proposal_id}"
             )
             or item.lifecycle_state != "ACTIVE"
-            or item.current_revision_id != source.item_revision_id
             or profile.item_id != source.item_id
             or profile.item_revision_id != source.item_revision_id
             or profile.item_manifest_sha256 != revision.manifest_sha256

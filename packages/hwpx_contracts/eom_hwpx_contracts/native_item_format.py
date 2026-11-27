@@ -61,11 +61,17 @@ def native_item_equation_script(equation: NativeItemEquation) -> str:
     return project_content_team_equation_script(equation.source)
 
 
+def printed_score_suffix(text: str) -> str | None:
+    """A numeric score already written at the question's presentation boundary."""
+    score = _SCORE_SUFFIX.search(text)
+    return score["points"] if score is not None else None
+
+
 def _with_score(text: str, points: int) -> str:
     """Preserve a source score once; never silently resolve conflicting scores."""
-    existing = _SCORE_SUFFIX.search(text)
-    if existing is not None and existing["points"].isdecimal():
-        if int(existing["points"]) != points:
+    existing = printed_score_suffix(text)
+    if existing is not None and existing.isdecimal():
+        if int(existing) != points:
             raise ValueError("native publication source score differs from Item score")
         return text
     return text + f" [{points}점]" if points else text
@@ -93,7 +99,7 @@ def native_item_publication_elements(
     for index, block in enumerate(request.body):
         if isinstance(block, NativeItemParagraph):
             text = (f"{request.item_number}. " if index == 0 else "") + block.text
-            if index == score_index and not (preserve_printed_score and _SCORE_SUFFIX.search(text)):
+            if index == score_index and not (preserve_printed_score and printed_score_suffix(text)):
                 text = _with_score(text, request.points)
             result.append(NativeItemText(text, "stem" if block.purpose == "stem" else "body"))
         else:

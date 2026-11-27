@@ -311,7 +311,7 @@ class CuratedDeliveryInputs:
                 self._require_member(source, members, max_bytes=2 * 1024 * 1024)
                 display, recovery, markdown = source, None, None
                 schema, _model = ITEM_CONTENT_SCHEMAS[source.schema_ref]
-                if schema != "assessment-item-content":
+                if schema not in {"assessment-item-content", "assessment-item-content-v1_1"}:
                     metadata = component.metadata_json
                     expected_schema = (
                         "eom://schemas/hwpx/content-team-editorial-markdown/2.0"

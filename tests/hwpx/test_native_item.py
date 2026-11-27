@@ -5,7 +5,7 @@ import io
 from pathlib import Path
 
 import pytest
-from eom_catalog_contracts import AssessmentItemContent
+from eom_catalog_contracts import AssessmentItemContent, AssessmentItemContentV1_1
 from eom_hwpx_builder.archive import read_package
 from eom_hwpx_builder.curated_package_merge import parse_native_document
 from eom_hwpx_builder.errors import HwpxError
@@ -265,6 +265,34 @@ def test_curated_output_keeps_source_score_without_changing_metadata(tmp_path, p
     if printed is not None:
         assert all("[20점]" not in value for kind, value in events if kind == "text")
     assert content.model_dump_json() == original
+
+
+def test_restored_fractional_current_version_builds_an_editable_occurrence(tmp_path):
+    workspace, content, prior, _plan, output = local_render(tmp_path)
+    raw = content.model_dump(mode="json")
+    raw["schema_version"] = "1.1"
+    raw["score"]["points"] = "1.5"
+    paragraph = next(block for block in reversed(raw["body"]) if block["type"] == "paragraph")
+    paragraph["text"] += " [1.5점]"
+    corrected = AssessmentItemContentV1_1.model_validate(raw)
+    projected = project_native_item(
+        corrected,
+        build_id=prior.document.build_id,
+        item_revision_id=prior.document.item_revision_id,
+        source_sha256=prior.document.source_sha256,
+        effective_content_sha256=prior.document.effective_content_sha256,
+        item_number=25,
+        document_type=NativeItemRenderRequestV2,
+    ).document.model_copy(update={"template_sha256": sha256_file(workspace / "template.hwpx")})
+    render_native_item_document(workspace, projected, output)
+    document = parse_native_document(read_package(output))
+    entries = document.package.by_name()
+    members = {
+        key: sha256_bytes(entries[path].data) for key, (path, _) in document.binaries.items()
+    }
+    events = native_item_section_events(entries["Contents/section0.xml"].data, members)
+    assert sum(value.count("[1.5점]") for kind, value in events if kind == "text") == 1
+    assert all("[0점]" not in value for kind, value in events if kind == "text")
 
 
 def test_repeated_image_uses_preserve_order_but_share_one_embedded_binary(tmp_path):
