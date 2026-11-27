@@ -25,7 +25,9 @@
 해석하고, 완료 후보를 현재 권한으로 다시 연다. `kakao_report_workflow.py`가
 Catalog 입력을 전용 Workflow에 연결하며 `kakao_report_start.py`와
 `kakao_report_observation.py`가 같은 시작 명령·결과를 확인한다. 실행 정책 v44는
-기존 support 풀만 허용한다. `kakao_report_request.py`의 private work와 redacted
+기존 support 풀만 허용한다. 같은 Workflow 행 잠금 아래 발행된 설정의 리비전·해시를
+읽기 전용으로 고정한다. Catalog는 Control의 설정 테이블을 잠그거나 변경하지 않는다.
+`kakao_report_request.py`의 private work와 redacted
 worker request는 별도 모델이다. 임시 DB의 실제 큐 접수는 모델 실행을 뜻하지 않는다.
 Runner의 `kakao_report_catalog_client.py`는 Catalog 소켓에서 acceptance pin을
 재확인한다. `kakao_report_authorization.py`가 현재 접근과 정확한 Workflow를 검증하고,

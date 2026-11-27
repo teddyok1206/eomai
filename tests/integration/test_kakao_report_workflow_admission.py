@@ -10,6 +10,8 @@ from uuid import uuid4
 import pytest
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_report_batch_execution import KakaoReportBatchExecution
+from eom_catalog_service.kakao_report_batch_service import KakaoReportBatchService
+from eom_catalog_service.kakao_report_sources import KakaoReportSources
 from eom_catalog_service.kakao_report_workflow import KakaoReportWorkflowAdapter
 from eom_identifiers import content_sha256
 from eom_orchestrator.control_models import (
@@ -36,9 +38,10 @@ from eom_workflow.schemas import role_schema_bundle_hash
 from eom_workflow.shared_worker_capacity import SharedWorkerCapacityPolicy
 from eom_workflow_runner.models import WorkflowCommandRecord, WorkflowInstanceRecord
 from eom_workflow_runner.repository import import_workflow_definition
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from tests.integration.test_content_planning_runtime_role import catalog_role as catalog_role
 from tests.integration.test_control_plane_persistence import _complete_control_plane
 from tests.integration.test_kakao_archive_storage import make_actor
 from tests.integration.test_kakao_report_batch import (
@@ -124,9 +127,37 @@ def _publish_test_preset(engine, *, instruction=None):
         assert definition.active
 
 
-def test_two_advancers_make_one_existing_queue_command_for_the_first_student(batch_case):
-    engine, actor, artifacts, command, batches, inputs = batch_case
+@pytest.fixture
+def report_admission_role(catalog_role, creative_engine):
+    # The disposable API role supplies the Catalog fixture's baseline grants.
+    # Remove its preset write grant to match Catalog's production boundary.
+    with catalog_role.connect() as connection:
+        runtime = connection.scalar(text("SELECT current_user"))
+        role = connection.dialect.identifier_preparer.quote_identifier(runtime)
+        had_update = connection.scalar(
+            text("SELECT has_table_privilege('app.execution_presets', 'UPDATE')")
+        )
+    if had_update:
+        with creative_engine.begin() as connection:
+            connection.exec_driver_sql(f"REVOKE UPDATE ON app.execution_presets FROM {role}")
+    try:
+        with catalog_role.connect() as connection:
+            assert not connection.scalar(
+                text("SELECT has_any_column_privilege('app.execution_presets', 'UPDATE')")
+            )
+        yield catalog_role
+    finally:
+        if had_update:
+            with creative_engine.begin() as connection:
+                connection.exec_driver_sql(f"GRANT UPDATE ON app.execution_presets TO {role}")
+
+
+def test_two_advancers_make_one_existing_queue_command_for_the_first_student(
+    batch_case, report_admission_role
+):
+    engine, actor, artifacts, command, _, inputs = batch_case
     _publish_test_preset(engine)
+    batches = KakaoReportBatchService(KakaoReportSources(report_admission_role))
     execution = KakaoReportBatchExecution(
         batches, inputs, artifacts, KakaoReportWorkflowAdapter(batches.scopes)
     )
@@ -169,11 +200,19 @@ def test_two_advancers_make_one_existing_queue_command_for_the_first_student(bat
         assert workflow.created_actor_id == actor.operator_id
         assert workflow.stage == "KNOWLEDGE_ANALYSIS"
         assert len(commands) == 1 and commands[0].command_id == child.workflow.start_command_id
+    # A new Control publication must not replace the first child's exact plan on replay.
+    _publish_test_preset(engine)
     rebuilt = KakaoReportBatchExecution(
         batches, inputs, artifacts, KakaoReportWorkflowAdapter(batches.scopes)
     )
     assert rebuilt.advance_once(now=now + timedelta(seconds=60)) == "DEFERRED"
     assert batches.get(actor, command.source_binding_id, batch.batch_id) == status
+    with Session(engine) as session:
+        current = session.get(ExecutionPresetRecord, plan.preset_id)
+        assert current.current_revision_id != plan.preset_revision_id
+        persisted = session.get(ResolvedExecutionPlanRecord, plan.plan_id)
+        assert persisted.preset_revision_id == plan.preset_revision_id
+        assert persisted.plan_sha256 == plan.plan_sha256
 
 
 def test_qna_role_does_not_grant_report_source_access(batch_case):

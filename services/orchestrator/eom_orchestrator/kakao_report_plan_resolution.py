@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from .control_models import ResolvedExecutionPlanRecord
 from .control_service import ControlPlaneError
-from .execution_resolver import lock_current_execution_preset
+from .execution_resolver import read_current_execution_preset
 from .shared_support_plan import (
     persist_source_only_support_plan,
     source_only_plan_row_matches,
@@ -60,7 +60,9 @@ def resolve_kakao_report_plan(
         if plan.workflow_definition_sha256 != workflow_definition_sha256 or plan.work_input != work:
             raise ControlPlaneError("CONTROL_PLAN_CONFLICT", "report plan pins a different input")
         return plan
-    preset = lock_current_execution_preset(
+    # The Workflow lock serializes this plan. Catalog may observe a released
+    # preset but must not lock the Control-owned publication pointer.
+    preset = read_current_execution_preset(
         session,
         preset_key=REPORT_DEFINITION_KEY,
         workflow_role_schema_version=REPORT_ROLE_PROTOCOL,
