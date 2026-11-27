@@ -228,6 +228,25 @@
   실행 중 작업·브라우저 lease와 해당 release overlay를 다시 확인하고, 운영 전환 뒤에만
   롤아웃과 별개인 보호 키/private NAS/정식 preset/1회 실증을 수행한다. 운영 서비스는 그대로다.
 
+## 보호 인계 확인 — 2026-11-27 UTC, 운영 읽기 전용·비활성 설치
+
+- 동일 후보를 root 전용 `/var/lib/eom-release-operator-stage.kakao-0105-9f9abfe3`에
+  인계했다. 기존 보호 launcher가 `ADMIT_PASS`를 반환했다. 후보·runtime 해시와
+  allowance는 이전 인계와 같으며, 이 단계에서는 운영 wheel·unit·DB를 바꾸지 않았다.
+- 실제 DB가 정확히 `20261123_0099`이고 migration 계정이 `app` 소유자임을 읽기 전용
+  연결에서 확인했다. migration 계정으로 확인할 수 없는 HWPX 집계는 기존 운영 관측자의
+  로컬 읽기 전용 연결을 사용했다. 권한을 늘리거나 세션 기본값을 바꾸지 않았다.
+- 확인 시점에 유효 worker/command lease, 대기·진행 HWPX/ChatGPT, 카카오 PDF 대기·실행,
+  점유된 카카오 브라우저 프로필은 모두 0건이었다. API 준비 상태와 기존 API·Web·Catalog·
+  Workflow PID는 그대로였다. 이 집계는 한 시점의 관측일 뿐 새 작업의 접수를 막지 않는다.
+- 새 `/opt/eom/api-releases/9f9abfe38039afb8db4980b9d9f428c4899490c8`만 준비했다.
+  기존 API·Catalog·Workflow 서비스 계정 각각에서 네 wheel의 바이트/설치 출처, 후보 OpenAPI,
+  명부와 보고서 연결 모듈을 검사했다. Studio도 기존 wheel-closure 검사로 root 전용 staging에
+  복사했다. 운영 unit, 활성 설치 경로, DB, 보호 키와 NAS에는 변경이 없다.
+- 다음 단계는 실제 사용 중인 overlay, 역할 및 QUERY provider pin을 잃지 않는 호환 설치와
+  0105 호환 복구 경로를 준비하는 것이다. 전환 직전에 부하와 브라우저를 다시 확인해야 한다.
+  운영 전환, Q&A 역할 부여·채널 배정, 보호 키/NAS 설정 및 실제 보고서 실행은 하지 않았다.
+
 ## 원래 주소로 한 장 실방 수집 — 2026-11-26 11:03 UTC
 
 - `4177b614`에서 관리자와 같은 등록 방·새 MANUAL 연결의 첫 수집을 한 번 검증했다.
