@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from eom_catalog_contracts import ImageBlock
+from eom_catalog_contracts import AssessmentItemContentV1_1, ImageBlock
 from eom_catalog_contracts.creative_visual_derivation import derive_creative_visual_content
 from eom_hwpx_builder.archive import read_package
 from eom_hwpx_builder.content_team_renderer import prepare_content_team_runtime
@@ -364,19 +364,46 @@ def test_materialization_runs_real_mixed_builder_with_exact_inputs_and_shared_pn
     assert built.output_sha256 == sha256_file(workspace / "output/assembled.hwpx")
 
 
+@pytest.mark.parametrize("exact_score", [False, True])
 def test_occurrence_stages_verified_png_dimensions_for_builder_and_acceptance(
-    tmp_path, handoff_bytes
+    tmp_path, handoff_bytes, exact_score
 ):
     service, plan, workspace, canonical = cohort(tmp_path, handoff_bytes, old_image_dimensions=True)
+    placements = [
+        {**placement.model_dump(), "placement_id": f"placement_{placement.position:032x}"}
+        for placement in plan.placements
+    ]
+    if exact_score:
+        value = canonical[2].model_dump(mode="json")
+        value["schema_version"] = "1.1"
+        value["score"] = {"points": "2.5"}
+        value["body"].append(
+            {
+                "type": "paragraph",
+                "block_id": "block_printed_score",
+                "purpose": "prompt",
+                "text": "판단하시오. [2.5점]",
+            }
+        )
+        restored = AssessmentItemContentV1_1.model_validate(value)
+        path = save(
+            tmp_path, "exact-score.json", canonical_json_bytes(restored.model_dump(mode="json"))
+        )
+        pointer = service.members.add(
+            path,
+            301,
+            "assessment-item-content.json",
+            "eom.assessment.item-content/1.1",
+            "application/json",
+        )
+        placements[1].update(source_content=pointer, display_content=pointer)
+        service.registry.inspect_revisions.return_value[0]["components"][0] = component(pointer)
     scope = CuratedHwpxBuildInputV2.model_validate(
         {
             **plan.model_dump(
                 exclude={"schema_version", "profile", "renderer_version", "placements"}
             ),
-            "placements": [
-                {**placement.model_dump(), "placement_id": f"placement_{placement.position:032x}"}
-                for placement in plan.placements
-            ],
+            "placements": placements,
         }
     )
     staged = service.stage(workspace, build_id=BUILD_ID, inputs=scope)
@@ -390,6 +417,9 @@ def test_occurrence_stages_verified_png_dimensions_for_builder_and_acceptance(
     built = render_curated_workspace(workspace / "request.json", workspace / "result.json")
     assert built.status == "SUCCEEDED"
     assert verify_curated_output(workspace, staged, built).sha256 == built.output_sha256
+    if exact_score:
+        output = parse_native_document(read_package(workspace / "output/assembled.hwpx"))
+        assert "".join(output.sections[1][1].itertext()).count("[2.5점]") == 1
 
 
 @pytest.mark.parametrize(

@@ -13,6 +13,9 @@ from eom_catalog_contracts.creative_visual_presentation import (
     VISUAL_PRESENTATION_SCHEMA_REF,
     visual_presentation_key,
 )
+from eom_catalog_contracts.curated_document_delivery_application import (
+    CuratedDocumentDeliveryResponseV2,
+)
 from eom_catalog_contracts.curated_document_slots import CuratedDocumentAssemblyManifestV2
 from eom_catalog_service.curated_delivery_inputs import (
     CuratedDeliveryInputError,
@@ -24,6 +27,7 @@ from eom_hwpx_contracts.curated_occurrences import (
     CURATED_BLANK_BYTES,
     CURATED_BLANK_DOCUMENT,
     blank_occurrence_input,
+    parse_curated_build_input,
 )
 from eom_hwpx_manager.curated_application_service import CuratedHwpxApplicationService
 from eom_hwpx_manager.errors import HwpxManagerError
@@ -123,7 +127,7 @@ def fixture(*, visual=False, version="1.0", count=2, detected_hwpx=False):
         )
         add(source)
         metadata = {}
-        if version != "1.0":
+        if version in {"2.0", "3.0"}:
             markdown = source.model_copy(
                 update={
                     "member_path": "content-team-item.md",
@@ -313,6 +317,52 @@ def test_content_blank_slots_pin_one_exact_artifact_and_check_replay():
         CuratedHwpxApplicationService._require_inputs(
             plan.model_copy(update={"placements": (plan.placements[0], changed)}), manifest
         )
+
+
+def test_fractional_score_is_pinned_through_the_catalog_and_manager_occurrence_boundary():
+    service, historical, data = fixture(version="1.1", count=1)
+    registered = historical.placements[1].model_dump(mode="json", exclude={"position"})
+    value = {
+        **historical.model_dump(mode="json", exclude={"manifest_sha256", "placements"}),
+        "schema_version": "curated-document-assembly-manifest/2.0",
+        "revision_number": 1,
+        "previous_revision_id": None,
+        "placements": [
+            {
+                "placement_id": f"placement_{position:032x}",
+                "position": position,
+                "points_milli": None,
+                "display_number": None,
+                "note": "",
+                "copied_from": None,
+                "target": target,
+            }
+            for position, target in enumerate(({"placement_kind": "EMPTY"}, registered), 1)
+        ],
+    }
+    manifest = CuratedDocumentAssemblyManifestV2.model_validate(
+        {**value, "manifest_sha256": content_sha256(value)}
+    )
+    service.assemblies.authorize_delivery_build.return_value = manifest
+    data.add_artifact(
+        CURATED_BLANK_DOCUMENT, CURATED_BLANK_BYTES, artifact_type=CURATED_BLANK_ARTIFACT_TYPE
+    )
+    pins = service.pin_inputs(manifest, actor=_actor())
+    reply = CuratedDocumentDeliveryResponseV2.model_validate(
+        {
+            "status": "OK",
+            "manifest": manifest.model_dump(mode="json"),
+            "inputs": pins.model_dump(mode="json"),
+        }
+    )
+    assert reply.inputs is not None
+    replay = parse_curated_build_input(reply.inputs.model_dump(mode="json"))
+    assert replay == pins
+    CuratedHwpxApplicationService._require_inputs(replay, manifest)
+    item = replay.placements[1]
+    assert item.source_content.schema_ref == "eom.assessment.item-content/1.1"
+    assert item.display_content == item.source_content
+    assert item.recovery_manifest is None and item.editorial_markdown is None
 
 
 def test_restored_publication_is_pinned_not_latest_preview_or_old_cropped_media():

@@ -5,7 +5,7 @@ persisted here. The local Builder request is a separate materialization.
 """
 
 from pathlib import PurePosixPath
-from typing import Annotated, Literal, Self
+from typing import Annotated, ClassVar, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
 
@@ -18,6 +18,12 @@ _GENERIC_SCHEMAS = frozenset(
     {
         "eom.assessment.item-content/1.0",
         "eom://schemas/item-registry/assessment-item-content-v1",
+    }
+)
+CURATED_EXACT_SCORE_SCHEMA_REFS = frozenset(
+    {
+        "eom.assessment.item-content/1.1",
+        "eom://schemas/item-registry/assessment-item-content-v1_1",
     }
 )
 _EDITORIAL_SCHEMAS = frozenset(
@@ -70,6 +76,8 @@ class CuratedNativeDocumentInput(StrictModel):
 
 
 class CuratedRegisteredItemInput(StrictModel):
+    canonical_block_schema_refs: ClassVar[frozenset[str]] = _GENERIC_SCHEMAS
+
     kind: Literal["REGISTERED_ITEM"] = "REGISTERED_ITEM"
     position: int = Field(strict=True, ge=1, le=200)
     item_id: str = Field(pattern=r"^item_[0-9a-f]{32}$")
@@ -83,12 +91,13 @@ class CuratedRegisteredItemInput(StrictModel):
     @model_validator(mode="after")
     def exact_content_family(self) -> Self:
         source, display = self.source_content, self.display_content
+        canonical = self.canonical_block_schema_refs
         if (
-            source.schema_ref not in _GENERIC_SCHEMAS | _EDITORIAL_SCHEMAS
+            source.schema_ref not in canonical | _EDITORIAL_SCHEMAS
             or source.media_type != "application/json"
             or display.media_type != "application/json"
             or (self.recovery_manifest is None) != (source == display)
-            or (self.editorial_markdown is None) != (source.schema_ref in _GENERIC_SCHEMAS)
+            or (self.editorial_markdown is None) != (source.schema_ref in canonical)
         ):
             raise ValueError("curated Item content family or rendering pointer is inconsistent")
         if source != display and (

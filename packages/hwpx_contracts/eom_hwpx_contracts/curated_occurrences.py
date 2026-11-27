@@ -6,11 +6,12 @@ separates repeated Item targets from unique positions, retaining byte budgets.
 
 from __future__ import annotations
 
-from typing import Annotated, Final, Literal, Self
+from typing import Annotated, ClassVar, Final, Literal, Self
 
 from pydantic import Field, model_validator
 
 from eom_hwpx_contracts.curated_build import (
+    CURATED_EXACT_SCORE_SCHEMA_REFS,
     CuratedArtifactMember,
     CuratedHwpxBuildInput,
     CuratedNativeDocumentInput,
@@ -62,6 +63,10 @@ def blank_occurrence_input(position: int, placement_id: str) -> CuratedNativeOcc
 
 
 class CuratedRegisteredOccurrenceInput(CuratedRegisteredItemInput):
+    # Only the occurrence renderer preserves an explicit half-point suffix.
+    canonical_block_schema_refs: ClassVar[frozenset[str]] = (
+        CuratedRegisteredItemInput.canonical_block_schema_refs | CURATED_EXACT_SCORE_SCHEMA_REFS
+    )
     position: int = Field(strict=True, ge=1, le=MAX_OCCURRENCES)
     placement_id: PlacementId
 

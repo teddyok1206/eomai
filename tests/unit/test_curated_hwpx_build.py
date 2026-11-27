@@ -30,6 +30,7 @@ from eom_hwpx_contracts.curated_document import CuratedHwpConverterSnapshot
 from eom_hwpx_contracts.curated_occurrences import (
     CuratedHwpxBuildInputV2,
     CuratedQualifiedHwpxBuildInputV2,
+    CuratedRegisteredOccurrenceInput,
     parse_curated_build_input,
 )
 from eom_hwpx_contracts.validation import load_schema
@@ -210,7 +211,8 @@ def test_build_input_schema_is_mirrored_and_contains_only_typed_pointers() -> No
         del value[forbidden]
 
 
-def test_qualified_occurrence_converter_has_distinct_replay_and_schema_identity():
+@pytest.mark.parametrize("exact_score", [False, True])
+def test_qualified_occurrence_converter_has_distinct_replay_and_schema_identity(exact_score):
     old = build_inputs(build_manifest())
     fields = old.model_dump(exclude={"schema_version", "profile", "renderer_version", "placements"})
     placements = [
@@ -218,6 +220,12 @@ def test_qualified_occurrence_converter_has_distinct_replay_and_schema_identity(
         for row in old.placements
     ]
     placements[0]["source_format"] = "HWP"
+    if exact_score:
+        for row in placements[1:]:
+            for pointer in ("source_content", "display_content"):
+                row[pointer]["schema_ref"] = (
+                    "eom://schemas/item-registry/assessment-item-content-v1_1"
+                )
     converter = {
         "profile": "HWP2HWPX_NATIVE_V1",
         "source_commit": "62d95b980a4e3a6766877dd3fb6f7f45f4afcf3d",
@@ -249,6 +257,33 @@ def test_qualified_occurrence_converter_has_distinct_replay_and_schema_identity(
         assert (ROOT / "schemas/hwpx" / path).read_bytes() == (
             ROOT / "packages/hwpx_contracts/eom_hwpx_contracts/schemas" / path
         ).read_bytes()
+
+
+def test_score_successor_does_not_widen_legacy_build_or_admit_visual_replacement():
+    row = build_inputs(build_manifest()).placements[1].model_dump(mode="json")
+    for key in ("source_content", "display_content"):
+        row[key]["schema_ref"] = "eom.assessment.item-content/1.1"
+    with pytest.raises(ValidationError, match="content family"):
+        CuratedRegisteredItemInput.model_validate(row)
+    row["placement_id"] = "placement_" + "5" * 32
+    admitted = CuratedRegisteredOccurrenceInput.model_validate(row)
+    display = {
+        **row["display_content"],
+        "schema_ref": "eom.assessment.item-content/1.0",
+        "artifact_revision_id": "rev_" + "e" * 32,
+    }
+    with pytest.raises(ValidationError, match="visual proof"):
+        CuratedRegisteredOccurrenceInput.model_validate(
+            {
+                **admitted.model_dump(mode="json"),
+                "display_content": display,
+                "recovery_manifest": {
+                    **display,
+                    "member_path": "visual-presentation.json",
+                    "schema_ref": "eom://schemas/external-item/creative-visual-presentation/1.0",
+                },
+            }
+        )
 
 
 @pytest.mark.parametrize(

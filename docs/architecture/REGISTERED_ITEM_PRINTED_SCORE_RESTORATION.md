@@ -36,3 +36,16 @@ Graph 근거를 사용할 수 있다. 사용자가 새로 선택한 문항은 �
 현재가 아니어도 이미 고정한 편성은 기존 재인가 정책을 따른다. 조회·검증은 indexed
 snapshot/revision/slot keys와 작은 사전으로 일괄 실행하고, 별도 Graph 쓰기·캐시·
 재임베딩·DB 변경은 하지 않는다.
+
+## 편집 가능한 HWPX 제작 경계
+
+반점이 있는 정식 block 1.1은 네이티브 occurrence renderer를 사용하는 합본 V2
+(기본·qualified)에만 허용한다. Catalog 입력 확정과 Manager의 실행·재전송은 같은
+typed Item 입력 계약을 쓴다. 기존 JSON Schema의 pointer 구조와 renderer 버전은 그대로다.
+해당 문항은 원본과 표시 pointer가 동일해야 하며, 1.0용 그림 복원이나 editorial
+Markdown으로 바꾸면 안 된다. V1 합본과 1.0 그림 복원 규칙은 그대로 둔다.
+
+Manager는 기존 승인·manifest·schema·content hash 검사 후 인쇄된 반점 표기와 정확한
+배점 값이 일치할 때만 native occurrence를 만든다. 이미 저장된 편성이나 이전 제작을
+바꾸지 않고 동일한 indexed pointer와 queue를 이용한다. 합본 입력 버전·변환기 profile·
+제작 결과 계약에 변경이 없으며, 반점을 반올림하거나 1.0으로 표시만 바꾸지 않는다.
