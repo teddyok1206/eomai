@@ -73,6 +73,11 @@ Manager가 동일 목록에 대해 하나의 Job을 발행한다. API DB 역할�
 프리셋이 필요하다.
 브라우저 닫기·재조회는 새 작업을 만들지 않는다.
 
+신규 목록의 `entries[].settings`는 직접 편집 가능한 값이다. 모든 설정이 저장되면 신규
+전용 Run V3가 exact 목록 version을 선택한다. 기존 자동 준비/변형 Run V2는 준비
+Artifact를 계속 요구한다. 두 입력 모두 표준 단건 Workflow·공유 3개 claim·기존 출력을
+재사용한다. Studio의 두 폼은 `authoring-form.js`의 자료 옵션 직렬화를 공유한다.
+
 신규 및 변형의 설정 준비는 API `item_production_preparation.py` → 기존 Runner의
 `item-production-settings` 정의 → 공유 authoring slot → 검증된 `settings` Artifact다.
 목록의 정확한 버전·소유자·입력 해시와 결과 pointer를 확인한 뒤만 기존 출제에 전달한다.

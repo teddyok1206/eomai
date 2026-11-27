@@ -78,9 +78,35 @@ class ItemProductionRunInput(ApiModel):
         return self
 
 
+_DIRECT_RUN_VALIDATOR = Draft202012Validator(
+    json.loads(
+        _SCHEMA_ROOT.joinpath("item-production-run-input-v3.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+)
+
+
+class DirectItemProductionRunInput(ApiModel):
+    """Only the owner and the saved list version select the editable settings."""
+
+    schema_version: Literal["item-production-run-input/3.0"]
+    list_version: int = Field(strict=True, ge=1)
+
+    @model_validator(mode="after")
+    def validate_run_wire(self) -> Self:
+        if not _DIRECT_RUN_VALIDATOR.is_valid(self.model_dump(mode="json")):
+            raise ValueError("invalid direct Item production run")
+        return self
+
+
 SupportedItemProductionRun = Annotated[
-    ItemVariationRunInput | ItemProductionRunInput, Field(discriminator="schema_version")
+    ItemVariationRunInput | ItemProductionRunInput | DirectItemProductionRunInput,
+    Field(discriminator="schema_version"),
 ]
+CONFIGURED_ITEM_PRODUCTION_RUN_SCHEMAS = frozenset(
+    {"item-production-run-input/2.0", "item-production-run-input/3.0"}
+)
 
 
 class ItemProductionPreparationView(ApiModel):
@@ -110,10 +136,11 @@ class ItemVariationRunControls(ApiModel):
 
     @model_validator(mode="after")
     def require_configured_corpus(self) -> Self:
-        if isinstance(self.input, ItemProductionRunInput) != (self.corpus_key is not None):
+        configured = not isinstance(self.input, ItemVariationRunInput)
+        if configured != (self.corpus_key is not None):
             raise ValueError("configured orders must pin the verified textbook corpus")
         if isinstance(self.input, ItemProductionRunInput) != (self.preparation is not None):
-            raise ValueError("configured orders must pin their successful settings artifact")
+            raise ValueError("prepared orders must pin their successful settings artifact")
         return self
 
 

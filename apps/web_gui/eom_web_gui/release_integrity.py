@@ -72,6 +72,7 @@ REQUIRED_RUNTIME_FILES = frozenset(
         "sessions.py",
         "settings.py",
         "static/app.js",
+        "static/authoring-form.js",
         "static/document-review-pending.js",
         "static/chat-markdown.js",
         "static/chat-knowledge.js",

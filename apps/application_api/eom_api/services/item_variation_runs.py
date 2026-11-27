@@ -7,12 +7,15 @@ from typing import cast
 from uuid import uuid4
 
 from eom_api_contracts.item_variation_execution import (
+    CONFIGURED_ITEM_PRODUCTION_RUN_SCHEMAS,
+    DirectItemProductionRunInput,
     ItemProductionAdmission,
     ItemProductionRunInput,
     ItemVariationAdmission,
     ItemVariationRegistration,
     ItemVariationRunChildView,
     ItemVariationRunControls,
+    ItemVariationRunInput,
     ItemVariationRunView,
     SupportedItemProductionRun,
     VariationRunChildState,
@@ -78,7 +81,7 @@ class VariationOutputOrder:
 def _saved_entry(
     child: ItemVariationChildRecord, run: ItemVariationRunRecord
 ) -> ItemVariationTarget | ItemProductionEntry:
-    if run.controls_json["input"]["schema_version"] == "item-production-run-input/2.0":
+    if run.controls_json["input"]["schema_version"] in CONFIGURED_ITEM_PRODUCTION_RUN_SCHEMAS:
         return ItemProductionEntry.model_validate(child.target_json)
     return ItemVariationTarget.model_validate(child.target_json)
 
@@ -187,7 +190,19 @@ class ItemVariationRuns:
                 )
             value = parse_item_production_list(saved.input_json)
             entries: tuple[ItemVariationTarget | ItemProductionEntry, ...]
-            if isinstance(value, ItemProductionListInput):
+            if isinstance(controls.input, DirectItemProductionRunInput):
+                if (
+                    not isinstance(value, ItemProductionListInput)
+                    or value.direct_new_settings() is None
+                ):
+                    raise ApiError(
+                        422,
+                        "ITEM_PRODUCTION_SETTINGS_REQUIRED",
+                        "Settings required",
+                        "Save all direct settings for a new-Item list.",
+                    )
+                mode, entries = value.mode, value.entries
+            elif isinstance(value, ItemProductionListInput):
                 if (
                     not isinstance(controls.input, ItemProductionRunInput)
                     or controls.preparation is None
@@ -207,7 +222,7 @@ class ItemVariationRuns:
                     ),
                 )
             else:
-                if isinstance(controls.input, ItemProductionRunInput):
+                if not isinstance(controls.input, ItemVariationRunInput):
                     raise ApiError(
                         422,
                         "ITEM_PRODUCTION_SETTINGS_REQUIRED",

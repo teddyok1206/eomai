@@ -98,8 +98,14 @@ class ConfiguredProductionRun(WebModel):
     list_version: int = Field(strict=True, ge=1)
 
 
+class DirectProductionRun(WebModel):
+    schema_version: Literal["item-production-run-input/3.0"]
+    list_version: int = Field(strict=True, ge=1)
+
+
 SupportedProductionRun = Annotated[
-    VariationRunInput | ConfiguredProductionRun, Field(discriminator="schema_version")
+    VariationRunInput | ConfiguredProductionRun | DirectProductionRun,
+    Field(discriminator="schema_version"),
 ]
 
 

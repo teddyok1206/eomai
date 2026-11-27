@@ -323,13 +323,13 @@
               <section class="panel">
                 <div class="panel-heading compact"><h2>1. 문항 목록</h2><span id="variation-target-count" class="status-badge tone-neutral">0문항</span></div>
                 <div class="variation-panel-content">
-                <div class="heading-actions"><button id="variation-list-db" class="button secondary" type="button">DB에서 원본 고르기</button><button id="variation-list-add-new" class="button secondary" type="button" hidden>신규 문항 추가</button><button id="variation-list-new" class="button quiet" type="button">새 목록</button></div>
+                <div class="heading-actions"><button id="variation-list-db" class="button secondary" type="button">DB에서 원본 고르기</button><button id="variation-list-add-new" class="button secondary" type="button" hidden>신규 문항 추가</button><button id="variation-list-new-item" class="button quiet" type="button">새 신규 목록</button><button id="variation-list-new" class="button quiet" type="button">새 변형 목록</button></div>
                 <div id="variation-target-pending" class="item-db-detail-section" hidden><p>고른 문항: <strong id="variation-target-pending-name"></strong></p><div class="heading-actions"><button id="variation-target-accept" type="button" class="button secondary">이 목록에 담기</button><button id="variation-target-cancel" type="button" class="button quiet">취소</button></div></div>
                 <form id="variation-list-form" class="draft-form">
                   <label>목록 제목<input id="variation-list-title" required maxlength="120" placeholder="예: 주간지 2주차 변형"></label>
                   <label>제작 방식<select id="variation-list-level"><option value="NEW">신규 문항</option><option value="SHALLOW" selected>Shallow 변형</option><option value="DEEP">Deep 변형</option></select></label>
                   <p id="variation-level-guide" class="muted-label wide">Shallow는 풀이의 핵심을 유지합니다. Deep은 같은 학습 목표를 다른 방식으로 묻습니다.</p>
-                  <label class="wide"><span id="variation-guidance-label">추가 요청 (선택)</span><textarea id="variation-list-guidance" rows="2" maxlength="2000"></textarea></label>
+                  <label id="variation-guidance-field" class="wide"><span id="variation-guidance-label">추가 요청 (선택)</span><textarea id="variation-list-guidance" rows="2" maxlength="2000"></textarea></label>
                   <div class="wide"><div class="item-db-table-wrap"><table class="item-db-table variation-target-table" aria-label="제작할 문항"><thead><tr><th scope="col">순서</th><th scope="col">문항</th><th scope="col">출제 설정</th><th scope="col">편집</th></tr></thead><tbody id="variation-targets"></tbody></table></div><p id="variation-target-empty" class="empty-state">아직 담은 문항이 없습니다.</p></div>
                   <div class="heading-actions wide"><button id="variation-list-save" class="button primary" type="submit" disabled>목록 저장</button><button id="variation-list-legacy" class="button quiet" type="button" disabled>선택한 기출을 기존 1:1로 열기</button></div>
                 </form>
@@ -364,6 +364,18 @@
             <dialog id="variation-settings-dialog" class="panel variation-settings-dialog" aria-labelledby="variation-settings-title">
               <div class="panel-heading compact"><h2 id="variation-settings-title">문항 출제 설정</h2><button id="variation-settings-close" class="button quiet" type="button">닫기</button></div>
               <dl id="variation-settings-fields" class="variation-settings-fields"></dl>
+              <form id="variation-settings-form" class="draft-form variation-settings-form" hidden>
+                <label class="wide">교육과정 범위<select name="curriculum_unit_key" required></select></label>
+                <label class="wide">세부 주제 (선택)<input name="topic" maxlength="160"></label>
+                <label>과제 유형<select name="task_type" required></select></label>
+                <label>난이도<select name="difficulty" required></select></label>
+                <label class="wide">자료 구성<select name="material_form" required></select></label>
+                <label hidden>자료 칸 수<select name="material_panel_count"></select></label>
+                <label hidden>그림 앞 별도 자료 상자<select name="image_supporting_data"></select></label>
+                <label class="wide">출제 요구<textarea name="authoring_guidance" rows="4" minlength="10" maxlength="2000" required placeholder="이 문항에서 묻고 싶은 개념, 상황, 조건을 적어주세요."></textarea></label>
+                <p id="variation-settings-message" class="form-message wide" role="status"></p>
+                <div class="form-actions wide"><button class="button primary" type="submit">설정 저장</button></div>
+              </form>
             </dialog>
           </section>
 

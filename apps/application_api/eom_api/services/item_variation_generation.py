@@ -5,10 +5,13 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from eom_api_contracts.item_variation_execution import (
+    DirectItemProductionRunInput,
     ItemProductionAdmission,
+    ItemProductionPreparationRef,
     ItemProductionRunInput,
     ItemVariationRegistration,
     ItemVariationRunControls,
+    ItemVariationRunInput,
     ItemVariationRunView,
     SupportedItemProductionRun,
 )
@@ -109,24 +112,33 @@ class ItemVariationGeneration:
                 "List has changed",
                 "Open the saved list again before starting.",
             )
-        if not isinstance(value, ItemProductionRunInput) or not isinstance(
-            saved.input, ItemProductionListInput
-        ):
+        if not isinstance(
+            value, (ItemProductionRunInput, DirectItemProductionRunInput)
+        ) or not isinstance(saved.input, ItemProductionListInput):
             raise ApiError(
                 422,
                 "ITEM_PRODUCTION_SETTINGS_REQUIRED",
                 "Settings required",
                 "Set every Item's authoring options and save the list before starting.",
             )
-        prepared = self.preparation.observe(actor.actor_id, saved)
-        if prepared.reference is None or prepared.view.state != "READY":
+        preparation: ItemProductionPreparationRef | None = None
+        if isinstance(value, DirectItemProductionRunInput):
+            settings = saved.input.direct_new_settings()
+        else:
+            prepared = self.preparation.observe(actor.actor_id, saved)
+            preparation = prepared.reference
+            settings = (
+                prepared.view.settings
+                if preparation is not None and prepared.view.state == "READY"
+                else None
+            )
+        if settings is None or len(settings) != len(saved.input.entries):
             raise ApiError(
                 409,
                 "ITEM_PRODUCTION_SETTINGS_REQUIRED",
                 "Settings required",
-                "Wait for the slot to prepare settings for this exact saved list before starting.",
+                "Save every new Item setting, or use the completed preparation for this list.",
             )
-        settings = prepared.view.settings
         graph = self.queries.integrated_science_graph_capability()
         if not graph.graph_grounding_available:
             raise ApiError(
@@ -143,7 +155,6 @@ class ItemVariationGeneration:
                     mode=saved.input.mode, settings=setting, corpus_key=graph.corpus_key
                 )
                 for setting in settings
-                if setting is not None
             )
         except IntegratedScienceCurriculumContractError as exc:
             raise ApiError(
@@ -164,9 +175,9 @@ class ItemVariationGeneration:
                 request_id=actor.request_id,
                 authenticated_at=actor.authentication_time,
                 corpus_key=graph.corpus_key,
-                preparation=prepared.reference,
+                preparation=preparation,
             ),
-            prepared_settings=settings,
+            prepared_settings=settings if isinstance(value, ItemProductionRunInput) else (),
         )
         return self.read(actor.actor_id, run_id)
 
@@ -255,7 +266,7 @@ class ItemVariationGeneration:
                 self.runs.record_admission_refusal(claim, error_code=code)
             return
         if request is None:
-            if isinstance(controls.input, ItemProductionRunInput):
+            if not isinstance(controls.input, ItemVariationRunInput):
                 raise ValueError("legacy admission has configured run controls")
             unit = original.curriculum_unit_key or controls.input.curriculum_fallback_key
             if unit is None:

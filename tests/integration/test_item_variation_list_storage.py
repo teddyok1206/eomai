@@ -22,6 +22,7 @@ from eom_api.runtime_privileges import UPDATE_COLUMN_PRIVILEGES
 from eom_api.services.item_variation_lists import ItemVariationLists
 from eom_api.services.item_variation_runs import ItemVariationRuns
 from eom_api_contracts.item_variation_execution import (
+    DirectItemProductionRunInput,
     ItemProductionPreparationRef,
     ItemProductionRunInput,
     ItemVariationRegistration,
@@ -259,23 +260,32 @@ def test_parallel_creation_converges_and_preserves_owner_and_order(disposable):
     assert conflict.value.status == 409
 
 
-@pytest.mark.parametrize("mode", ["NEW", "SHALLOW"])
-def test_two_configured_children_keep_their_settings_through_registration(disposable_api, mode):
+@pytest.mark.parametrize(("mode", "direct"), [("NEW", False), ("SHALLOW", False), ("NEW", True)])
+def test_two_configured_children_keep_their_settings_through_registration(
+    disposable_api, mode, direct
+):
     engine, (owner, _) = disposable_api
     lists = ItemVariationLists(engine, b"disposable-cursor", lambda _: None)
     sources = (None, None) if mode == "NEW" else (_target("1"), _target("2"))
+    rows = (
+        _settings(),
+        _settings().model_copy(update={"topic": "다른 주제", "difficulty": "hard"}),
+    )
+    draft = ItemProductionListInput.model_validate(
+        {
+            "schema_version": "item-production-list-input/2.0",
+            "title": "설정이 다른 두 문항",
+            "mode": mode,
+            "guidance": "서로 다른 문항 두 개를 출제합니다."
+            if mode == "NEW" and not direct
+            else None,
+            "entries": [{"source": source, "settings": None} for source in sources],
+        }
+    )
     saved = lists.create(
         owner,
         "configured-list",
-        ItemProductionListInput.model_validate(
-            {
-                "schema_version": "item-production-list-input/2.0",
-                "title": "설정이 다른 두 문항",
-                "mode": mode,
-                "guidance": "서로 다른 문항 두 개를 출제합니다." if mode == "NEW" else None,
-                "entries": [{"source": source, "settings": None} for source in sources],
-            }
-        ),
+        draft,
     )
     ref = ItemProductionPreparationRef(
         workflow_id="workflow_" + "b" * 32,
@@ -299,39 +309,80 @@ def test_two_configured_children_keep_their_settings_through_registration(dispos
             ),
             execution_preset_content_sha256="sha256:" + "7" * 64,
         ),
-        input=ItemProductionRunInput(
-            schema_version="item-production-run-input/2.0", list_version=1
+        input=(
+            DirectItemProductionRunInput(
+                schema_version="item-production-run-input/3.0", list_version=1
+            )
+            if direct
+            else ItemProductionRunInput(
+                schema_version="item-production-run-input/2.0", list_version=1
+            )
         ),
         session_id="apisession_" + "8" * 32,
         request_id="webreq_fixture",
         authenticated_at=datetime.now(UTC),
         corpus_key="integrated-science-textbooks",
-        preparation=ref,
+        preparation=None if direct else ref,
     )
     store = ItemVariationRuns(engine)
-    rows = (
-        _settings(),
-        _settings().model_copy(update={"topic": "다른 주제", "difficulty": "hard"}),
-    )
     with pytest.raises(ApiError) as missing:
         store.enqueue(
-            owner, "prepared-run", saved.list_id, controls=controls, prepared_settings=rows[:1]
+            owner,
+            "prepared-run",
+            saved.list_id,
+            controls=controls,
+            prepared_settings=() if direct else rows[:1],
         )
     assert missing.value.error_code == "ITEM_PRODUCTION_SETTINGS_REQUIRED"
-    run_id = store.enqueue(
-        owner, "prepared-run", saved.list_id, controls=controls, prepared_settings=rows
-    )
+    if direct:
+        saved = lists.replace(
+            owner,
+            saved.list_id,
+            1,
+            "completed-settings",
+            draft.model_copy(
+                update={
+                    "entries": tuple(
+                        entry.model_copy(update={"settings": setting})
+                        for entry, setting in zip(draft.entries, rows, strict=True)
+                    ),
+                }
+            ),
+        )
+        with pytest.raises(ApiError) as stale:
+            store.enqueue(owner, "prepared-run", saved.list_id, controls=controls)
+        assert stale.value.error_code == "ITEM_VARIATION_LIST_VERSION_STALE"
+        controls = controls.model_copy(
+            update={"input": controls.input.model_copy(update={"list_version": 2})}
+        )
+        gate = Barrier(2)
+
+        def enqueue_same() -> str:
+            gate.wait(timeout=10)
+            return ItemVariationRuns(engine).enqueue(
+                owner, "prepared-run", saved.list_id, controls=controls
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claimed = [pool.submit(enqueue_same) for _ in range(2)]
+            run_id, duplicate = (work.result(timeout=20) for work in claimed)
+        assert run_id == duplicate
+    else:
+        run_id = store.enqueue(
+            owner, "prepared-run", saved.list_id, controls=controls, prepared_settings=rows
+        )
+    pinned_version = saved.version
     lists.replace(
         owner,
         saved.list_id,
-        1,
+        pinned_version,
         "edited-after-prep",
-        saved.input.model_copy(update={"title": "수정"}),
+        draft.model_copy(update={"title": "수정"}),
     )
     restarted = ItemVariationRuns(engine)
     assert restarted.replay(owner, "prepared-run", saved.list_id, controls.input) == run_id
     view = restarted.get(owner, run_id)
-    assert view.list_version == 1 and view.variation_level == mode
+    assert view.list_version == pinned_version and view.variation_level == mode
     assert tuple(child.settings for child in view.children) == rows
     claims = restarted.reserve(datetime.now(UTC), lease=timedelta(minutes=2))
     assert tuple(claim.admission.ordinal for claim in claims) == (1, 2)

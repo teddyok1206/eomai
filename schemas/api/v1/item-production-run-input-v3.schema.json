@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:eom:schema:api:item-production-run-input:3.0",
+  "description": "Start NEW items using the complete direct settings already saved by the owner.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "list_version"],
+  "properties": {
+    "schema_version": {"const": "item-production-run-input/3.0"},
+    "list_version": {"type": "integer", "minimum": 1}
+  }
+}

@@ -5,7 +5,7 @@ import {createRequire} from "node:module";
 const require = createRequire(import.meta.url);
 const {chromium} = require(process.env.EOM_WEB_PLAYWRIGHT_MODULE);
 const staticRoot = new URL("../../apps/web_gui/eom_web_gui/static/", import.meta.url);
-const names = ["index.html", "styles.css", "kakao-archive.css", "knowledge-map.css", "content-planning.css", "content-planning-draft.js", "item-db.js", "item-db-assembly.js", "item-db-draft.js", "item-db-delivery.js", "item-db-similarity.js", "item-db-similarity-list.js", "item-variation-lists.js", "eom-mark.svg"];
+const names = ["index.html", "styles.css", "kakao-archive.css", "knowledge-map.css", "content-planning.css", "content-planning-draft.js", "item-db.js", "item-db-assembly.js", "item-db-draft.js", "item-db-delivery.js", "item-db-similarity.js", "item-db-similarity-list.js", "item-variation-lists.js", "authoring-form.js", "eom-mark.svg"];
 const assets = new Map(await Promise.all(names.map(async name => [name, await readFile(new URL(name, staticRoot), "utf8")])));
 
 // Exact repository HTML, CSS and controller; only the existing API and navigation
@@ -186,6 +186,7 @@ function show(view) {
   if (view === 'multi-generate') variation.open();
   else variation.close();
 }
+fixture.openBatch = () => show('multi-generate');
 const variation = createItemVariationLists({document, canUse: () => true, canStart: () => true, confirm: () => true,
   openDb: () => show('item-db'), openLegacy: value => fixture.variations.push(value),
   openResult: value => {fixture.variationResult = value;},
@@ -194,7 +195,8 @@ const variation = createItemVariationLists({document, canUse: () => true, canSta
     const listPath = '/item-variation-lists/' + listId;
     const runId = 'variationrun_' + 'e'.repeat(32);
     if (path === '/curriculum/editorial-outline') {
-      return {units: [{key:'eom.is.large.1', level:'LARGE', code:'1', label:'통합과학 단원'}]};
+      return {units: [{key:'eom.is.large.1', level:'LARGE', code:'1', label:'통합과학 단원'},
+        {key:'eom.is.large.2', level:'LARGE', code:'2', label:'물질의 규칙성'}]};
     }
     if (path === listPath + '/runs/latest' || path === '/item-variation-lists/runs/' + runId) {
       if (!fixture.variationRun) throw Object.assign(Error('없음'), {code:'ITEM_VARIATION_RUN_NOT_FOUND'});
@@ -210,17 +212,24 @@ const variation = createItemVariationLists({document, canUse: () => true, canSta
       return {list_id: listId, list_version: current.version, state: ready ? 'READY' : 'NOT_STARTED',
         settings: ready ? current.input.entries.map(() => ({curriculum_unit_key: 'eom.is.large.1',
           topic: '측정', task_type: 'conceptual', difficulty: 'medium', authoring_guidance: '서로 다른 상황에서 측정값을 비교합니다.',
-          material_requirement: {form: 'TEXT', panel_count: null, image_supporting_data: null}})) : []};
+          material_requirement: {schema_version: 'content-team-material-requirement/2.0',
+            form: 'TEXT', panel_count: null, image_supporting_data: null}})) : []};
     }
     if (path === listPath + '/runs') {
       assertFixture(fixture.variationSaved.version === options.body.list_version, 'pinned list version');
-      assertFixture(fixture.variationPreparedVersion === options.body.list_version, 'prepared settings required');
-      assertFixture(options.body.schema_version === 'item-production-run-input/2.0', 'configured production');
       assertFixture(Boolean(options.headers['Idempotency-Key']), 'idempotent order');
       const current = fixture.variationSaved.input;
+      if (options.body.schema_version === 'item-production-run-input/3.0') {
+        assertFixture(current.mode === 'NEW' && current.entries.every(entry => !entry.source && entry.settings),
+          'direct NEW uses only settings in the saved revision');
+      } else {
+        assertFixture(options.body.schema_version === 'item-production-run-input/2.0', 'configured production');
+        assertFixture(fixture.variationPreparedVersion === options.body.list_version, 'prepared settings required');
+      }
+      (fixture.variationOrders ||= []).push(options.body);
       fixture.variationRun = {run_id: runId, list_id: listId, variation_level: current.mode,
         merged_hwpx_state: 'SUCCEEDED',
-        children: current.entries.map(({source}, index) => ({ordinal: index+1, source_label: source.label,
+        children: current.entries.map(({source, settings}, index) => ({ordinal: index+1, source_label: source?.label || settings?.topic,
           hwpx_build_id: 'hwpxbuild_' + String(index+1).repeat(32), hwpx_state: 'SUCCEEDED',
           state: 'REGISTERED', registration: {item_id: 'item_' + 'e'.repeat(32),
             item_revision_id: 'itemrev_' + 'f'.repeat(32)}}))};
@@ -972,6 +981,72 @@ try {
   assert.notEqual(changedInput.headers['Idempotency-Key'], checkedReceipt[1].headers['Idempotency-Key']);
   assert.equal(await page.evaluate(() => dbFixture.calls.some(call => call.path.startsWith('/mock-exam-'))), false,
     'quick output triggered retired automatic exam planning');
+  await page.evaluate(() => dbFixture.openBatch());
+  await page.getByRole('button', {name:'새 신규 목록', exact:true}).click();
+  const batchStart = page.locator('#variation-run-start');
+  await page.locator('#variation-list-title').fill('기준이 다른 신규 문항 두 개');
+  await page.getByRole('button', {name:'신규 문항 추가', exact:true}).click();
+  await page.getByRole('button', {name:'설정 입력', exact:true}).first().click();
+  const editor = page.locator('#variation-settings-form');
+  await editor.getByLabel('교육과정 범위').selectOption('eom.is.large.1');
+  await editor.getByLabel('세부 주제 (선택)').fill('측정값 비교');
+  await editor.getByLabel('자료 구성').selectOption('IMAGE');
+  await editor.getByLabel('자료 칸 수').selectOption('2');
+  await editor.getByLabel('그림 앞 별도 자료 상자').selectOption('LABELED_DATA');
+  await editor.getByLabel('출제 요구').fill('두 상황의 측정 단위를 자료 그림으로 비교하게 해주세요.');
+  await editor.getByRole('button', {name:'설정 저장', exact:true}).click();
+  await page.getByRole('button', {name:'목록 저장', exact:true}).click();
+  await page.getByText(/1\/2문항 직접 설정/u).waitFor();
+  assert.equal(await batchStart.isDisabled(), true);
+  assert.equal(await page.locator('#variation-prepare').isVisible(), false);
+  await page.getByRole('button', {name:'설정 입력', exact:true}).click();
+  await editor.getByLabel('교육과정 범위').selectOption('eom.is.large.2');
+  await editor.getByLabel('세부 주제 (선택)').fill('원소의 규칙성');
+  await editor.getByLabel('난이도').selectOption('hard');
+  await editor.getByLabel('과제 유형').selectOption('data_interpretation');
+  await editor.getByLabel('자료 구성').selectOption('TABLE');
+  assert.equal(await editor.getByLabel('그림 앞 별도 자료 상자').isVisible(), false);
+  await editor.getByLabel('출제 요구').fill('서로 다른 원소의 성질을 제시한 표를 해석하게 해주세요.');
+  await editor.getByRole('button', {name:'설정 저장', exact:true}).click();
+  await page.locator('#variation-targets tr').nth(1).getByRole('button', {name:'위', exact:true}).click();
+  await page.getByRole('button', {name:'목록 저장', exact:true}).click();
+  await page.getByRole('button', {name:/기준이 다른 신규 문항 두 개.*2문항/u}).click();
+  await page.locator('#variation-targets tr').first().getByRole('button', {name:'설정 편집', exact:true}).click();
+  assert.equal(await editor.getByLabel('교육과정 범위').inputValue(), 'eom.is.large.2');
+  assert.equal(await editor.getByLabel('난이도').inputValue(), 'hard');
+  await page.getByRole('button', {name:'닫기', exact:true}).click();
+  await batchStart.click();
+  await page.getByText('신규 · 2/2문항 등록', {exact:true}).waitFor();
+  assert.equal(await page.getByRole('link', {name:'HWPX 다운로드', exact:true}).count(), 2);
+  assert.equal(await page.getByRole('link', {name:'합본 HWPX 다운로드'}).count(), 1);
+  const recorded = await page.evaluate(() => ({orders: dbFixture.variationOrders,
+    saved: dbFixture.variationSaved.input.entries.map(entry => entry.settings)}));
+  assert.equal(recorded.orders.at(-1).schema_version, 'item-production-run-input/3.0');
+  assert.deepEqual(recorded.saved.map(value => value.material_requirement.form), ['TABLE', 'IMAGE']);
+  assert.deepEqual(recorded.saved.map(value => value.material_requirement.image_supporting_data), [null, 'LABELED_DATA']);
+  await page.getByRole('button', {name:/기준이 다른 신규 문항 두 개.*2문항/u}).click();
+  assert.equal(await page.evaluate(() => dbFixture.variationOrders.length), recorded.orders.length,
+    'opening a saved batch must not start another workflow');
+  await page.getByRole('button', {name:'새 신규 목록', exact:true}).click();
+  await page.locator('#variation-list-title').fill('자동 준비 후 직접 편집');
+  await page.locator('#variation-list-guidance').fill('서로 다른 자료를 활용하는 두 문항을 만들어 주세요.');
+  await page.getByRole('button', {name:'신규 문항 추가', exact:true}).click();
+  await page.getByRole('button', {name:'목록 저장', exact:true}).click();
+  await page.getByRole('button', {name:'설정 준비', exact:true}).click();
+  await page.getByText(/2문항의 설정을 준비/u).waitFor();
+  await page.getByRole('button', {name:'설정 편집', exact:true}).first().click();
+  await page.getByRole('button', {name:'닫기', exact:true}).click();
+  assert.equal(await page.getByText(/2문항의 설정을 준비/u).isVisible(), true,
+    'cancelling a settings edit must not replace the automatic preparation');
+  await page.getByRole('button', {name:'설정 편집', exact:true}).first().click();
+  await editor.getByLabel('난이도').selectOption('hard');
+  await editor.getByRole('button', {name:'설정 저장', exact:true}).click();
+  await page.getByText(/2\/2문항 직접 설정/u).waitFor();
+  assert.equal(await batchStart.isDisabled(), true, 'copied settings must be saved before launch');
+  await page.getByRole('button', {name:'목록 저장', exact:true}).click();
+  await batchStart.click();
+  assert.deepEqual(await page.evaluate(() => dbFixture.variationSaved.input.entries.map(entry => entry.settings.difficulty)),
+    ['hard', 'medium'], 'editing one prepared setting must retain the other row');
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);
   console.log("item_db_browser=PASS live_writes=0");

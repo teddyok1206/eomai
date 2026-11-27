@@ -1,4 +1,5 @@
 import {createGeneralChat} from "./general-chat.js";
+import {authoringMaterialRequirement, normalizeAuthoringGuidance, syncMaterialControls} from "./authoring-form.js";
 import {createKakaoArchive} from "./kakao-archive.js";
 import {installGuideMode} from "./guide-mode.js";
 import {
@@ -871,20 +872,7 @@ function syncDraftControls() {
 }
 
 function syncMaterialPanelCount() {
-  const form = $("#draft-form");
-  const materialForm = form.elements.material_form.value;
-  const field = $("#material-panel-count-field");
-  const usesPanelCount = ["TABLE", "IMAGE", "MIXED"].includes(materialForm);
-  field.hidden = !usesPanelCount;
-  form.elements.material_panel_count.disabled = !usesPanelCount;
-  if (materialForm === "MIXED") {
-    form.elements.material_panel_count.value = "2";
-    form.elements.material_panel_count.disabled = true;
-  }
-  const supportingDataField = $("#image-supporting-data-field");
-  supportingDataField.hidden = materialForm !== "IMAGE";
-  form.elements.image_supporting_data.disabled = materialForm !== "IMAGE";
-  if (materialForm !== "IMAGE") form.elements.image_supporting_data.value = "NONE";
+  syncMaterialControls($("#draft-form"));
 }
 
 function fillDraft(draft, fallbackCurriculumSelection = {large: "", middle: "", small: ""}) {
@@ -917,10 +905,6 @@ function renderDraftIdentity(draft) {
   $("#draft-sha").textContent = draft.draft_spec_sha256;
 }
 
-function normalizeAuthoringGuidance(value) {
-  return value.normalize("NFC").replace(/\s+/gu, " ").trim();
-}
-
 function draftUpdateBody() {
   const form = $("#draft-form");
   const guidance = normalizeAuthoringGuidance(form.elements.authoring_guidance.value);
@@ -931,10 +915,6 @@ function draftUpdateBody() {
   if (selectedUnitKey === null) {
     throw new Error("출제할 대단원 또는 중단원을 선택하세요.");
   }
-  const materialForm = form.elements.material_form.value;
-  const materialPanelCount = ["TABLE", "IMAGE", "MIXED"].includes(materialForm)
-    ? Number(form.elements.material_panel_count.value)
-    : null;
   const variationAxes = Array.from(form.querySelectorAll('input[name="variation_axis"]:checked'))
     .map((input) => input.value)
     .sort();
@@ -952,14 +932,7 @@ function draftUpdateBody() {
     difficulty: form.elements.difficulty.value,
     choice_count: 5,
     equation_required: true,
-    material_requirement: {
-      schema_version: "content-team-material-requirement/2.0",
-      form: materialForm,
-      panel_count: materialForm === "MIXED" ? 2 : materialPanelCount,
-      image_supporting_data: materialForm === "IMAGE"
-        ? form.elements.image_supporting_data.value
-        : null,
-    },
+    material_requirement: authoringMaterialRequirement(form),
     // Retain legacy draft metadata without exposing execution-policy selection.
     // The API resolves and pins the released default only when a request is submitted.
     quality_profile: state.draft?.quality_profile ?? "balanced",

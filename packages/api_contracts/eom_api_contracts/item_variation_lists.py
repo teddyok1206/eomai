@@ -128,6 +128,13 @@ class ItemProductionListInput(ApiModel):
     def targets(self) -> tuple[ItemVariationTarget, ...]:
         return tuple(entry.source for entry in self.entries if entry.source is not None)
 
+    def direct_new_settings(self) -> tuple[ItemAuthoringSettings, ...] | None:
+        """Manual start is explicit and cannot change the requirements of a variation."""
+        if self.mode != "NEW":
+            return None
+        settings = tuple(entry.settings for entry in self.entries if entry.settings is not None)
+        return settings if len(settings) == len(self.entries) else None
+
 
 SupportedItemProductionList = Annotated[
     ItemVariationListInput | ItemProductionListInput, Field(discriminator="schema_version")

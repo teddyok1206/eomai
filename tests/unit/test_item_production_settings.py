@@ -12,6 +12,7 @@ from eom_api.errors import ApiError
 from eom_api.services.item_variation_generation import ItemVariationGeneration
 from eom_api.services.item_variation_generation_request import configured_item_production_request
 from eom_api_contracts.item_variation_execution import (
+    DirectItemProductionRunInput,
     ItemProductionPreparationRef,
     ItemProductionPreparationView,
     ItemProductionRunInput,
@@ -259,7 +260,8 @@ def test_variation_preserves_pinned_source_curriculum_and_never_relabels_it():
         output.require_work(work)
 
 
-def test_a_batch_admits_only_verified_slot_settings_and_hands_same_form_to_single_authoring():
+@pytest.mark.parametrize("direct", [False, True])
+def test_validated_batch_inputs_use_the_same_form_as_single_authoring(direct):
     runs, lists, queries, commands, prep = (Mock() for _ in range(5))
     generation = ItemVariationGeneration(
         runs=runs,
@@ -282,12 +284,16 @@ def test_a_batch_admits_only_verified_slot_settings_and_hands_same_form_to_singl
         request_id="settings-test",
         authentication_time=datetime.now(UTC),
     )
-    request = ItemProductionRunInput(schema_version="item-production-run-input/2.0", list_version=2)
+    request = (
+        DirectItemProductionRunInput(schema_version="item-production-run-input/3.0", list_version=2)
+        if direct
+        else ItemProductionRunInput(schema_version="item-production-run-input/2.0", list_version=2)
+    )
     prep.observe.return_value = SimpleNamespace(reference=None)
     with pytest.raises(ApiError, match="Settings required"):
         generation.start(actor, list_id=_LIST, key="run", value=request)
     runs.enqueue.assert_not_called()
-    rows = (_settings(), _settings().model_copy(update={"topic": "비교량"}))
+    rows = (_settings(), _settings().model_copy(update={"topic": "비교량", "difficulty": "hard"}))
     receipt = ItemProductionPreparationRef(
         workflow_id="workflow_" + "9" * 32,
         artifact_revision_id="rev_" + "a" * 32,
@@ -302,6 +308,19 @@ def test_a_batch_admits_only_verified_slot_settings_and_hands_same_form_to_singl
             settings=rows,
         ),
     )
+    if direct:
+        assert isinstance(saved.input, ItemProductionListInput)
+        lists.get.return_value = saved.model_copy(
+            update={
+                "input": ItemProductionListInput.model_validate(
+                    {
+                        **saved.input.model_dump(mode="json"),
+                        "guidance": None,
+                        "entries": [{"source": None, "settings": row} for row in rows],
+                    }
+                )
+            }
+        )
     commands.pin_item_production_release.return_value = {
         "workflow_definition_key": "generic-item-development",
         "workflow_definition_version": "1.16.0",
@@ -324,5 +343,7 @@ def test_a_batch_admits_only_verified_slot_settings_and_hands_same_form_to_singl
     commands.pin_item_production_release.assert_called_once_with(
         configured_item_production_request(mode="NEW", settings=rows[0], corpus_key=_CORPUS)
     )
-    assert runs.enqueue.call_args.kwargs["prepared_settings"] == rows
-    assert runs.enqueue.call_args.kwargs["controls"].preparation == receipt
+    assert runs.enqueue.call_args.kwargs["prepared_settings"] == (() if direct else rows)
+    assert runs.enqueue.call_args.kwargs["controls"].preparation == (None if direct else receipt)
+    if direct:
+        prep.observe.assert_not_called()

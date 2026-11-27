@@ -8,6 +8,7 @@ import pytest
 from eom_api.app import create_app
 from eom_api.dependencies import get_authentication
 from eom_api_contracts.item_variation_execution import (
+    DirectItemProductionRunInput,
     ItemProductionPreparationView,
     ItemVariationRunInput,
     ItemVariationRunView,
@@ -116,20 +117,27 @@ def test_prepare_settings_requires_current_graph_access_and_version(access):
     assert service.prepare.call_count == 1
 
 
-def test_start_run_separates_saved_list_permission_and_observes_without_resubmitting(access):
+@pytest.mark.parametrize("direct", [False, True])
+def test_start_run_separates_saved_list_permission_and_observes_without_resubmitting(
+    access, direct
+):
     client, _store, permissions = access
     services = client.app.state.services
-    payload = {
-        "schema_version": "item-variation-run-input/1.0",
-        "list_version": 1,
-        "curriculum_fallback_key": "eom.is.large.1",
-    }
+    payload = (
+        {"schema_version": "item-production-run-input/3.0", "list_version": 1}
+        if direct
+        else {
+            "schema_version": "item-variation-run-input/1.0",
+            "list_version": 1,
+            "curriculum_fallback_key": "eom.is.large.1",
+        }
+    )
     run = ItemVariationRunView(
         run_id="variationrun_" + "f" * 32,
         list_id=_LIST,
         list_version=1,
         title="두 문항",
-        variation_level="DEEP",
+        variation_level="NEW" if direct else "DEEP",
         created_at=datetime.now(UTC),
         children=(
             {
@@ -154,6 +162,19 @@ def test_start_run_separates_saved_list_permission_and_observes_without_resubmit
             PermissionKey.WORKFLOW_READ,
         }
     )
+    if direct:
+        for invalid in (
+            {"entries": []},
+            {"list_version": "1"},
+            {"corpus_key": "some-other-corpus"},
+        ):
+            assert (
+                client.post(
+                    path, headers={"Idempotency-Key": _KEY}, json=payload | invalid
+                ).status_code
+                == 422
+            )
+        services.item_variation_generation.start.assert_not_called()
     accepted = client.post(path, headers={"Idempotency-Key": _KEY}, json=payload)
     assert accepted.status_code == 202
     args, kwargs = services.item_variation_generation.start.call_args
@@ -161,7 +182,9 @@ def test_start_run_separates_saved_list_permission_and_observes_without_resubmit
     assert kwargs == {
         "list_id": _LIST,
         "key": _KEY,
-        "value": ItemVariationRunInput.model_validate(payload),
+        "value": (DirectItemProductionRunInput if direct else ItemVariationRunInput).model_validate(
+            payload
+        ),
     }
     assert client.get(f"{_ROOT}/runs/{run.run_id}").json()["data"] == accepted.json()["data"]
     services.item_variation_generation.read.assert_called_once_with(_OWNER, run.run_id)

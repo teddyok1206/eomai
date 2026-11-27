@@ -1,3 +1,5 @@
+import {authoringMaterialRequirement, normalizeAuthoringGuidance, syncMaterialControls} from "./authoring-form.js";
+
 const RESOURCE = "/item-variation-lists";
 const MAX_TARGETS = 50;
 const MODE_LABELS = {NEW: "신규", SHALLOW: "Shallow 변형", DEEP: "Deep 변형"};
@@ -38,10 +40,12 @@ export function createItemVariationLists({
   let active = false, busy = false, epoch = 0, saveRequest = null, selectedLegacy = null;
   let run = null, runRequest = null, runTimer = null, unitRequest = null;
   let preparation = null, preparationTimer = null;
+  let editedEntry = null;
   let unitLabels = new Map();
   const runStates = {QUEUED: "대기", ADMITTING: "준비 중", GENERATING: "제작 중", REGISTERED: "등록 완료", FAILED: "실패"};
   const mode = () => $("variation-list-level").value;
   const targets = () => entries.flatMap(entry => entry.source ? [entry.source] : []);
+  const manualCount = () => mode() === "NEW" ? entries.filter(entry => entry.settings).length : 0;
 
   function make(tag, text = "") {
     const element = document.createElement(tag);
@@ -61,12 +65,13 @@ export function createItemVariationLists({
     $("variation-list-message").classList.toggle("tone-danger", danger);
   }
   function input() {
+    const request = guidance();
     return {
       schema_version: "item-production-list-input/2.0",
       title: $("variation-list-title").value.trim(),
       mode: mode(),
-      guidance: guidance(),
-      entries: entries.map(({source}) => ({source, settings: null})),
+      guidance: manualCount() && (request?.length || 0) < 10 ? null : request,
+      entries: entries.map(({source, settings}) => ({source, settings})),
     };
   }
   function editable(saved) {
@@ -88,10 +93,15 @@ export function createItemVariationLists({
       : Boolean(entries.length || $("variation-list-title").value.trim() || guidance());
   }
   function guidance() {
-    return $("variation-list-guidance").value.normalize("NFC").replace(/\s+/gu, " ").trim() || null;
+    return normalizeAuthoringGuidance($("variation-list-guidance").value) || null;
   }
-  const configured = () => preparation?.state === "READY" && preparation.settings.length === entries.length
-    && preparation.list_id === current?.list_id && preparation.list_version === current?.version && !dirty();
+  const prepared = () => !manualCount() && preparation?.state === "READY"
+    && preparation.settings.length === entries.length && preparation.list_id === current?.list_id
+    && preparation.list_version === current?.version && !dirty();
+  function launchSchema() {
+    if (entries.length && manualCount() === entries.length) return "item-production-run-input/3.0";
+    return prepared() ? "item-production-run-input/2.0" : null;
+  }
   const runPending = () => run?.children.some(child => ["QUEUED", "ADMITTING", "GENERATING"].includes(child.state));
   const outputPending = () => run?.children.some(child => child.state === "REGISTERED"
     && !child.hwpx_error_code && !["SUCCEEDED", "FAILED"].includes(child.hwpx_state));
@@ -99,11 +109,11 @@ export function createItemVariationLists({
     && !["SUCCEEDED", "FAILED"].includes(run.merged_hwpx_state);
   function renderRun() {
     $("variation-run-panel").hidden = !current || (!canStart() && !run);
-    $("variation-run-start").disabled = busy || !current || !canStart() || !configured() || dirty() || runPending();
+    $("variation-run-start").disabled = busy || !current || !canStart() || !launchSchema() || dirty() || runPending();
     const completed = run?.children.filter(child => child.state === "REGISTERED").length ?? 0;
     $("variation-run-summary").textContent = run
       ? `${MODE_LABELS[run.variation_level]} · ${completed}/${run.children.length}문항 등록`
-      : configured() ? "준비된 설정으로 최대 3문항씩 제작합니다."
+      : launchSchema() && !dirty() ? "준비된 설정으로 최대 3문항씩 제작합니다."
         : "설정이 준비되면 제작할 수 있습니다.";
     const merged = $("variation-merged-output");
     merged.replaceChildren();
@@ -152,12 +162,12 @@ export function createItemVariationLists({
   }
   function schedulePreparationPoll() {
     clearTimeout(preparationTimer);
-    if (active && preparation?.state === "PREPARING") {
+    if (active && !manualCount() && preparation?.state === "PREPARING") {
       preparationTimer = setTimeout(() => { void refreshPreparation(); }, 5000);
     }
   }
   async function refreshPreparation({start = false} = {}) {
-    if (!active || !current || !canStart() || (start && (busy || dirty()))) return;
+    if (!active || !current || !canStart() || manualCount() || (start && (busy || dirty()))) return;
     const {list_id: id, version} = current, generation = epoch;
     if (start) { busy = true; render(); }
     try {
@@ -176,18 +186,24 @@ export function createItemVariationLists({
     }
   }
   function renderPreparation() {
+    const manual = manualCount();
     const state = !dirty() ? preparation?.state : null;
     const ready = state === "READY";
+    $("variation-prepare").hidden = manual > 0;
     $("variation-prepare").disabled = busy || !canStart() || !current || dirty()
+      || (mode() === "NEW" && !guidance())
       || ["PREPARING", "READY", "FAILED"].includes(state);
-    $("variation-preparation-message").textContent = !current || dirty()
+    $("variation-preparation-message").textContent = manual
+      ? `${manual}/${entries.length}문항 직접 설정 · ${manual < entries.length
+        ? "남은 문항의 설정을 입력해 주세요." : dirty() ? "목록을 저장하면 제작할 수 있습니다." : "그대로 제작에 사용할 수 있습니다."}`
+      : !current || dirty()
       ? "제작 목록을 먼저 저장해 주세요."
       : state === "PREPARING" ? "출제 도우미가 문항별 설정을 채우고 있습니다."
       : ready ? `${preparation.settings.length}문항의 설정을 준비했습니다. 목록에서 확인할 수 있습니다.`
       : state === "FAILED" ? "설정을 준비하지 못했습니다. 목록을 수정해 저장한 뒤 다시 준비해 주세요."
       : "출제 도우미가 문항을 만들기 전에 단원·난이도·자료 형식을 채웁니다.";
-    $("variation-preparation-error").hidden = state !== "FAILED";
-    $("variation-preparation-error-code").textContent = state === "FAILED" ? preparation.error_code : "";
+    $("variation-preparation-error").hidden = manual > 0 || state !== "FAILED";
+    $("variation-preparation-error-code").textContent = !manual && state === "FAILED" ? preparation.error_code : "";
   }
   function scheduleRunPoll() {
     clearTimeout(runTimer);
@@ -224,9 +240,11 @@ export function createItemVariationLists({
     return unitRequest;
   }
   function showSettings(index) {
-    const settings = configured() ? preparation.settings[index] : null;
+    const settings = prepared() ? preparation.settings[index] : null;
     if (!settings) return;
     $("variation-settings-title").textContent = `${index + 1}번 문항의 출제 설정`;
+    $("variation-settings-form").hidden = true;
+    $("variation-settings-fields").hidden = false;
     const label = (field, value) => Array.from($("draft-form").elements[field].options)
       .find(option => option.value === String(value))?.textContent || "—";
     const material = settings.material_requirement;
@@ -243,6 +261,70 @@ export function createItemVariationLists({
     $("variation-settings-fields").replaceChildren(...pairs.flatMap(([key, value]) => [make("dt", key), make("dd", value)]));
     $("variation-settings-dialog").showModal();
   }
+  async function editSettings(index) {
+    const entry = entries[index], generation = epoch;
+    if (!active || !entry || busy || mode() !== "NEW") return;
+    try { await loadUnits(); }
+    catch (error) {
+      if (active && generation === epoch) message(error.message, true);
+      return;
+    }
+    const dialog = $("variation-settings-dialog");
+    if (!active || generation !== epoch || busy || entries[index] !== entry || dialog.open) return;
+    const form = $("variation-settings-form"), fields = form.elements;
+    const settings = entry.settings || (prepared() ? preparation.settings[index] : null);
+    const unitOptions = [new Option("대단원 또는 중단원 선택", "")];
+    for (const [key, name] of unitLabels) {
+      if (/^eom\.is\.(large\.[1-6]|middle\.[1-6]-[1-7])$/u.test(key)) {
+        unitOptions.push(new Option(key.includes(".middle.") ? `\u00a0\u00a0${name}` : name, key));
+      }
+    }
+    fields.curriculum_unit_key.replaceChildren(...unitOptions);
+    for (const field of ["task_type", "difficulty", "material_form", "material_panel_count", "image_supporting_data"]) {
+      fields[field].replaceChildren(...Array.from($("draft-form").elements[field].options, option => option.cloneNode(true)));
+    }
+    fields.curriculum_unit_key.value = settings?.curriculum_unit_key || "";
+    fields.topic.value = settings?.topic || "";
+    fields.task_type.value = settings?.task_type || "conceptual";
+    fields.difficulty.value = settings?.difficulty || "medium";
+    fields.material_form.value = settings?.material_requirement.form || "AUTO";
+    fields.material_panel_count.value = String(settings?.material_requirement.panel_count || 1);
+    fields.image_supporting_data.value = settings?.material_requirement.image_supporting_data || "NONE";
+    fields.authoring_guidance.value = settings?.authoring_guidance || "";
+    syncMaterialControls(form);
+    editedEntry = {index, entry};
+    $("variation-settings-title").textContent = `${index + 1}번 신규 문항 설정`;
+    $("variation-settings-fields").hidden = true;
+    $("variation-settings-message").textContent = prepared()
+      ? "저장하면 자동으로 준비한 설정을 이 목록에 옮기고, 지금 고친 내용을 반영합니다." : "";
+    form.hidden = false;
+    dialog.showModal();
+  }
+  function saveSettings(event) {
+    event.preventDefault();
+    if (!editedEntry || entries[editedEntry.index] !== editedEntry.entry || busy || mode() !== "NEW") return;
+    const form = event.currentTarget, fields = form.elements;
+    const request = normalizeAuthoringGuidance(fields.authoring_guidance.value);
+    if (request.length < 10 || request.length > 2000) {
+      $("variation-settings-message").textContent = "이 문항의 출제 요구를 10~2,000자로 적어주세요.";
+      fields.authoring_guidance.focus();
+      return;
+    }
+    const settings = {
+      curriculum_unit_key: fields.curriculum_unit_key.value,
+      topic: fields.topic.value.trim() || null,
+      task_type: fields.task_type.value,
+      difficulty: fields.difficulty.value,
+      material_requirement: authoringMaterialRequirement(form),
+      authoring_guidance: request,
+    };
+    const autoSettings = prepared() ? preparation.settings : null;
+    entries = entries.map((entry, index) => index === editedEntry.index
+      ? {...entry, settings} : autoSettings ? {...entry, settings: autoSettings[index]} : entry);
+    $("variation-settings-dialog").close();
+    message("문항 설정을 반영했습니다. 목록 저장을 눌러 확정해 주세요.");
+    render();
+  }
   function addNew() {
     if (busy || mode() !== "NEW") return;
     if (entries.length === MAX_TARGETS) { message("한 목록에는 최대 50문항을 담을 수 있습니다.", true); return; }
@@ -250,10 +332,11 @@ export function createItemVariationLists({
     render();
   }
   async function startRun() {
-    if (!active || busy || !current || !configured() || dirty() || !canStart() || runPending()) return;
+    const schema = launchSchema();
+    if (!active || busy || !current || !schema || dirty() || !canStart() || runPending()) return;
     const listId = current.list_id;
     const body = {
-      schema_version: "item-production-run-input/2.0",
+      schema_version: schema,
       list_version: current.version,
     };
     const fingerprint = JSON.stringify([listId, body]);
@@ -286,11 +369,12 @@ export function createItemVariationLists({
     render();
   }
   function render() {
-    const ready = configured();
+    const ready = prepared();
+    const isNew = mode() === "NEW";
     const rows = $("variation-targets");
     rows.replaceChildren();
-    entries.forEach(({source}, index) => {
-      const settings = ready ? preparation.settings[index] : null;
+    entries.forEach(({source, settings: saved}, index) => {
+      const settings = saved || (ready ? preparation.settings[index] : null);
       const row = make("tr");
       const number = make("th", `${index + 1}번`);
       number.scope = "row";
@@ -310,11 +394,12 @@ export function createItemVariationLists({
       }, busy || selectedLegacy === source.item_revision_id));
       const options = make("td");
       if (settings) {
-        options.append(make("small", unitLabels.get(settings.curriculum_unit_key) || "설정 완료"),
-          button("설정 보기", () => showSettings(index), busy));
+        options.append(make("small", unitLabels.get(settings.curriculum_unit_key) || "설정 완료"));
       } else {
         options.append(make("small", "미준비"));
       }
+      if (isNew) options.append(button(settings ? "설정 편집" : "설정 입력", () => { void editSettings(index); }, busy));
+      else if (ready) options.append(button("설정 보기", () => showSettings(index), busy));
       row.append(number, make("td", source?.label || settings?.topic || "신규 문항"), options, actions);
       rows.append(row);
     });
@@ -322,12 +407,13 @@ export function createItemVariationLists({
     $("variation-target-count").textContent = `${entries.length}문항`;
     $("variation-target-pending").hidden = !pending;
     $("variation-target-pending-name").textContent = pending?.label || "";
-    $("variation-target-accept").disabled = busy;
+    $("variation-target-accept").disabled = busy || isNew;
     $("variation-target-cancel").disabled = busy;
     $("variation-list-title").disabled = busy;
     $("variation-list-guidance").disabled = busy;
-    $("variation-guidance-label").textContent = mode() === "NEW" ? "출제 요청" : "추가 요청 (선택)";
-    $("variation-list-guidance").placeholder = mode() === "NEW"
+    $("variation-guidance-field").hidden = manualCount() > 0;
+    $("variation-guidance-label").textContent = isNew ? "공통 출제 요청 (자동 설정용)" : "추가 요청 (선택)";
+    $("variation-list-guidance").placeholder = isNew
       ? "예: 지구시스템의 상호작용을 묻는 개념형 2문항" : "예: 원본 난이도는 유지하고 상황을 바꿔주세요";
     $("variation-list-level").disabled = busy;
     for (const option of $("variation-list-level").options) {
@@ -335,6 +421,7 @@ export function createItemVariationLists({
     }
     $("variation-level-guide").hidden = mode() === "NEW";
     $("variation-list-new").disabled = busy;
+    $("variation-list-new-item").disabled = busy || Boolean(pending);
     $("variation-list-db").disabled = busy;
     $("variation-list-db").hidden = mode() === "NEW";
     $("variation-list-add-new").hidden = mode() !== "NEW";
@@ -434,7 +521,7 @@ export function createItemVariationLists({
       render();
     }
   }
-  function newList() {
+  function newList(newMode) {
     if (busy || !mayDiscard()) return;
     current = null;
     run = null;
@@ -443,11 +530,11 @@ export function createItemVariationLists({
     ++epoch;
     clearTimeout(runTimer);
     clearTimeout(preparationTimer);
-    entries = [];
+    entries = newMode === "NEW" ? [{source: null, settings: null}] : [];
     selectedLegacy = null;
     saveRequest = null;
     $("variation-list-title").value = "";
-    $("variation-list-level").value = "SHALLOW";
+    $("variation-list-level").value = newMode;
     $("variation-list-guidance").value = "";
     if (pending) acceptTarget();
     else message("새 목록을 작성하세요.");
@@ -458,7 +545,7 @@ export function createItemVariationLists({
     event.preventDefault();
     if (busy || !canUse() || !entries.length || !dirty()) return;
     const body = input(), before = current;
-    if ((body.mode === "NEW" || body.guidance) && (body.guidance?.length || 0) < 10) {
+    if (((body.mode === "NEW" && !manualCount()) || body.guidance) && (body.guidance?.length || 0) < 10) {
       message("만들고 싶은 문항이나 추가 요청을 10자 이상 적어주세요.", true);
       $("variation-list-guidance").focus();
       return;
@@ -476,7 +563,8 @@ export function createItemVariationLists({
       const path = before ? `${RESOURCE}/${encodeURIComponent(before.list_id)}` : RESOURCE;
       const value = await api(path, {method: before ? "PUT" : "POST", mutation: true, headers, body});
       load(value);
-      message("목록을 저장했습니다. 다음으로 ‘설정 준비’를 누르세요.");
+      message(manualCount() ? "문항별 설정과 목록 순서를 저장했습니다."
+        : "목록을 저장했습니다. 다음으로 ‘설정 준비’를 누르세요.");
       await refresh();
     } catch (error) {
       message(error.code === "ITEM_VARIATION_LIST_VERSION_STALE"
@@ -498,10 +586,14 @@ export function createItemVariationLists({
   }
   $("variation-list-form").addEventListener("submit", save);
   $("variation-list-form").addEventListener("input", render);
-  $("variation-list-new").addEventListener("click", newList);
+  $("variation-list-new").addEventListener("click", () => newList("SHALLOW"));
+  $("variation-list-new-item").addEventListener("click", () => newList("NEW"));
   $("variation-list-db").addEventListener("click", openDb);
   $("variation-list-add-new").addEventListener("click", addNew);
   $("variation-settings-close").addEventListener("click", () => $("variation-settings-dialog").close());
+  $("variation-settings-dialog").addEventListener("close", () => { editedEntry = null; });
+  $("variation-settings-form").addEventListener("submit", saveSettings);
+  $("variation-settings-form").elements.material_form.addEventListener("change", () => syncMaterialControls($("variation-settings-form")));
   $("variation-prepare").addEventListener("click", () => { void refreshPreparation({start: true}); });
   $("variation-target-accept").addEventListener("click", acceptTarget);
   $("variation-target-cancel").addEventListener("click", () => { pending = null; render(); });
