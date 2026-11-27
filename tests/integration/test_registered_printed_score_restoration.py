@@ -12,6 +12,7 @@ from eom_catalog_service.registered_score_restoration import (
     SCORE_RESTORATION,
     PrintedScoreRestoration,
     current_printed_score_successors,
+    printed_score_predecessors,
 )
 from eom_identifiers import content_sha256
 from eom_item_registry import RegistryError
@@ -109,6 +110,10 @@ def test_score_successor_is_current_and_exact_but_earlier_content_remains(
         assert current_printed_score_successors(session, [base.item_revision_id]) == {
             base.item_revision_id: result.item_revision_id
         }
+        assert printed_score_predecessors(session, [result.item_revision_id]) == {
+            result.item_revision_id: base.item_revision_id
+        }
+        assert printed_score_predecessors(session, [base.item_revision_id]) == {}
         component = session.scalar(
             select(ItemComponentRecord).where(
                 ItemComponentRecord.item_revision_id == result.item_revision_id,

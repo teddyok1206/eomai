@@ -793,6 +793,27 @@ try {
   assert.match(pastUnitRead, /source_class=PAST_EXAM&item_revision_id=itemrev_c{32}&manifest_sha256=sha256%3Ad{64}$/u);
   await page.evaluate(() => {window.dbFixture.noPastExamOriginalUnit = false;});
 
+  // A new placement and preview pin the corrected Item, not the historical Graph source.
+  const correctedId = 'itemrev_' + 'e'.repeat(32);
+  const correctedHash = 'sha256:' + 'e'.repeat(64);
+  await page.evaluate(([revision, manifest]) => {
+    const fixture = window.dbFixture;
+    fixture.controller.openGraph({
+      ...fixture.graph, past_exam_units: {original: null}, item_revision_state: 'SUPERSEDED',
+      operating_revision: {item_id: fixture.graph.item_id, item_revision_id: revision,
+        item_manifest_sha256: manifest, approval_state: 'APPROVED'},
+    });
+  }, [correctedId, correctedHash]);
+  assert.match(await page.locator('#item-db-detail').innerText(), /승인 완료/u);
+  await page.getByRole('button', {name: '문항 미리보기', exact: true}).click();
+  assert.equal(await page.evaluate(() => dbFixture.opened.at(-1).item_revision_id), correctedId);
+  await page.getByRole('button', {name: 'Excel에 배치', exact: true}).click();
+  const restoredPlacement = await page.evaluate(() => dbFixture.planningImports[0].pointer);
+  assert.equal(restoredPlacement.item_revision_id, correctedId);
+  assert.equal(restoredPlacement.item_manifest_sha256, correctedHash);
+  assert.equal(restoredPlacement.graph_snapshot_revision_id, await page.evaluate(
+    () => dbFixture.graph.graph_snapshot_revision_id));
+
   await page.evaluate(() => {window.dbFixture.allowSource = false; window.dbFixture.controller.open();});
   await page.waitForFunction(() => document.querySelector('#item-db-source').value === 'PAST_EXAM');
   assert.equal(await page.locator('#item-db-source option[value="EXTERNAL_SOURCE"]').evaluate(option => option.disabled), true);

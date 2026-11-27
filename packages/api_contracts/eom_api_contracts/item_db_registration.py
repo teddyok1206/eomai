@@ -76,9 +76,20 @@ class PastExamItemDbEntryView(ApiModel):
     schema_version: Literal["past-exam-item-db-entry/1.0"] = "past-exam-item-db-entry/1.0"
     candidate: ProductionItemCandidateViewContract
     original_unit: PastExamOriginalUnitView | None
+    operating_revision: ItemDbRegistrationView | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def has_exam_occurrence(self) -> Self:
         if self.candidate.source_class != "PAST_EXAM":
             raise ValueError("past exam DB entry has no examination occurrence")
+        operating = self.operating_revision
+        if operating is not None and (
+            operating.item_id != self.candidate.item_id
+            or operating.item_revision_id == self.candidate.item_revision_id
+            or operating.approval_state != "APPROVED"
+            or self.candidate.item_revision_state != "SUPERSEDED"
+        ):
+            raise ValueError("operating revision and Graph evidence differ")
         return self

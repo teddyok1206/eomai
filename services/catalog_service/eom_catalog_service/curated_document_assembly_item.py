@@ -26,6 +26,7 @@ from eom_catalog_service.knowledge_graph_models import (
     KnowledgeSnapshotAnalysisRecord,
 )
 from eom_catalog_service.models import ItemRecord, ItemRevisionRecord
+from eom_catalog_service.registered_score_restoration import printed_score_predecessors
 
 
 class CuratedDocumentAssemblyItemError(ValueError):
@@ -78,7 +79,6 @@ def _resolve_registered_items(
     if len(selections) > 200 or len(revisions) != len(selections) or len(snapshot_ids) != 1:
         raise CuratedDocumentAssemblyItemError("CURATED_ITEM_SELECTION_INVALID")
     revision_ids = tuple(sorted(revisions))
-    node_keys = tuple("item-revision:" + revision_id for revision_id in revision_ids)
     snapshot_id = next(iter(snapshot_ids))
     corpus_query = select(KnowledgeCorpusRecord).where(
         KnowledgeCorpusRecord.corpus_key == INTEGRATED_SCIENCE_TEXTBOOK_CORPUS_KEY,
@@ -125,6 +125,16 @@ def _resolve_registered_items(
         ):
             raise CuratedDocumentAssemblyItemError("CURATED_ITEM_REVISION_INVALID")
 
+    predecessors = printed_score_predecessors(
+        session,
+        (
+            key
+            for key, (revision, _) in by_revision.items()
+            if (revision.registration_key or "").startswith("reviewed-item-score:")
+        ),
+    )
+    evidence_ids = tuple(sorted(revisions | set(predecessors.values())))
+    node_keys = tuple("item-revision:" + revision_id for revision_id in evidence_ids)
     source_rows = session.execute(
         select(
             KnowledgeNodeSourcePointerRecord.source_revision_id,
@@ -150,7 +160,7 @@ def _resolve_registered_items(
         )
         .where(
             KnowledgeNodeSourcePointerRecord.graph_snapshot_revision_id == snapshot_id,
-            KnowledgeNodeSourcePointerRecord.source_revision_id.in_(revision_ids),
+            KnowledgeNodeSourcePointerRecord.source_revision_id.in_(evidence_ids),
             KnowledgeNodeRecord.node_type == "ITEM_REVISION",
             KnowledgeNodeRecord.stable_key.in_(node_keys),
             KnowledgeNodeRecord.stable_key
@@ -178,12 +188,15 @@ def _resolve_registered_items(
     result: list[CuratedRegisteredItemPlacement | CuratedPastExamItemPlacement] = []
     for selection in selections:
         revision_id = selection.item_revision_id
+        evidence_id = (
+            revision_id if classes[revision_id] else predecessors.get(revision_id, revision_id)
+        )
         is_past_exam = isinstance(selection, PastExamItemPlacement)
         expected_class = "PAST_EXAM" if is_past_exam else "APPROVED_ITEM"
-        if classes[revision_id] != {expected_class}:
+        if classes[evidence_id] != {expected_class}:
             raise CuratedDocumentAssemblyItemError("CURATED_ITEM_GRAPH_SOURCE_INVALID")
-        linked_occurrences = occurrence_runs.intersection(runs[revision_id])
-        if (is_past_exam and linked_occurrences != runs[revision_id]) or (
+        linked_occurrences = occurrence_runs.intersection(runs[evidence_id])
+        if (is_past_exam and linked_occurrences != runs[evidence_id]) or (
             not is_past_exam and linked_occurrences
         ):
             raise CuratedDocumentAssemblyItemError("CURATED_ITEM_GRAPH_SOURCE_CONTEXT_INVALID")

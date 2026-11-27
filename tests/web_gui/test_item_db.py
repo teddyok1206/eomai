@@ -269,7 +269,8 @@ def test_db_quick_output_keeps_exact_inputs_and_excel_selection_separate() -> No
     assert 'placement_kind: "EXTERNAL_SOURCE_DOCUMENT"' in draft
     assert '"PAST_EXAM_ITEM_REVISION" : "REGISTERED_ITEM_REVISION"' in javascript
     assert "source_revision_id: detail.entry.source_revision_id" in draft
-    assert "graph_snapshot_revision_id: entry.graph_snapshot_revision_id" in javascript
+    assert "graph_snapshot_revision_id: graph.graph_snapshot_revision_id" in javascript
+    assert "item_revision_id: content.item_revision_id" in javascript
     assert "createItemDbDraft()" in assembly
     assert "createItemDbAssembly({document, api, activate: activateTab, message," in javascript
     assert "planningSelectionHint, onPlanningSelections" in javascript

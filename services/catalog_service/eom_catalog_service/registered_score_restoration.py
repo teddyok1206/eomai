@@ -11,7 +11,9 @@ from eom_identifiers import content_sha256
 from pydantic import Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
+from sqlalchemy.sql.elements import ColumnElement
 
+from .knowledge_graph_models import KnowledgeSnapshotAnalysisRecord
 from .models import ItemComponentRecord, ItemRecord, ItemRevisionRecord
 
 SCORE_RESTORATION = "printed_score_restoration"
@@ -62,40 +64,78 @@ def current_printed_score_successors(session: Session, prior_ids: Iterable[str])
     ids = tuple(set(prior_ids))
     if not ids:
         return {}
-    current = aliased(ItemRevisionRecord)
+    return _printed_score_pairs(
+        session, ItemRevisionRecord.item_revision_id.in_(ids), current_only=True
+    )
+
+
+def graph_printed_score_successors(session: Session, graph_snapshot_id: str) -> dict[str, str]:
+    """Resolve only current score restorations of admitted members of this exact Graph."""
+    graph_source = select(KnowledgeSnapshotAnalysisRecord.source_revision_id).where(
+        KnowledgeSnapshotAnalysisRecord.graph_snapshot_revision_id == graph_snapshot_id,
+        KnowledgeSnapshotAnalysisRecord.source_kind == "APPROVED_ITEM_REVISION",
+    )
+    return _printed_score_pairs(
+        session, ItemRevisionRecord.item_revision_id.in_(graph_source), current_only=True
+    )
+
+
+def printed_score_predecessors(session: Session, corrected_ids: Iterable[str]) -> dict[str, str]:
+    """Verify the exact restore lineage of selected content, even for previously saved pins."""
+    ids = tuple(set(corrected_ids))
+    if not ids:
+        return {}
+    return {
+        corrected: original
+        for original, corrected in _printed_score_pairs(
+            session, ItemRevisionRecord.superseded_by_revision_id.in_(ids), current_only=False
+        ).items()
+    }
+
+
+def _printed_score_pairs(
+    session: Session, scope: ColumnElement[bool], *, current_only: bool
+) -> dict[str, str]:
+    successor = aliased(ItemRevisionRecord)
     original = aliased(ItemComponentRecord)
     corrected = aliased(ItemComponentRecord)
-    rows = session.execute(
+    statement = (
         select(
             ItemRevisionRecord.item_revision_id,
             ItemRevisionRecord.manifest_sha256,
             original.sha256,
-            current.item_revision_id,
-            current.registration_key,
+            successor.item_revision_id,
+            successor.registration_key,
             corrected.sha256,
             corrected.metadata_json,
         )
         .join(ItemRecord, ItemRecord.item_id == ItemRevisionRecord.item_id)
-        .join(current, current.item_revision_id == ItemRecord.current_revision_id)
+        .join(successor, successor.item_revision_id == ItemRevisionRecord.superseded_by_revision_id)
         .join(original, original.item_revision_id == ItemRevisionRecord.item_revision_id)
-        .join(corrected, corrected.item_revision_id == current.item_revision_id)
+        .join(corrected, corrected.item_revision_id == successor.item_revision_id)
         .where(
-            ItemRevisionRecord.item_revision_id.in_(ids),
+            scope,
             ItemRevisionRecord.revision_state == "SUPERSEDED",
             ItemRecord.lifecycle_state == "ACTIVE",
-            ItemRevisionRecord.superseded_by_revision_id == current.item_revision_id,
-            current.item_id == ItemRevisionRecord.item_id,
-            current.revision_number == ItemRevisionRecord.revision_number + 1,
-            current.revision_state == "APPROVED",
-            current.registration_key.like("reviewed-item-score:%"),
+            successor.item_id == ItemRevisionRecord.item_id,
+            successor.revision_number == ItemRevisionRecord.revision_number + 1,
+            successor.registration_key.like("reviewed-item-score:%"),
             original.component_type == "ITEM_CONTENT",
             original.ordinal == 0,
             corrected.component_type == "ITEM_CONTENT",
             corrected.ordinal == 0,
         )
     )
+    statement = (
+        statement.where(
+            successor.item_revision_id == ItemRecord.current_revision_id,
+            successor.revision_state == "APPROVED",
+        )
+        if current_only
+        else statement.where(successor.revision_state.in_(("APPROVED", "SUPERSEDED")))
+    )
     result = {}
-    for prior, manifest, old, successor, key, new, metadata in rows:
+    for prior, manifest, old, revision_id, key, new, metadata in session.execute(statement):
         try:
             proof = PrintedScoreRestoration.model_validate(metadata.get(SCORE_RESTORATION))
         except ValidationError:
@@ -107,5 +147,5 @@ def current_printed_score_successors(session: Session, prior_ids: Iterable[str])
             proof.registration_key,
             proof.corrected_content_sha256,
         ) and Decimal(str(proof.old_points)) != Decimal(str(proof.printed_points)):
-            result[prior] = successor
+            result[prior] = revision_id
     return result

@@ -1184,6 +1184,7 @@ def create_app(
         session: Annotated[WebSession, Depends(require_session)],
         manifest_sha256: str = Query(pattern=r"^sha256:[0-9a-f]{64}$"),
         source_class: Literal["APPROVED_ITEM", "PAST_EXAM"] | None = Query(default=None),
+        score_evidence: bool = Query(default=False),
     ) -> dict[str, object] | None:
         if not re.fullmatch(r"itemrev_[0-9a-f]{32}", revision_id):
             raise GatewayError(status=422, code="ITEM_DB_REVISION_INVALID")
@@ -1191,7 +1192,8 @@ def create_app(
             session,
             revision_id,
             manifest_sha256,
-            **({"source_class": source_class} if source_class is not None else {}),
+            source_class=source_class,
+            score_evidence=score_evidence,
         )
         return value.model_dump(mode="json") if value else None
 

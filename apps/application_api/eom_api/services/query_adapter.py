@@ -179,6 +179,10 @@ from eom_catalog_service.past_exam_original_units import (
     PastExamOriginalUnits,
     read_past_exam_original_units,
 )
+from eom_catalog_service.registered_score_restoration import (
+    graph_printed_score_successors,
+    printed_score_predecessors,
+)
 from eom_hwpx_manager.models import HwpxApplicationBuildRecord
 from eom_identifiers import canonical_json_bytes, content_sha256
 from eom_identity_service.models import OperatorEventRecord
@@ -1020,6 +1024,7 @@ class QueryAdapter:
                 )
                 .exists()
             )
+            restored = tuple(graph_printed_score_successors(session, snapshot_id).values())
             conditions = [
                 ItemRevisionRecord.item_type_key == "uploaded-material-item",
                 ItemRevisionRecord.metadata_json["source_kind"].as_string() == "EXTERNAL",
@@ -1028,7 +1033,9 @@ class QueryAdapter:
                 LearningMaterialRecord.lifecycle_state == "ACTIVE",
                 LearningMaterialRecord.current_revision_id
                 == LearningMaterialRevisionRecord.material_revision_id,
-                membership,
+                or_(membership, ItemRevisionRecord.item_revision_id.in_(restored))
+                if restored
+                else membership,
             ]
             if usage_filter is not None:
                 conditions.append(content_usage_condition(usage_filter, target_kind="ITEM"))
@@ -1108,12 +1115,30 @@ class QueryAdapter:
         cursor: str | None,
         exact_item: tuple[str, str] | None = None,
     ) -> PageResult[PastExamItemDbEntryView]:
+        from eom_api.services.external_item_db_read import registration_view
+
         with self.sessions() as session:
             snapshot_id = self._current_assessment_snapshot_id(session)
             if snapshot_id is None:
                 return PageResult((), None, False)
             original = read_past_exam_original_units(
                 session, snapshot_id, source_read_permitted=source_read_permitted
+            )
+            restored = (
+                graph_printed_score_successors(session, snapshot_id) if exact_item is None else {}
+            )
+            operating = (
+                {
+                    rev.item_revision_id: registration_view(rev)
+                    for rev in session.scalars(
+                        select(ItemRevisionRecord).where(
+                            ItemRevisionRecord.item_revision_id.in_(tuple(restored.values())),
+                            ItemRevisionRecord.revision_state == "APPROVED",
+                        )
+                    )
+                }
+                if restored
+                else {}
             )
         page = self.production_item_candidates(
             curriculum_unit_key=curriculum_unit_key,
@@ -1131,6 +1156,9 @@ class QueryAdapter:
             approval_state=approval_state,
             usage_filter=usage_filter,
             _past_exam_units=original,
+            _operating_score_bases=tuple(
+                sorted(prior for prior, current in restored.items() if current in operating)
+            ),
         )
         entries = []
         for candidate in page.data:
@@ -1145,6 +1173,7 @@ class QueryAdapter:
             entries.append(
                 PastExamItemDbEntryView(
                     candidate=candidate,
+                    operating_revision=operating.get(restored.get(candidate.item_revision_id, "")),
                     original_unit=PastExamOriginalUnitView(
                         source_revision_id=unit.source_revision_id,
                         observation_sha256=unit.observation_sha256,
@@ -1157,6 +1186,22 @@ class QueryAdapter:
                 )
             )
         return PageResult(tuple(entries), page.next_cursor, page.has_more)
+
+    def printed_score_graph_predecessor(
+        self, revision_id: str, manifest_sha256: str
+    ) -> tuple[str, str] | None:
+        """Reauthorize the requested exact Item before reading its pinned Graph evidence."""
+        with self.sessions() as session:
+            corrected = session.get(ItemRevisionRecord, revision_id)
+            if corrected is None or corrected.manifest_sha256 != manifest_sha256:
+                return None
+            prior_id = printed_score_predecessors(session, (revision_id,)).get(revision_id)
+            if prior_id is None:
+                return None
+            prior = session.get(ItemRevisionRecord, prior_id)
+            if prior is None:
+                return None
+            return prior.item_revision_id, prior.manifest_sha256
 
     def production_item_candidates(
         self,
@@ -1177,6 +1222,7 @@ class QueryAdapter:
         approval_state: str | None = None,
         usage_filter: ContentUsageFilter | None = None,
         _past_exam_units: PastExamOriginalUnits | None = None,
+        _operating_score_bases: tuple[str, ...] = (),
     ) -> PageResult[ProductionItemCandidateViewContract]:
         """List Graph-accepted Item revisions without inventing examination placement data."""
 
@@ -1193,6 +1239,11 @@ class QueryAdapter:
             **({"usage_filter": usage_filter.model_dump(mode="json")} if usage_filter else {}),
             **({"selected_revision_id": selected_revision_id} if selected_revision_id else {}),
             **({"approval_state": approval_state} if approval_state else {}),
+            **(
+                {"operating_score_bases": _operating_score_bases}
+                if approval_state and _operating_score_bases
+                else {}
+            ),
             **(
                 {"original_curriculum_sha256": _past_exam_units.cursor_sha256()}
                 if _past_exam_units is not None
@@ -1252,7 +1303,14 @@ class QueryAdapter:
             if selected_revision_id is not None:
                 conditions.append(ItemRevisionRecord.item_revision_id == selected_revision_id)
             if approval_state is not None:
-                conditions.append(ItemRevisionRecord.revision_state == approval_state)
+                exact_state = ItemRevisionRecord.revision_state == approval_state
+                if _operating_score_bases:
+                    operating = ItemRevisionRecord.item_revision_id.in_(_operating_score_bases)
+                    if approval_state == "APPROVED":
+                        exact_state = or_(exact_state, operating)
+                    elif approval_state == "SUPERSEDED":
+                        exact_state = and_(exact_state, ~operating)
+                conditions.append(exact_state)
             if source_class is not None:
                 conditions.append(
                     select(literal(1))

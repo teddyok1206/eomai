@@ -999,6 +999,7 @@ class ApplicationGateway(Protocol):
         manifest_sha256: str,
         *,
         source_class: Literal["APPROVED_ITEM", "PAST_EXAM"] | None = None,
+        score_evidence: bool = False,
     ) -> GraphItemDbEntry | None: ...
 
     async def item_db_registration_source(
@@ -4094,12 +4095,17 @@ class HttpApplicationGateway:
         manifest_sha256: str,
         *,
         source_class: Literal["APPROVED_ITEM", "PAST_EXAM"] | None = None,
+        score_evidence: bool = False,
     ) -> GraphItemDbEntry | None:
         response = await self._authorized(
             session,
             "GET",
             f"/api/v1/item-db/registrations/{revision_id}/graph",
-            params={"manifest_sha256": manifest_sha256, "source_class": source_class},
+            params={
+                "manifest_sha256": manifest_sha256,
+                "source_class": source_class,
+                **({"score_evidence": "true"} if score_evidence else {}),
+            },
         )
         document = self._document(response)
         try:
@@ -4107,10 +4113,14 @@ class HttpApplicationGateway:
             if value is None:
                 return None
             candidate = GraphItemDbEntry.model_validate(value)
-            if (
-                candidate.item_revision_id != revision_id
-                or candidate.item_manifest_sha256 != manifest_sha256
-                or (source_class is not None and candidate.source_class != source_class)
+            same_revision = candidate.item_revision_id == revision_id
+            pin_matches = (
+                candidate.item_manifest_sha256 == manifest_sha256
+                if same_revision
+                else score_evidence and candidate.item_revision_state == "SUPERSEDED"
+            )
+            if not pin_matches or (
+                source_class is not None and candidate.source_class != source_class
             ):
                 raise ValueError("pinned Item differs")
             return candidate
@@ -6651,7 +6661,10 @@ class HttpApplicationGateway:
                 parsed = tuple(
                     GraphItemDbEntry.model_validate(
                         value["candidate"]
-                        | {"past_exam_units": {"original": value["original_unit"]}}
+                        | {
+                            "past_exam_units": {"original": value["original_unit"]},
+                            "operating_revision": value.get("operating_revision"),
+                        }
                     )
                     for value in values
                 )

@@ -392,17 +392,33 @@ export function createItemDb({document, api, openRegisteredItem, canVary = () =>
     return `${source} · ${display}`;
   }
 
+  const graphApprovalLabel = (entry) => entry.operating_revision
+    ? approvalLabel(entry.operating_revision)
+    : (entry.item_revision_state === "APPROVED" ? "승인 완료" : "이전 승인 버전");
+
+  function graphPlacement(graph, content) {
+    return {
+      placement_kind: graph.source_class === "PAST_EXAM"
+        ? "PAST_EXAM_ITEM_REVISION" : "REGISTERED_ITEM_REVISION",
+      item_id: content.item_id,
+      item_revision_id: content.item_revision_id,
+      item_manifest_sha256: content.item_manifest_sha256,
+      graph_snapshot_revision_id: graph.graph_snapshot_revision_id,
+      graph_snapshot_sha256: graph.snapshot_sha256,
+    };
+  }
+
   function renderGraphEntry(entry) {
     const context = entry.past_exam_context;
     return resultRow(entry.item_revision_id, graphLabel(entry),
       [context ? `${context.administration_year}년 ${context.administration_month}월 · ${context.item_number}번`
         : entry.curriculum_units.map((unit) => unit.label).join(" · "),
-        entry.item_revision_state === "APPROVED" ? "승인 완료" : "이전 승인 버전",
+        graphApprovalLabel(entry),
         "제작 시 확인"],
       (row) => openGraphDetail(entry, row));
   }
 
-  function appendRegistration(root, registration) {
+  function appendRegistration(root, registration, {scoreEvidence = false} = {}) {
     const request = detailSequence;
     const section = node(document, "section", "item-db-detail-section");
     section.append(node(document, "h3", "", "등록 문항 정보"), metadataList([
@@ -417,27 +433,22 @@ export function createItemDb({document, api, openRegisteredItem, canVary = () =>
     variationAction(section, registration, root.querySelector("h3")?.textContent || "등록 문항");
     root.append(section);
     api(`/item-db/registrations/${encodeURIComponent(registration.item_revision_id)}/graph?`
-      + new URLSearchParams({manifest_sha256: registration.item_manifest_sha256})).then((entry) => {
+      + new URLSearchParams({manifest_sha256: registration.item_manifest_sha256,
+        ...(scoreEvidence ? {score_evidence: "true"} : {})})).then((entry) => {
       if (request !== detailSequence || !entry) return;
-      if (entry.item_revision_id !== registration.item_revision_id
-        || entry.item_manifest_sha256 !== registration.item_manifest_sha256) {
+      const validPin = entry.item_revision_id === registration.item_revision_id
+        ? entry.item_manifest_sha256 === registration.item_manifest_sha256
+        : scoreEvidence && entry.item_revision_state === "SUPERSEDED";
+      if (!validPin || entry.item_id !== registration.item_id) {
         throw new Error("등록 문항의 연결 정보가 바뀌었습니다. 다시 조회해 주세요.");
       }
       selectItem("GRAPH_ITEM", entry);
+      const target = graphPlacement(entry, registration);
       const add = node(document, "button", "button secondary", "등록 문항을 목록에 담기");
       add.type = "button";
-      add.addEventListener("click", () => assembly.add({
-        placement_kind: "REGISTERED_ITEM_REVISION", item_id: entry.item_id,
-        item_revision_id: entry.item_revision_id, item_manifest_sha256: entry.item_manifest_sha256,
-        graph_snapshot_revision_id: entry.graph_snapshot_revision_id,
-        graph_snapshot_sha256: entry.snapshot_sha256,
-      }, `등록 문항 · ${approvalLabel(registration)}`));
+      add.addEventListener("click", () => assembly.add(target, `등록 문항 · ${approvalLabel(registration)}`));
       section.append(add);
-      planningAction(section, {
-        placement_kind: "REGISTERED_ITEM_REVISION", item_id: entry.item_id,
-        item_revision_id: entry.item_revision_id, item_manifest_sha256: entry.item_manifest_sha256,
-        graph_snapshot_revision_id: entry.graph_snapshot_revision_id, graph_snapshot_sha256: entry.snapshot_sha256,
-      }, root.querySelector("h3")?.textContent || "등록 문항");
+      planningAction(section, target, root.querySelector("h3")?.textContent || "등록 문항");
     }).catch((error) => {
       if (request === detailSequence) message(`Graph 연결 조회 실패: ${error.message}`, true);
     });
@@ -485,7 +496,7 @@ export function createItemDb({document, api, openRegisteredItem, canVary = () =>
           ["원본 페이지", metadata.physical_pages.join(", ")],
         ], "item-db-detail-summary"));
         if (native) appendNativeDocuments(root, entry.registration);
-        appendRegistration(root, entry.registration);
+        appendRegistration(root, entry.registration, {scoreEvidence: true});
       });
   }
 
@@ -587,9 +598,11 @@ export function createItemDb({document, api, openRegisteredItem, canVary = () =>
     focusDetail(row);
     const root = $("#item-db-detail");
     const units = originalUnitPanel();
+    const content = entry.operating_revision || entry;
+    const target = graphPlacement(entry, content);
     root.replaceChildren(node(document, "h3", "", graphLabel(entry)), units, metadataList([
       ["문항 종류", entry.source_class === "PAST_EXAM" ? "기출" : "등록 문항"],
-      ["승인 상태", entry.item_revision_state === "APPROVED" ? "승인 완료" : "이전 승인 버전"],
+      ["승인 상태", graphApprovalLabel(entry)],
       ...(entry.past_exam_context ? [
         ["시험", entry.past_exam_context.occurrence_display_label],
         ["문항 번호", `${entry.past_exam_context.item_number}번`],
@@ -600,28 +613,16 @@ export function createItemDb({document, api, openRegisteredItem, canVary = () =>
     else loadOriginalUnit(entry, units);
     const button = node(document, "button", "button secondary", "문항 미리보기");
     button.type = "button";
-    button.addEventListener("click", () => openRegisteredItem(entry));
+    button.addEventListener("click", () => openRegisteredItem(content));
     const select = node(document, "button", "button quiet", "목록에 담기");
     select.type = "button";
     // The released exam flag does not admit the new editable curated profile.
     // Catalog pins selections; the delivery owner validates actual render inputs.
-    select.addEventListener("click", () => assembly.add({
-      placement_kind: entry.source_class === "PAST_EXAM"
-        ? "PAST_EXAM_ITEM_REVISION" : "REGISTERED_ITEM_REVISION",
-      item_id: entry.item_id,
-      item_revision_id: entry.item_revision_id,
-      item_manifest_sha256: entry.item_manifest_sha256,
-      graph_snapshot_revision_id: entry.graph_snapshot_revision_id,
-      graph_snapshot_sha256: entry.snapshot_sha256,
-    }, graphLabel(entry)));
+    select.addEventListener("click", () => assembly.add(target, graphLabel(entry)));
     const actions = node(document, "div", "item-db-result-actions");
     actions.append(button, select);
     variationAction(actions, entry, graphLabel(entry));
-    planningAction(actions, {
-      placement_kind: entry.source_class === "PAST_EXAM" ? "PAST_EXAM_ITEM_REVISION" : "REGISTERED_ITEM_REVISION",
-      item_id: entry.item_id, item_revision_id: entry.item_revision_id, item_manifest_sha256: entry.item_manifest_sha256,
-      graph_snapshot_revision_id: entry.graph_snapshot_revision_id, graph_snapshot_sha256: entry.snapshot_sha256,
-    }, graphLabel(entry));
+    planningAction(actions, target, graphLabel(entry));
     if (entry.past_exam_context) {
       const sameExam = node(document, "button", "button quiet", "같은 연도·월 찾기");
       sameExam.type = "button";

@@ -13,6 +13,7 @@
         {"properties": {"source_class": {"const": "PAST_EXAM"}}}
       ]
     },
+    "operating_revision": {"$ref": "eom://schemas/api/item-db-registration/1.0"},
     "original_unit": {
       "oneOf": [
         {"type": "null"},

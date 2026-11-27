@@ -107,6 +107,12 @@ revision을 Catalog에서 조회한다. Graph 자동 연결 단원으로 빈 원
 모두 일치할 때만 검수 결정을 사용한다.
 [기출 원본 단원 조회 설계](../architecture/PAST_EXAM_ORIGINAL_UNIT_DB_PROJECTION.md)를 참고한다.
 
+배점 복원만 한 현재 승인판과 Graph에 연결된 이전 판은 다르다. 일반 기출 DB 조회의
+`operating_revision`은 미리보기·새 편성의 실제 내용이고, 기존 candidate는 분석·유사도
+근거로 유지한다. revision/hash로 지정한 조회는 그대로다. 외부 목록과 새 편성의 예외
+증거 검증은 `registered_score_restoration.py`에 있으며, 임의 최신판을 허용하지 않는다.
+[등록 문항 배점 복원](../architecture/REGISTERED_ITEM_PRINTED_SCORE_RESTORATION.md)을 참고한다.
+
 ## Map
 
 `데이터 → Map`은 기존 published Graph의 읽기 전용 인접 탐색이다.

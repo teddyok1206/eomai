@@ -1574,6 +1574,9 @@ class GraphItemDbEntry(BaseModel):
     past_exam_units: ItemDbPastExamUnits | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    operating_revision: ItemDbRegistration | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def coherent_source_context(self) -> GraphItemDbEntry:
@@ -1581,6 +1584,14 @@ class GraphItemDbEntry(BaseModel):
             raise ValueError("DB Graph source and past-exam context differ")
         if self.past_exam_units is not None and self.past_exam_context is None:
             raise ValueError("only a past exam can have an original unit preference")
+        if self.operating_revision is not None and (
+            self.past_exam_context is None
+            or self.operating_revision.item_id != self.item_id
+            or self.operating_revision.item_revision_id == self.item_revision_id
+            or self.operating_revision.approval_state != "APPROVED"
+            or self.item_revision_state != "SUPERSEDED"
+        ):
+            raise ValueError("corrected operating revision and Graph evidence differ")
         return self
 
 

@@ -33,6 +33,7 @@ from eom_api.dependencies import Auth, require_permission
 from eom_api.errors import ApiError
 from eom_api.routers.common import many, one
 from eom_api.routers.content_usage_filter import UsageFilter
+from eom_api.services.query_adapter import QueryAdapter
 
 router = APIRouter(tags=["item-bank"])
 
@@ -379,21 +380,32 @@ def registration_graph(
     revision_id: Annotated[str, Path(pattern=r"^itemrev_[0-9a-f]{32}$")],
     manifest_sha256: str = Query(pattern=r"^sha256:[0-9a-f]{64}$"),
     source_class: Literal["APPROVED_ITEM", "PAST_EXAM"] = Query(default="APPROVED_ITEM"),
+    score_evidence: bool = Query(default=False),
 ) -> SingleResponse[ProductionItemCandidateViewContract | None]:
-    page = request.app.state.services.queries.production_item_candidates(
-        curriculum_unit_key=None,
-        source_class=source_class,
-        content_profile=None,
-        eligible=None,
-        item_type_key=None,
-        difficulty_band=None,
-        limit=1,
-        cursor=None,
-        selected_revision_id=revision_id,
-    )
-    candidate = page.data[0] if page.data else None
-    if candidate is not None and candidate.item_manifest_sha256 != manifest_sha256:
-        raise ApiError(409, "ITEM_DB_SOURCE_STALE", "Item changed", "Pinned manifest differs")
-    if candidate is not None and candidate.item_revision_state not in {"APPROVED", "SUPERSEDED"}:
-        candidate = None
+    queries: QueryAdapter = request.app.state.services.queries
+
+    def read(revision: str, manifest: str) -> ProductionItemCandidateViewContract | None:
+        page = queries.production_item_candidates(
+            curriculum_unit_key=None,
+            source_class=source_class,
+            content_profile=None,
+            eligible=None,
+            item_type_key=None,
+            difficulty_band=None,
+            limit=1,
+            cursor=None,
+            selected_revision_id=revision,
+        )
+        candidate = page.data[0] if page.data else None
+        if candidate is not None and candidate.item_manifest_sha256 != manifest:
+            raise ApiError(409, "ITEM_DB_SOURCE_STALE", "Item changed", "Pinned manifest differs")
+        if candidate is None or candidate.item_revision_state not in {"APPROVED", "SUPERSEDED"}:
+            return None
+        return candidate
+
+    candidate = read(revision_id, manifest_sha256)
+    if candidate is None and score_evidence:
+        predecessor = queries.printed_score_graph_predecessor(revision_id, manifest_sha256)
+        if predecessor is not None:
+            candidate = read(*predecessor)
     return one(request, candidate)

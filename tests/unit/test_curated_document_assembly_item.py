@@ -52,6 +52,7 @@ class _Session:
             item_id=selection.item_id,
             manifest_sha256=selection.item_manifest_sha256,
             revision_state="APPROVED",
+            registration_key="ordinary-registration",
         )
         self.item = SimpleNamespace(item_id=selection.item_id, lifecycle_state="ACTIVE")
         self.item_rows = [(self.revision, self.item)]
@@ -107,6 +108,22 @@ def test_curated_item_resolves_exact_graph_class_and_exam_context(past_exam: boo
     assert resolved.graph_snapshot_sha256 == selection.graph_snapshot_sha256
     assert "knowledge_node_source_pointers" in str(session.source_statement)
     assert "assessment_item_occurrence_references" in str(session.occurrence_statement)
+
+
+def test_corrected_placement_pins_corrected_content_but_reuses_exact_graph(monkeypatch) -> None:
+    selection = _selection(past_exam=True)
+    session = _Session(selection)
+    prior = "itemrev_" + "f" * 32
+    session.revision.registration_key = "reviewed-item-score:exact-proof"
+    session.source_rows = [(prior, "PAST_EXAM", next(iter(session.occurrence_runs)))]
+    monkeypatch.setattr(
+        "eom_catalog_service.curated_document_assembly_item.printed_score_predecessors",
+        lambda _, candidates: {revision: prior for revision in candidates},
+    )
+    for resolve in (resolve_curated_registered_items, reauthorize_curated_registered_items):
+        (placement,) = resolve(session, (selection,))  # type: ignore[arg-type]
+        assert placement.item_revision_id == selection.item_revision_id
+        assert placement.item_manifest_sha256 == selection.item_manifest_sha256
 
 
 def test_curated_item_rejects_stale_graph_or_item() -> None:
@@ -190,6 +207,7 @@ def test_curated_items_use_batched_registry_and_graph_queries() -> None:
                 item_id=second.item_id,
                 manifest_sha256=second.item_manifest_sha256,
                 revision_state="APPROVED",
+                registration_key="ordinary-registration",
             ),
             SimpleNamespace(item_id=second.item_id, lifecycle_state="ACTIVE"),
         )
@@ -236,6 +254,7 @@ def test_curated_item_query_count_stays_bounded_at_maximum_selection() -> None:
                     item_id=selection.item_id,
                     manifest_sha256=selection.item_manifest_sha256,
                     revision_state="APPROVED",
+                    registration_key="ordinary-registration",
                 ),
                 SimpleNamespace(item_id=selection.item_id, lifecycle_state="ACTIVE"),
             )

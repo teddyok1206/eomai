@@ -59,6 +59,7 @@ from eom_catalog_service.models import (
     DeliverableRevisionRecord,
     ItemRevisionRecord,
 )
+from eom_catalog_service.registered_score_restoration import printed_score_predecessors
 
 
 def query_content_planning(
@@ -308,6 +309,12 @@ def _past_exam_slot_titles(
 ) -> dict[tuple[str, str], str]:
     if not keys:
         return {}
+    predecessors = printed_score_predecessors(session, (revision for _, revision in keys))
+    evidence_keys = keys | {
+        (snapshot, predecessors[revision])
+        for snapshot, revision in keys
+        if revision in predecessors
+    }
     reference = AssessmentItemOccurrenceReferenceRecord
     rows = session.execute(
         select(
@@ -316,7 +323,11 @@ def _past_exam_slot_titles(
             reference.occurrence_display_label,
             reference.item_number,
         )
-        .where(tuple_(reference.graph_snapshot_revision_id, reference.item_revision_id).in_(keys))
+        .where(
+            tuple_(reference.graph_snapshot_revision_id, reference.item_revision_id).in_(
+                evidence_keys
+            )
+        )
         .distinct()
     )
     titles: dict[tuple[str, str], str] = {}
@@ -329,7 +340,13 @@ def _past_exam_slot_titles(
         if titles.setdefault(key, title) != title:
             ambiguous.add(key)
     # Do not pick an arbitrary source if the same saved revision has multiple exam labels.
-    return {key: title for key, title in titles.items() if key not in ambiguous}
+    resolved = {}
+    for snapshot, revision in keys:
+        key = (snapshot, revision)
+        evidence = key if key in titles else (snapshot, predecessors.get(revision, revision))
+        if evidence in titles and evidence not in ambiguous:
+            resolved[key] = titles[evidence]
+    return resolved
 
 
 def _history(session: Session, query: ReadContentHistory) -> ContentHistoryPage:
