@@ -17,8 +17,9 @@ from eom_catalog_service.kakao_report_batch_service import KakaoReportBatchServi
 from eom_catalog_service.kakao_report_input_store import KakaoReportInputStore
 from eom_catalog_service.kakao_report_sources import KakaoReportSources
 from eom_catalog_service.kakao_report_workspace import KakaoReportWorkspace
+from eom_identity_service.models import ApiSessionRecord
 from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from tests.integration.test_kakao_capture_intake import adopt_supervised, png_photo
@@ -31,14 +32,17 @@ from tests.integration.test_kakao_question_http import studio_api
 from tests.integration.test_kakao_report_batch import SyntheticWorkflow, _result_artifact
 from tests.integration.test_kakao_room_intake import h as h
 from tests.integration.test_kakao_room_intake import intake as intake
+from tests.integration.test_kakao_stored_student_pdf import LAYOUTS
 
 pytestmark = [pytest.mark.integration, pytest.mark.api_integration]
 BASE = "/studio/api/v1/kakao-archive"
 
 
+@pytest.mark.parametrize("layout_policy", LAYOUTS)
 def test_confirmed_photo_from_supervised_report_survives_edit_and_studio_pdf(
     supervised_archive_setup,
     tmp_path,
+    layout_policy,
 ):
     setup = supervised_archive_setup
     actor, engine, artifacts, sources = (
@@ -68,6 +72,7 @@ def test_confirmed_photo_from_supervised_report_survives_edit_and_studio_pdf(
         delivery_api(
             store,
             tmp_path,
+            layout_policy=layout_policy,
             reports=KakaoReportWorkspace(batches, execution, artifacts, questions=questions),
         ) as (api, coordinator, renderer, _exports, _driver, _application),
         studio_api(api, actor.operator_id) as (web, csrf),
@@ -255,7 +260,28 @@ def test_confirmed_photo_from_supervised_report_survives_edit_and_studio_pdf(
         assert downloaded.status_code == 200, downloaded.text
         assert downloaded.content == web.get(export_url + "/file", params=params).content
         with pymupdf.open(stream=downloaded.content, filetype="pdf") as pdf:
-            assert len(pdf) == 1 and len(pdf[0].get_images(full=True)) == 1
+            # The study profile places the staff reply after the one-page question.
+            assert len(pdf) == completed["page_count"] == (1 if layout_policy == LAYOUTS[0] else 2)
+            assert len(pdf[0].get_image_info()) == 1
+            assert "질문" in pdf[0].get_text()
+            assert "답변" in pdf[-1].get_text()
+            if len(pdf) > 1:
+                assert not pdf[-1].get_image_info()
         assert post("/exports", export_body, export_key).json()["export"] == completed
         assert coordinator.advance_once() == "IDLE" and renderer.calls == 1
         assert len(runtime.submissions) == 1
+        # A successful export and replay never confer ongoing access to original photos.
+        with Session(engine) as session, session.begin():
+            session.execute(
+                update(ApiSessionRecord)
+                .where(ApiSessionRecord.api_session_id == actor.session_id)
+                .values(revoked_at=datetime.now(UTC))
+            )
+        assert web.get(export_url + "/file", params=params).status_code == 403
+        assert (
+            web.get(
+                BASE + base + f"/revisions/{revision}/images/{image}", params=room_scope
+            ).status_code
+            == 403
+        )
+        assert coordinator.advance_once() == "IDLE" and renderer.calls == 1
