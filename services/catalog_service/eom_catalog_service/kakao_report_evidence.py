@@ -79,7 +79,7 @@ class _Window:
     unassigned: tuple[ReportPhotoReference, ...]
 
 
-def _local_date(message: KakaoNormalizedMessage) -> date:
+def report_local_date(message: KakaoNormalizedMessage) -> date:
     if message.sent_at_utc is not None:
         return message.sent_at_utc.astimezone(_SEOUL).date()
     # The accepted CSV parser already verified the exact fixed date-time format.
@@ -90,9 +90,10 @@ def _local_date(message: KakaoNormalizedMessage) -> date:
         raise KakaoArchiveError(_ERR_INTEGRITY) from None
 
 
-def _window(
-    pin: KakaoReportSourcePin, material: AcceptedKakaoArchiveMaterial, period: KakaoReportPeriod
-) -> _Window | None:
+def require_report_material(
+    pin: KakaoReportSourcePin, material: AcceptedKakaoArchiveMaterial
+) -> None:
+    """Check the accepted source and normalization against the same immutable report pin."""
     resolution = material.accepted.resolution
     admission, normalized = resolution.admission, material.normalization
     if (
@@ -119,6 +120,32 @@ def _window(
         len(normalized.messages),
     ):
         raise KakaoArchiveError(_ERR_INTEGRITY)
+
+
+def report_unassigned_photos(
+    pin: KakaoReportSourcePin, material: AcceptedKakaoArchiveMaterial
+) -> tuple[ReportPhotoReference, ...]:
+    sidecar = material.photo_review
+    if sidecar is None:
+        return ()
+    return tuple(
+        ReportPhotoReference(
+            source_revision_id=pin.source_revision_id,
+            original=candidate.original,
+            media_receipt=candidate.media_receipt,
+            byte_count=candidate.byte_count,
+            review_evidence=sidecar.pointer,
+            review_ordinal=candidate.ordinal,
+        )
+        for candidate in sidecar.evidence.photos
+    )
+
+
+def _window(
+    pin: KakaoReportSourcePin, material: AcceptedKakaoArchiveMaterial, period: KakaoReportPeriod
+) -> _Window | None:
+    require_report_material(pin, material)
+    resolution, normalized = material.accepted.resolution, material.normalization
     source = normalized.messages
     indices: Sequence[int] = range(len(source))
     if normalized.source_order == "descending" or (
@@ -130,7 +157,7 @@ def _window(
         indices = indices[::-1]
     first = last = None
     for position, index in enumerate(indices):
-        if period.contains(_local_date(source[index])):
+        if period.contains(report_local_date(source[index])):
             if first is None:
                 first = position
             last = position
@@ -150,24 +177,11 @@ def _window(
             _Message(
                 message,
                 occurrence.occurrence_id,
-                _local_date(message),
+                report_local_date(message),
                 "CSV_LOCAL_UNVERIFIED" if message.sent_at_utc is None else "VERIFIED_KST",
             )
         )
     sidecar = material.photo_review
-    unassigned: tuple[ReportPhotoReference, ...] = ()
-    if sidecar is not None:
-        unassigned = tuple(
-            ReportPhotoReference(
-                source_revision_id=pin.source_revision_id,
-                original=candidate.original,
-                media_receipt=candidate.media_receipt,
-                byte_count=candidate.byte_count,
-                review_evidence=sidecar.pointer,
-                review_ordinal=candidate.ordinal,
-            )
-            for candidate in sidecar.evidence.photos
-        )
     return _Window(
         pin,
         tuple(selected),
@@ -175,9 +189,9 @@ def _window(
         bool(left or right < len(indices))
         or not (normalized.context_start_verified and normalized.context_end_verified),
         bool(sidecar is not None and sidecar.media_incomplete),
-        {photo.attachment_id: photo for photo in admission.attachments},
+        {photo.attachment_id: photo for photo in resolution.admission.attachments},
         {photo.original.sha256: photo.byte_count for photo in material.photos},
-        unassigned,
+        report_unassigned_photos(pin, material),
     )
 
 
