@@ -41,6 +41,31 @@ installed systemd/polkit mechanism does not expose both `unit` and `verb` for `S
 install that rule and do not substitute a broad allow rule. Use the separately reviewed narrow
 broker fallback.
 
+The retired `/home/eom/EOMIS` path is a denial, never a runtime dependency. The worker runtime
+installer applies and verifies the root-owned `90-eom-retired-repository-guard.conf` add-on to
+each fixed worker and its runtime owners. Each add-on preserves the base masks in order and marks
+only that denial optional (`-/home/eom/EOMIS`): a path present at process start is still
+inaccessible. Do not create an empty EOMIS directory to keep a service starting. The pinned unit/helper bytes and
+polkit scope are unchanged. An unexpected base mask or effective systemd value aborts verification.
+Do not replace another release's masks to force this operation to pass.
+
+For an already installed worker runtime affected by `226/NAMESPACE`, the reviewed guard
+installer can be applied independently: `/bin/bash scripts/workflow/install_retired_repository_guard.sh install`
+as root, from reviewed source. It verifies the current fragments, publishes only missing guards,
+reloads systemd once and verifies the actual effective masks. It does not restart services,
+run a model, or touch the retired directory. Use the regular six authorization probes with
+fresh instance IDs before retrying work. Old failed workflow and job records are retained.
+
+Production applied this repair on 2026-11-28 UTC: 47 worker units and 3 worker-owner services
+accepted the exact effective mask, with no service restart or worker executable replacement.
+All six installed no-model probes started successfully. A separate transient systemd test
+started with a missing optional path and denied traversal of a present synthetic path.
+The reports and authoring failures that motivated the repair occurred before model execution;
+successful startup alone does not prove their full production paths are complete.
+The installed executable still uses its existing compatibility hash and does not implement
+Kakao report photo-manifest V7. Rolling out that executable successor requires its coordinated
+compatibility release; it is not part of this namespace-only repair.
+
 ## Operator-Managed Worker Configuration
 
 The installed Orchestrator reads worker slots from `/etc/eom/worker-slots.yaml`. The file is a

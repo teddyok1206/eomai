@@ -17,6 +17,7 @@ WORKER_CONFIG_TARGET=/etc/eom/worker-slots.yaml
 RELEASE_ROOT=/var/lib/eom-worker-runtime-deployments
 PYTHON=/srv/eom/conda/envs/eom-api/bin/python
 LEASE_GUARD=${REPOSITORY}/scripts/workflow/check_no_active_worker_leases.py
+RETIRED_REPOSITORY_GUARD=${REPOSITORY}/scripts/workflow/install_retired_repository_guard.sh
 STOPPED=0
 BROKER_STOPPED=0
 WORKER_CONFIG_TEMPORARY=
@@ -55,7 +56,7 @@ run_fixed_worker_sandbox_smoke() {
     --property=SystemCallArchitectures=native \
     --property=InaccessiblePaths=/mnt/nas \
     --property=InaccessiblePaths=/home/eom/EOM \
-    --property=InaccessiblePaths=/home/eom/EOMIS \
+    --property=InaccessiblePaths=-/home/eom/EOMIS \
     "$@"
 }
 
@@ -102,6 +103,7 @@ runuser -u eom-workflow-runner -g eom -- \
 
 SOURCES=(
   "${APPARMOR_SOURCE}"
+  "${RETIRED_REPOSITORY_GUARD}"
   "${REPOSITORY}/infra/systemd/eom-workflow-runner.service"
   "${REPOSITORY}/infra/systemd/eom-worker-analysis-03@.service"
   "${REPOSITORY}/infra/systemd/eom-worker-analysis-04@.service"
@@ -242,6 +244,7 @@ if [[ ${ACTION} == install ]]; then
       "${REPOSITORY}/infra/systemd/${shared_unit}" "${UNIT_ROOT}/${shared_unit}"
   done
   systemctl daemon-reload
+  /bin/bash "${RETIRED_REPOSITORY_GUARD}" install
   systemctl enable "${BROKER_SERVICE}" >/dev/null
   systemctl start "${BROKER_SERVICE}"
   BROKER_STOPPED=0
@@ -249,6 +252,7 @@ if [[ ${ACTION} == install ]]; then
   STOPPED=0
 fi
 
+/bin/bash "${RETIRED_REPOSITORY_GUARD}" verify
 require_regular "${APPARMOR_TARGET}" root:root:644
 cmp -s "${APPARMOR_SOURCE}" "${APPARMOR_TARGET}" || fail "Codex Bubblewrap profile drift"
 require_regular "${WORKER_CONFIG_TARGET}" root:eom:640

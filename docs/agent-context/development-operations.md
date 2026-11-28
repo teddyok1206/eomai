@@ -222,10 +222,13 @@ staging 원본·실패 로그·인증·설치 runtime·구형 벡터를 지우�
 mount는 일반 임시 파일과 구분한다. 큰 산출물과 정리 감사 manifest는 NAS의 기존
 Orchestrator Artifact commit 경계로 보관하며 Git에는 넣지 않는다.
 
-사용자의 명시적 EOMIS 퇴역 작업에서는 source/data와 보안 차단용 빈 경로를 구분한다.
-`InaccessiblePaths=/home/eom/EOMIS`가 해당 경로의 존재를 요구하므로 옛 repository가
-없다는 이유로 빈 guard까지 지우지 않는다. 초기 legacy Git-root/baseline 검사는 퇴역
-후 그대로 적용할 수 없다. 범위·암호화 백업·검증은
+EOMIS는 작업 입력이나 현재 저장소가 아니다. 2026-11-06 퇴역 당시 보존한 빈 경로도
+이후 사라져 고정 worker가 `226/NAMESPACE`로 시작하지 못하는 사례가 발생했다.
+worker runtime의 보호된 drop-in은 base unit의 원본 바이트·해시와 다른 차단 경로를 유지하고
+EOMIS만 `InaccessiblePaths=-/home/eom/EOMIS`로 처리한다. 경로가 다시 있으면 그대로
+차단된다. 경로를 새로 만들거나 복원하지 않는다. 설치와 검사 절차는
+`docs/operations/WORKFLOW_RUNTIME_SETUP.md`를 본다. 초기 legacy Git-root/baseline 검사는
+퇴역 후 그대로 적용할 수 없다. 원래 퇴역 범위·암호화 백업·검증은
 `docs/operations/LEGACY_MODEL_CACHE_RETIREMENT_2026-11-06.md`를 확인한다. HuggingFace의
 home cache와 현재 protected model payload도 별개이며 cache root에는 인증 파일이 있다.
 
