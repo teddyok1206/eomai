@@ -1869,14 +1869,17 @@ class Orchestrator:
                         "report result has no pinned source context",
                     )
                 try:
-                    report_result = kakao_report.validate_result(worker_input.request, result)
+                    report_result = kakao_report.prepare_result(worker_input.request, result)
                 except ValueError as error:
                     raise PlatformError(
                         ErrorCode.WORKER_RESULT_INVALID,
                         "report result differs from its exact input",
                     ) from error
                 reauthorize_kakao_sources()
-                staged_file_set = stage_kakao_report_result(result=report_result, staging=staging)
+                staged_file_set = stage_kakao_report_result(
+                    result=report_result.result, staging=staging
+                )
+                evidence_event_data = report_result.event_data()
                 if recovery_state is not JobState.COMMITTING:
                     self._transition(job_id, JobState.COMMITTING, "ARTIFACT_COMMIT_STARTED")
                 final_path = commit_file_set_artifact(

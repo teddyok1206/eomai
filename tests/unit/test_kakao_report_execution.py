@@ -90,22 +90,30 @@ def test_result_file_is_deterministic_and_does_not_contain_worker_envelope(prepa
         },
     }
     proposed = KakaoReportRoleResult.model_validate(result)
-    context.validate_result(work.worker_request(), proposed)
+    prepared_result = context.prepare_result(work.worker_request(), proposed)
+    expected_body = result["output"]
+    assert prepared_result.result == proposed
+    assert prepared_result.event_data() == {
+        "kakao_report_candidate_sha256": content_sha256(expected_body),
+        "kakao_report_withheld_messages": 0,
+        "kakao_report_withheld_groups": 0,
+        "kakao_report_withheld_photos": 0,
+    }
     root, staging = tmp_path / "nas", tmp_path / "staging"
     root.mkdir()
     staging.mkdir()
-    first = stage_kakao_report_result(result=proposed, staging=staging)
+    first = stage_kakao_report_result(result=prepared_result.result, staging=staging)
     path = commit_file_set_artifact(first, root)
     second = stage_kakao_report_result(result=proposed, staging=staging)
     assert second.manifest_hash == first.manifest_hash
     assert commit_file_set_artifact(second, root) == path
     body = json.loads((path / REPORT_RESULT_MEMBER).read_bytes())
-    assert body == result["output"]
+    assert body == expected_body
     invalid = result["output"] | {
         "groups": [{"student_message_keys": ["M9999"], "reply_message_keys": []}]
     }
     with pytest.raises(ValueError):
-        context.validate_result(
+        context.prepare_result(
             work.worker_request(),
             KakaoReportRoleResult.model_validate(result | {"output": invalid}),
         )

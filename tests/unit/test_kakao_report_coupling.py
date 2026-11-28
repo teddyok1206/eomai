@@ -15,6 +15,7 @@ from eom_kakao_archive_contracts.report_coupling import (
     KakaoReportPhotoCandidate,
     KakaoReportQuestionGroup,
     KakaoReportWindow,
+    prepare_reviewable_coupling,
     validate_coupling_result,
 )
 
@@ -136,6 +137,76 @@ def test_worker_cannot_output_text_or_approval(request_evidence):
     raw = coupling(request_evidence, groups=(group(),)).model_dump(mode="json")
     with pytest.raises(ValueError, match="extra_forbidden"):
         KakaoReportCouplingResult.model_validate(raw | {"approved": True, "answer": "invented"})
+
+
+def test_ambiguous_replies_and_ungrouped_photos_are_withheld_not_guessed(request_evidence):
+    input_with_reply_in_period = request_evidence.model_copy(
+        update={
+            "messages": (
+                *request_evidence.messages[:3],
+                message("M0004", "W01", "staff", 26),
+                *request_evidence.messages[4:],
+            )
+        }
+    )
+    raw = coupling(
+        input_with_reply_in_period,
+        groups=(group("M0001", "M0004"), group()),
+        photos=(match("P0002", "M0004"), match("P0003", "M0005")),
+    )
+    with pytest.raises(ValueError, match="RESULT_EVIDENCE_INVALID"):
+        validate_coupling_result(input_with_reply_in_period, raw)
+    computed = prepare_reviewable_coupling(input_with_reply_in_period, raw)
+    assert (
+        computed.withheld_message_count,
+        computed.withheld_group_count,
+        computed.withheld_photo_count,
+    ) == (1, 0, 2)
+    assert computed.proposed.input_sha256 == raw.input_sha256
+    assert tuple(g.student_message_keys for g in computed.proposed.groups) == (
+        ("M0001",),
+        ("M0003",),
+    )
+    assert all(not group.reply_message_keys for group in computed.proposed.groups)
+    assert raw.groups[1] == group() and len(raw.photo_candidates) == 2
+    draft = validate_coupling_result(input_with_reply_in_period, computed.proposed)
+    assert {"M0004", "M0005"}.issubset(draft.unresolved_message_keys)
+    assert {"P0002", "P0003"}.issubset(draft.unresolved_photo_keys)
+    assert draft.groups[0].student_message_keys == ("M0003",)
+    assert (
+        prepare_reviewable_coupling(input_with_reply_in_period, computed.proposed).proposed
+        is computed.proposed
+    )
+
+
+def test_a_disputed_first_question_is_never_replaced_with_another_anchor(request_evidence):
+    raw = coupling(
+        request_evidence,
+        groups=(
+            group(),
+            KakaoReportQuestionGroup(
+                student_message_keys=("M0003", "M0005"), reply_message_keys=()
+            ),
+        ),
+        photos=(match("P0002", "M0005"),),
+    )
+    computed = prepare_reviewable_coupling(request_evidence, raw)
+    assert not computed.proposed.groups and not computed.proposed.photo_candidates
+    assert computed.withheld_group_count == 2 and computed.withheld_message_count == 1
+    draft = validate_coupling_result(request_evidence, computed.proposed)
+    assert {"M0003", "M0005"}.issubset(draft.unresolved_message_keys)
+
+
+@pytest.mark.parametrize(
+    "photo",
+    (match("P0002", "M9920"), match("P0004", "M0005"), match("P0001", "M0005")),
+)
+def test_bad_photo_scope_fails_before_any_ungrouped_candidate_can_be_withheld(
+    request_evidence, photo
+):
+    raw = coupling(request_evidence, (group(),), (photo,))
+    with pytest.raises(ValueError, match="RESULT_EVIDENCE_INVALID"):
+        prepare_reviewable_coupling(request_evidence, raw)
 
 
 def test_identical_text_with_different_source_evidence_has_a_different_result_binding(

@@ -1,6 +1,7 @@
 """Bounded local evidence for one student's provisional report, not stored source authority."""
 
 import json
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date
 from functools import lru_cache
@@ -179,24 +180,22 @@ class KakaoReportDraftEvidence:
     review_required: Literal[True] = True
 
 
-def validate_coupling_result(
+def _verified_membership(
     request: KakaoReportCouplingInput, result: KakaoReportCouplingResult
-) -> KakaoReportDraftEvidence:
-    """Resolve membership once, preserve omissions, and filter by the first question date."""
+) -> Counter[str]:
+    """Check every source/role/position claim before removing any ambiguous proposal."""
     if result.input_sha256 != sha256(request.encoded()):
         raise ValueError("KAKAO_REPORT_RESULT_INPUT_MISMATCH")
     messages = {message.key: message for message in request.messages}
     photos = {photo.key: photo for photo in request.photos}
-    used: set[str] = set()
-    retained: set[str] = set()
-    groups: list[KakaoReportQuestionGroup] = []
+    occurrences: Counter[str] = Counter()
     previous_anchor = ""
     for group in result.groups:
         question, reply = group.student_message_keys, group.reply_message_keys
         anchor = messages.get(question[0])
         if (
             anchor is None
-            or anchor.key <= previous_anchor
+            or anchor.key < previous_anchor
             or any(a >= b for a, b in pairwise(question))
             or any(a >= b for a, b in pairwise(reply))
             or (reply and reply[0] <= anchor.key)
@@ -207,19 +206,14 @@ def validate_coupling_result(
                 message = messages.get(key)
                 if (
                     message is None
-                    or key in used
                     or message.window_key != anchor.window_key
                     or message.known_role not in {known, "unknown"}
                 ):
                     raise ValueError("KAKAO_REPORT_RESULT_EVIDENCE_INVALID")
-                used.add(key)
-        if request.period.contains(anchor.local_date):
-            groups.append(group)
-            retained.update((*question, *reply))
+                occurrences[key] += 1
         previous_anchor = anchor.key
 
     checked: set[str] = set()
-    candidates: list[KakaoReportPhotoCandidate] = []
     for candidate in result.photo_candidates:
         photo, message = photos.get(candidate.photo_key), messages.get(candidate.message_key)
         if (
@@ -227,17 +221,85 @@ def validate_coupling_result(
             or photo.existing_message_key is not None
             or photo.key in checked
             or message is None
-            or message.key not in used
             or message.window_key != photo.window_key
         ):
             raise ValueError("KAKAO_REPORT_RESULT_EVIDENCE_INVALID")
         checked.add(photo.key)
-        if candidate.reason != "UNCERTAIN" and message.key in retained:
-            candidates.append(candidate)
+    return occurrences
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewableCouplingResult:
+    """The result eligible to publish; counters describe withheld model suggestions only."""
+
+    proposed: KakaoReportCouplingResult
+    withheld_message_count: int
+    withheld_group_count: int
+    withheld_photo_count: int
+
+
+def prepare_reviewable_coupling(
+    request: KakaoReportCouplingInput, result: KakaoReportCouplingResult
+) -> ReviewableCouplingResult:
+    usages = _verified_membership(request, result)
+    contested = {key for key, count in usages.items() if count > 1}
+    groups: list[KakaoReportQuestionGroup] = []
+    placed: set[str] = set()
+    for group in result.groups:
+        # Moving the anchor would change both the question's date and its identity.
+        if group.student_message_keys[0] in contested:
+            continue
+        question = tuple(key for key in group.student_message_keys if key not in contested)
+        reply = tuple(key for key in group.reply_message_keys if key not in contested)
+        groups.append(
+            KakaoReportQuestionGroup(student_message_keys=question, reply_message_keys=reply)
+        )
+        placed.update(question)
+        placed.update(reply)
+    photos = tuple(photo for photo in result.photo_candidates if photo.message_key in placed)
+    normalized_groups = tuple(groups)
+    ready = (
+        result
+        if (normalized_groups, photos) == (result.groups, result.photo_candidates)
+        else KakaoReportCouplingResult(
+            input_sha256=result.input_sha256, groups=normalized_groups, photo_candidates=photos
+        )
+    )
+    return ReviewableCouplingResult(
+        proposed=ready,
+        withheld_message_count=len(contested),
+        withheld_group_count=len(result.groups) - len(ready.groups),
+        withheld_photo_count=len(result.photo_candidates) - len(ready.photo_candidates),
+    )
+
+
+def validate_coupling_result(
+    request: KakaoReportCouplingInput, result: KakaoReportCouplingResult
+) -> KakaoReportDraftEvidence:
+    """Read the stored proposal strictly; reopening does not repair or recompute it."""
+    used = _verified_membership(request, result)
+    if any(count != 1 for count in used.values()) or any(
+        photo.message_key not in used for photo in result.photo_candidates
+    ):
+        raise ValueError("KAKAO_REPORT_RESULT_EVIDENCE_INVALID")
+    messages = {message.key: message for message in request.messages}
+    groups = tuple(
+        group
+        for group in result.groups
+        if request.period.contains(messages[group.student_message_keys[0]].local_date)
+    )
+    retained = {
+        key for group in groups for key in (*group.student_message_keys, *group.reply_message_keys)
+    }
+    candidates = tuple(
+        candidate
+        for candidate in result.photo_candidates
+        if candidate.reason != "UNCERTAIN" and candidate.message_key in retained
+    )
     proposed = {candidate.photo_key for candidate in candidates}
     return KakaoReportDraftEvidence(
-        groups=tuple(groups),
-        photo_candidates=tuple(candidates),
+        groups=groups,
+        photo_candidates=candidates,
         unresolved_message_keys=tuple(
             message.key
             for message in request.messages

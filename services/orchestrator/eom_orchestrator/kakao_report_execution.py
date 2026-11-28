@@ -26,6 +26,23 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True, slots=True)
+class PreparedKakaoReportResult:
+    result: KakaoReportRoleResult
+    candidate_sha256: str
+    withheld_messages: int
+    withheld_groups: int
+    withheld_photos: int
+
+    def event_data(self) -> dict[str, object]:
+        return {
+            "kakao_report_candidate_sha256": self.candidate_sha256,
+            "kakao_report_withheld_messages": self.withheld_messages,
+            "kakao_report_withheld_groups": self.withheld_groups,
+            "kakao_report_withheld_photos": self.withheld_photos,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class KakaoReportExecutionContext:
     work: KakaoReportWork
     source_authorizer: Callable[[KakaoReportWork], None]
@@ -49,16 +66,23 @@ class KakaoReportExecutionContext:
             raise ControlPlaneError("CONTROL_KAKAO_REPORT_INPUT_CHANGED", "report request differs")
         self.authorize_work(self.work)
 
-    def validate_result(
+    def prepare_result(
         self, request: KakaoReportWorkerRequest, result: KakaoReportRoleResultHeader
-    ) -> KakaoReportRoleResult:
-        from eom_kakao_archive_contracts.report_coupling import validate_coupling_result
+    ) -> PreparedKakaoReportResult:
+        from eom_kakao_archive_contracts.render import canonical_bytes, sha256
+        from eom_kakao_archive_contracts.report_coupling import prepare_reviewable_coupling
         from eom_workflow.kakao_report_result import KakaoReportRoleResult
 
         if request != self.work.worker_request() or not isinstance(result, KakaoReportRoleResult):
             raise ValueError("KAKAO_REPORT_RESULT_CONTEXT_MISMATCH")
-        validate_coupling_result(self.body, result.output)
-        return result
+        reviewable = prepare_reviewable_coupling(self.body, result.output)
+        return PreparedKakaoReportResult(
+            result.model_copy(update={"output": reviewable.proposed}),
+            sha256(canonical_bytes(result.output.model_dump(mode="json"))),
+            reviewable.withheld_message_count,
+            reviewable.withheld_group_count,
+            reviewable.withheld_photo_count,
+        )
 
 
 def stage_kakao_report_result(*, result: KakaoReportRoleResult, staging: Path) -> StagedFileSet:
