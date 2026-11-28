@@ -111,3 +111,13 @@ systemd `Environment=` 설정값만 보면 기존 `EnvironmentFile=`에서 재�
   4개와 maintenance의 공통 환경 파일을 갱신했다. 다섯 PID의 실제 패키지 경로/commit을
   확인했으며 Catalog/API/Web/HWPX/Chat 및 GPU runtime pin은 그대로다. 13개 모델 조합은
   같은 worker·정책을 쓰므로 다시 호출하지 않았다.
+
+## 운영에서 새 보고서 저장 — 2026-11-28 18:59 UTC
+
+- 사용자가 새 요청 한 건을 신청했다. 5번 슬롯에서 실행되어 약 1분 49초 후 Platform job
+  `SUCCEEDED`, Workflow `COMPLETED`, Catalog `DRAFT_READY`와 결과 pointer 저장을 확인했다.
+  사용자가 같은 초안을 열어 실제 질문 목록도 확인했다.
+- 그 새 결과는 13개 질문 후보, 보관 사진 6장(연결 제안 4장·미연결 2장)이다. 이번 모델의
+  원래 출력 자체가 관계 검증을 통과해 새 보류 규칙이 추가로 제외한 항목은 없었다.
+  이전 실패에 대한 무호출 재검증의 24개와 새 운영 초안의 13개는 서로 다른 결과다.
+  개별 사진의 Studio 화면 열람과 정식 질문 편집·학생 PDF는 별도 확인 대상이다.

@@ -225,6 +225,8 @@
         "services/catalog_service/eom_catalog_service/kakao_report_workspace.py",
         "packages/catalog_contracts/eom_catalog_contracts/kakao_report_rpc.py",
         "packages/catalog_contracts/eom_catalog_contracts/kakao_report_review.py",
+        "packages/catalog_contracts/eom_catalog_contracts/kakao_report_review_receipt.py",
+        "services/catalog_service/eom_catalog_service/kakao_report_review_evidence.py",
         "services/catalog_service/eom_catalog_service/kakao_report_review_selection.py",
         "packages/kakao_archive_contracts/eom_kakao_archive_contracts/report_workspace.py",
         "apps/application_api/eom_api/routers/kakao_reports.py",

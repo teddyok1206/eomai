@@ -1,7 +1,7 @@
 """A proposed alias cannot become an approved link or impersonate another source."""
 
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 from eom_catalog_contracts.kakao_media import MEDIA_BLOB_REF, MEDIA_FORMAT_REF
@@ -18,6 +18,7 @@ from eom_catalog_contracts.kakao_report_requests import (
     KakaoReportStudentSources,
 )
 from eom_catalog_contracts.kakao_report_review import KakaoReportGroupReview
+from eom_catalog_contracts.kakao_report_review_receipt import KakaoReportReviewReceipt
 from eom_catalog_contracts.kakao_source import SUPERVISED_SOURCE_RESOLUTION_REF
 from eom_catalog_contracts.kakao_supervised_source import (
     SUPERVISED_PROOF_MEMBER,
@@ -26,8 +27,9 @@ from eom_catalog_contracts.kakao_supervised_source import (
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_report_batch_execution import OpenedKakaoReportDraft
 from eom_catalog_service.kakao_report_input_store import StoredKakaoReportInput
+from eom_catalog_service.kakao_report_review_evidence import make_review_receipt
 from eom_catalog_service.kakao_report_review_selection import select_reviewed_report_group
-from eom_identifiers import sha256_bytes
+from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_kakao_archive_contracts.report_coupling import (
     KakaoReportCouplingInput,
     KakaoReportCouplingResult,
@@ -251,3 +253,68 @@ def test_closed_command_and_distinct_review_keys(selection_case, updates):
     _opened, review = selection_case
     with pytest.raises(ValueError):
         KakaoReportGroupReview.model_validate(review | updates)
+
+
+@pytest.fixture
+def receipt_case(selection_case):
+    opened, review = selection_case
+    command = KakaoReportGroupReview.model_validate(
+        review | {"confirmed_photos": [{"photo_key": "P0002", "message_key": "M0001"}]}
+    )
+    context = dict(
+        opened=opened,
+        batch_id=review["batch_id"],
+        reviewed_by=ident("operator"),
+        reviewed_at=datetime(2026, 11, 28, 18, 22, tzinfo=UTC),
+    )
+    return context, command, make_review_receipt(command, **context)
+
+
+def test_review_receipt_pins_reusable_pointers_without_copying_content(receipt_case):
+    context, command, proof = receipt_case
+    raw = canonical_json_bytes(proof.model_dump(mode="json"))
+    assert b"fixture message" not in raw and b"Synthetic learner" not in raw
+    assert KakaoReportReviewReceipt.model_validate_json(raw) == proof
+    assert make_review_receipt(command, **context) == proof
+    assert tuple(message.role for message in proof.messages) == ("student", "staff")
+    assert [photo.reference.key for photo in proof.manual_photos] == ["P0002"]
+    manual = proof.manual_photos[0].reference
+    assert set(proof.references()) == {
+        proof.source.resolution,
+        proof.input_index,
+        proof.result,
+        manual.original,
+        manual.review_evidence,
+        manual.media_receipt,
+    }
+    assert proof.time_basis == "CSV_LOCAL_UNVERIFIED"
+
+
+@pytest.mark.parametrize(
+    "defect",
+    (
+        "result_hash",
+        "index_type",
+        "unrelated_occurrence",
+        "wrong_role",
+        "wrong_photo_link",
+        "inline_content",
+    ),
+)
+def test_review_receipt_refuses_broken_pins_and_added_content(receipt_case, defect):
+    _context, _command, proof = receipt_case
+    data = proof.model_dump(mode="json")
+    if defect == "result_hash":
+        data["result"]["sha256"] = sha256_bytes(b"different output")
+    elif defect == "index_type":
+        data["input_index"]["schema_ref"] = data["result"]["schema_ref"]
+    elif defect == "unrelated_occurrence":
+        data["messages"][1]["reference"]["source_revision_id"] = ident("kakaosourcerev", "9")
+    elif defect == "wrong_role":
+        data["messages"][1]["role"] = "student"
+    elif defect == "wrong_photo_link":
+        data["manual_photos"][0]["message_key"] = "M0002"
+    else:
+        data["messages"][0]["text"] = "not part of the receipt"
+    with pytest.raises(ValueError):
+        KakaoReportReviewReceipt.model_validate(data)

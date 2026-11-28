@@ -53,4 +53,6 @@ preset revision·hash의 모델 후보/PLATFORM/capacity만 재사용한다. 같
 [검토 채택 설계](../architecture/KAKAO_REPORT_REVIEW_ADOPTION.md)의 첫 경계는
 `kakao_report_review.py`의 선택 계약과 `kakao_report_review_selection.py`다. 사람이
 확인한 그룹을 정확한 입력·결과와 대조해 원본 occurrence 및 사진 포인터로 해석한다.
+`kakao_report_review_evidence.py`는 같은 해석에서 본문 없는 작은 immutable receipt를
+구성하며, 사용자 입력을 실제 검토자·시각의 권한 근거로 사용하지 않는다.
 선택 검증만으로 정식 질문이 저장되거나 운영 기능이 열린 것은 아니다.
