@@ -51,6 +51,23 @@ Platform의 고정 해시와 후보 파일이 일치하지 않으면 배포 후�
 도는 선형 검증이다. 단순히 기존 정책의 해시만 바꾸거나 기본 모델만 검증하는 방식은
 현재 발행된 계정별 실제 선택지를 보존하지 못하므로 사용하지 않는다.
 
-현재 이 문서는 전환 준비 계획이다. 실제 운영 설치/호출/보고서 출력의 증거는 후속 기록에서
-별도로 확인한다. 관련: [기존 공식 호환성 runbook](CODEX_RUNTIME_COMPATIBILITY_RUNBOOK.md),
+관련: [기존 공식 호환성 runbook](CODEX_RUNTIME_COMPATIBILITY_RUNBOOK.md),
 [이전 epoch 장애와 13회 실증](CODEX_SLOT_CAPABILITY_EPOCH_RECOVERY_2026-11-23.md).
+
+## 실제 적용 — 2026-11-28 18:30 UTC
+
+- 소스 `fd38895b`의 wheel RECORD 검사와 실행기·기존 슬롯·Kakao 사진 입력 집중 테스트
+  308건을 통과했다. 실제 설치별 선행 wheel 전체를 대조한 결과, 기존 Runner 기반
+  `9f9abfe3`에서 만든 `5f367416`과 기존 Catalog 기반 `c2d63c82`에서 만든
+  `a7a845ad`는 `worker_systemd.py`의 같은 고정 SHA와 각 wheel RECORD만 변경했다.
+- 검증 요청 `codexcompat_1439be68125b49ca8d0b22e0ae8f4015`의 승인된 합성 호출은
+  정확히 **13회, 13 PASS**였다. 결과 Artifact `artifact_53ac26f4f5f74e9c8b19248d8c6d64c3` /
+  `rev_216868f31a144666a3ad03321ff66f66`의 `report.json`을 기존 원자적 V3 정책
+  설치기로 채택했다. 새 정책 SHA-256은
+  `a802c00c14c8ff2161b4d459b92ad614d4a71174b174b1476d511add9ed0e936`이다.
+- 두 protected Platform overlay를 정해진 노드에 적용해 Workflow Runner/maintenance와
+  Catalog를 기동했고 Catalog의 퇴역 경로 차단만 optional 처리했다. API/Web/HWPX/채팅
+  기존 PID 및 임베딩 pin은 그대로다. API READY를 재확인했다. 이전 실행기와 정책 원본은
+  해당 운영 전환의 root 전용 증거 디렉터리에 보존한다.
+- 이 시점의 증거는 실행기, 정책, 운영 기동까지다. 실제 수집 원본의 새 초안, 사진
+  연결 검토, 편집·PDF·재다운로드는 별도 업무상 검증이다. 기존 실패는 변경하지 않았다.
