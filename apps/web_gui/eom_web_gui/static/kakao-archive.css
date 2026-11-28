@@ -140,6 +140,9 @@
 .kakao-report-workspace .control-row { flex-wrap: wrap; }
 .kakao-report-group { margin-top: 12px; padding: 12px; border: 1px solid var(--eom-divider); border-radius: var(--eom-radius-card); }
 .kakao-report-group h4 { margin: 12px 0 6px; }
+.kakao-report-review { margin: 14px 0 0; border-top: 1px solid var(--eom-divider); padding-top: 12px; }
+.kakao-report-review fieldset { margin: 12px 0; min-width: 0; padding: 12px; border: 1px solid var(--eom-divider); }
+.kakao-report-review label { display: grid; gap: 4px; overflow-wrap: anywhere; }
 .kakao-report-message { margin-top: 8px; }
 .kakao-report-message p { margin: 4px 0 8px; white-space: pre-wrap; }
 .kakao-report-photo { margin: 8px 0; }

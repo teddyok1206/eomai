@@ -56,4 +56,12 @@ preset revision·hash의 모델 후보/PLATFORM/capacity만 재사용한다. 같
 `kakao_report_review_evidence.py`는 같은 해석에서 본문 없는 작은 immutable receipt를
 구성하고 실제 수락 원본의 행·발신 역할·사진 수신 근거와 다시 대조한다. 사용자 입력을
 실제 검토자·시각의 권한 근거로 사용하지 않는다.
-선택 검증만으로 정식 질문이 저장되거나 운영 기능이 열린 것은 아니다.
+Studio의 '검토하고 질문으로 저장'은 기존 API에서 `ADOPT`를 호출한다. 초안 별칭과
+수동 확인한 사진만 받고 Catalog가 불변 초안의 결과 해시를 채운다. 정식 저장·수정은 같은
+`KakaoQuestionService`가 소유한다. 최초 질문 Artifact에 receipt를, 수정·분할·병합의
+후속 Artifact에는 exact receipt 링크를 둔다. `kakao_question_review_store.py`로
+학생·정본·사진 근거를 재확인하고, 읽기/출력마다 질문별 해석을 구성한다. 받지 못했거나
+별도 보관된 사진은 임의로 채택하지 않는다. 미확정 시각은 UTC로 만들거나 FINAL 사유를
+제거하지 않는다. 기존 packet/export/renderer로만 PDF를 발행한다.
+격리 증거: `test_kakao_report_adoption_http.py`의 CSV와 사진 수락, 동시 저장,
+읽기·편집, 검토용 PDF 다운로드 및 재전송. 이 테스트는 운영 학생 PDF 성공 증거가 아니다.

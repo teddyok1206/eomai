@@ -1,10 +1,16 @@
 """Current-authorized UI projections of one student's immutable report draft."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from eom_catalog_contracts.kakao_report_evidence import ReportPhotoReference
 from eom_catalog_contracts.kakao_report_requests import KakaoReportBatchCreate
+from eom_catalog_contracts.kakao_report_review import KakaoReportGroupReview
 from eom_kakao_archive_contracts.report_workspace import (
+    ReportAdoptIntent,
+    ReportAdoptOutcome,
     ReportBatchOutcome,
     ReportBatchQuery,
     ReportCreateIntent,
@@ -24,6 +30,9 @@ from .artifacts import CatalogArtifactService, VerifiedArtifactMemberStream
 from .kakao_archive_authorization import KakaoArchiveError
 from .kakao_report_batch_execution import KakaoReportBatchExecution, OpenedKakaoReportDraft
 from .kakao_report_batch_service import KakaoReportBatchService
+
+if TYPE_CHECKING:
+    from .kakao_question_service import KakaoQuestionService
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,8 +120,11 @@ class KakaoReportWorkspace:
         batches: KakaoReportBatchService,
         execution: KakaoReportBatchExecution,
         artifacts: CatalogArtifactService,
+        *,
+        questions: KakaoQuestionService | None = None,
     ) -> None:
         self._batches, self._execution, self._artifacts = batches, execution, artifacts
+        self._questions = questions
 
     def execute(
         self, actor: ActorContext, intent: ReportIntent
@@ -131,6 +143,8 @@ class KakaoReportWorkspace:
             return ReportBatchOutcome(
                 batch=self._batches.get(actor, intent.source_binding_id, intent.batch_id)
             )
+        if isinstance(intent, ReportAdoptIntent):
+            return self._adopt(actor, intent)
         opened = self._execution.reopen_draft(
             actor, intent.source_binding_id, intent.batch_id, intent.child_id
         )
@@ -144,6 +158,41 @@ class KakaoReportWorkspace:
         if photo is None:
             raise KakaoArchiveError("KAKAO_REPORT_PHOTO_UNAVAILABLE")
         return self._open_photo(actor, opened, intent, photo)
+
+    def _adopt(self, actor: ActorContext, intent: ReportAdoptIntent) -> ReportAdoptOutcome:
+        if self._questions is None:
+            raise KakaoArchiveError("CATALOG_APPLICATION_UNAVAILABLE")
+        command = intent.command
+        opened = self._execution.reopen_draft(
+            actor, command.source_binding_id, command.batch_id, command.child_id
+        )
+        try:
+            review = KakaoReportGroupReview.model_validate(
+                {
+                    **command.model_dump(mode="json", exclude={"schema_version"}),
+                    "expected_result_sha256": opened.result.sha256,
+                }
+            )
+        except ValueError:
+            raise KakaoArchiveError("KAKAO_REPORT_REVIEW_SELECTION_INVALID") from None
+        result = self._questions.create_report_question(
+            actor,
+            review,
+            opened=opened,
+            authorize_draft=lambda: self._execution.reauthorize_draft(actor, opened),
+            idempotency_key=intent.idempotency_key,
+        )
+        question = result.question
+        return ReportAdoptOutcome(
+            source_binding_id=question.source_binding_id,
+            batch_id=command.batch_id,
+            child_id=command.child_id,
+            group_ordinal=command.group_ordinal,
+            room_id=question.room_id,
+            question_id=question.question_id,
+            question_revision_id=question.question_revision_id,
+            replayed=result.replayed,
+        )
 
     def _open_photo(
         self,

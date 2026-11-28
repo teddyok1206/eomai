@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/catalog-kakao-report-workspace-v2/2.0",
+  "oneOf": [
+    {"$ref": "eom://schemas/kakao-archive/catalog-kakao-report-workspace-v1/1.0"},
+    {"$ref": "#/$defs/adoptRequest"},
+    {"$ref": "#/$defs/adoptSuccess"},
+    {"$ref": "#/$defs/adoptFailure"}
+  ],
+  "$defs": {
+    "requestId": {"$ref": "eom://schemas/kakao-archive/catalog-kakao-report-workspace-v1/1.0#/$defs/request/properties/request_id"},
+    "operation": {"const": "KAKAO_REPORT_WORKSPACE"},
+    "bindingId": {"$ref": "eom://schemas/kakao-archive/catalog-kakao-report-workspace-v1/1.0#/$defs/draftQuery/properties/source_binding_id"},
+    "batchId": {"$ref": "eom://schemas/kakao-archive/catalog-kakao-report-workspace-v1/1.0#/$defs/draftQuery/properties/batch_id"},
+    "childId": {"$ref": "eom://schemas/kakao-archive/catalog-kakao-report-workspace-v1/1.0#/$defs/draftQuery/properties/child_id"},
+    "ordinal": {"type": "integer", "minimum": 1, "maximum": 160},
+    "messageKey": {"type": "string", "pattern": "^M[0-9]{4}$"},
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {"const": "kakao-report-adoption/1.0"},
+        "source_binding_id": {"$ref": "#/$defs/bindingId"},
+        "batch_id": {"$ref": "#/$defs/batchId"},
+        "child_id": {"$ref": "#/$defs/childId"},
+        "group_ordinal": {"$ref": "#/$defs/ordinal"},
+        "student_message_keys": {"type": "array", "minItems": 1, "maxItems": 320, "uniqueItems": true, "items": {"$ref": "#/$defs/messageKey"}},
+        "reply_message_keys": {"type": "array", "maxItems": 320, "uniqueItems": true, "items": {"$ref": "#/$defs/messageKey"}},
+        "confirmed_photos": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "photo_key": {"type": "string", "pattern": "^P[0-9]{4}$"},
+              "message_key": {"$ref": "#/$defs/messageKey"}
+            },
+            "required": ["photo_key", "message_key"]
+          }
+        }
+      },
+      "required": ["schema_version", "source_binding_id", "batch_id", "child_id", "group_ordinal", "student_message_keys", "reply_message_keys", "confirmed_photos"]
+    },
+    "adoptRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operation": {"$ref": "#/$defs/operation"},
+        "request_id": {"$ref": "#/$defs/requestId"},
+        "actor_id": {"$ref": "eom://schemas/kakao-archive/catalog-kakao-report-workspace-v1/1.0#/$defs/request/properties/actor_id"},
+        "session_id": {"$ref": "eom://schemas/kakao-archive/catalog-kakao-report-workspace-v1/1.0#/$defs/request/properties/session_id"},
+        "authentication_time": {"$ref": "eom://schemas/kakao-archive/catalog-kakao-report-workspace-v1/1.0#/$defs/request/properties/authentication_time"},
+        "intent": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": {"const": "ADOPT"},
+            "command": {"$ref": "#/$defs/command"},
+            "idempotency_key": {"$ref": "eom://schemas/kakao-archive/catalog-kakao-report-workspace-v1/1.0#/$defs/create/properties/idempotency_key"}
+          },
+          "required": ["action", "command", "idempotency_key"]
+        }
+      },
+      "required": ["operation", "request_id", "actor_id", "session_id", "authentication_time", "intent"]
+    },
+    "adoptSuccess": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operation": {"$ref": "#/$defs/operation"},
+        "request_id": {"$ref": "#/$defs/requestId"},
+        "status": {"const": "OK"},
+        "outcome": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": {"const": "ADOPT"},
+            "source_binding_id": {"$ref": "#/$defs/bindingId"},
+            "batch_id": {"$ref": "#/$defs/batchId"},
+            "child_id": {"$ref": "#/$defs/childId"},
+            "group_ordinal": {"$ref": "#/$defs/ordinal"},
+            "room_id": {"type": "string", "pattern": "^kakaoroom_[0-9a-f]{32}$"},
+            "question_id": {"type": "string", "pattern": "^kakaoquestion_[0-9a-f]{32}$"},
+            "question_revision_id": {"type": "string", "pattern": "^kakaoquestionrev_[0-9a-f]{32}$"},
+            "replayed": {"type": "boolean"}
+          },
+          "required": ["action", "source_binding_id", "batch_id", "child_id", "group_ordinal", "room_id", "question_id", "question_revision_id", "replayed"]
+        }
+      },
+      "required": ["operation", "request_id", "status", "outcome"]
+    },
+    "adoptFailure": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operation": {"$ref": "#/$defs/operation"},
+        "request_id": {"$ref": "#/$defs/requestId"},
+        "status": {"const": "ERROR"},
+        "error_code": {"enum": [
+          "KAKAO_ARCHIVE_CANDIDATE_ALREADY_REGISTERED", "KAKAO_ARCHIVE_PRECONDITION_FAILED",
+          "KAKAO_REPORT_REVIEW_SELECTION_INVALID", "KAKAO_REPORT_REVIEW_SOURCE_MISMATCH",
+          "KAKAO_ARCHIVE_SOURCE_REFERENCE_INVALID", "KAKAO_ARCHIVE_ADMISSION_EVIDENCE_INVALID"
+        ]}
+      },
+      "required": ["operation", "request_id", "status", "error_code"]
+    }
+  }
+}

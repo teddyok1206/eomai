@@ -15,7 +15,7 @@ const ready = {
   children:[{student_id:students[1],child_id:id("kakaoreportchild", "2"),ordinal:1,state:"DRAFT_READY"},
             {student_id:students[0],child_id:id("kakaoreportchild"),ordinal:2,state:"DRAFT_READY"}],
 };
-const sends = [], reads = [];
+const sends = [], reads = [], adoptions = [], openings = [];
 let release;
 async function api(path, options = {}) {
   const {body, headers} = options;
@@ -24,6 +24,13 @@ async function api(path, options = {}) {
     sends.push({body, key:headers["Idempotency-Key"]});
     if (sends.length === 1) throw new Error("simulated response loss after acceptance");
     return {action:"BATCH",batch:ready};
+  }
+  if (path === "/kakao-archive/reports/adopt") {
+    adoptions.push({body, key:headers["Idempotency-Key"]});
+    if (adoptions.length === 1) throw new Error("simulated response loss after saving question");
+    return {action:"ADOPT",source_binding_id:body.source_binding_id,batch_id:body.batch_id,
+      child_id:body.child_id,group_ordinal:body.group_ordinal,replayed:true,
+      room_id:id("kakaoroom"),question_id:id("kakaoquestion"),question_revision_id:id("kakaoquestionrev")};
   }
   if (path !== "/kakao-archive/reports/query" || body.source_binding_id !== binding) throw new Error("unexpected request");
   if (body.action === "LIST") return {action:"LIST",source_binding_id:binding,items:sends.length ? [ready] : [],next_cursor:null};
@@ -38,9 +45,10 @@ async function api(path, options = {}) {
     photos:first ? [{key:"P0001",relationship:"SUGGESTED",message_key:"M0001"},{key:"U0001",relationship:"UNLINKED",message_key:null}] : [],
   };
 }
-const controller = createKakaoReports({document,api,explainError:()=>"다시 확인",schedule:setTimeout,unschedule:clearTimeout,pollMilliseconds:5});
+const controller = createKakaoReports({document,api,explainError:()=>"다시 확인",schedule:setTimeout,unschedule:clearTimeout,pollMilliseconds:5,
+  onOpenQuestion:saved=>openings.push(saved)});
 controller.install(document.querySelector("main")); controller.setContext("owner",binding,true); controller.setVisible(true);
-window.fixture = {controller,sends,reads,release:()=>release?.()};
+window.fixture = {controller,sends,reads,adoptions,openings,release:()=>release?.()};
 `;
 
 const browser = await chromium.launch({headless: true});
@@ -89,6 +97,20 @@ try {
   await draft.locator("details[open]").getByRole("button", {name: "사진 보기", exact: true}).click();
   await page.waitForFunction(() => [...document.querySelectorAll("main img")].filter(image => image.naturalWidth > 0).length === 2);
   assert.equal(images.length, 2); assert.match(images[1], /\/kakaoreportchild_2{32}\/photos\/U0001$/);
+  await draft.getByText("검토하고 질문으로 저장", {exact: true}).click();
+  await draft.getByText("사진 1 · 연결 제안", {exact: true}).click();
+  const target = draft.getByLabel("사진 1 넣을 위치");
+  assert.equal(await target.inputValue(), "");
+  assert.equal(await draft.getByLabel("사진 2 넣을 위치").count(), 0, "out-of-scope image selectable");
+  await target.selectOption("M0001");
+  await draft.getByRole("button", {name: "검토한 질문으로 저장", exact: true}).click();
+  await draft.getByText("저장 결과를 확인하지 못했습니다.", {exact:false}).waitFor();
+  await draft.getByRole("button", {name: "검토한 질문으로 저장", exact: true}).click();
+  await draft.getByRole("button", {name: "저장한 질문 열기", exact: true}).click();
+  const {adoptions, openings} = await page.evaluate(() => ({adoptions:fixture.adoptions,openings:fixture.openings}));
+  assert.equal(adoptions.length, 2); assert.deepEqual(adoptions[0], adoptions[1]);
+  assert.deepEqual(adoptions[0].body.confirmed_photos, [{photo_key:"P0001", message_key:"M0001"}]);
+  assert.equal(openings.length, 1); assert.equal(openings[0].action, "ADOPT");
   await drafts.last().click();
   await page.getByText("다른 학생만의 질문", {exact: true}).waitFor();
   await page.getByText("이 초안에서 열 수 있는 보관 사진이 없습니다.", {exact: true}).waitFor();

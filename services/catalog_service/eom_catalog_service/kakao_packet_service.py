@@ -222,9 +222,7 @@ class KakaoPacketService:
                 lock=True,
             )
             self._sources.validate_question_source_metadata(session, actor, selection.sources)
-            validate_source_pointer_metadata_batch(
-                session, tuple(item.stored.manifest for item in selection.questions)
-            )
+            validate_source_pointer_metadata_batch(session, selection.artifact_references)
             intent = session.get(KakaoPacketCommandRecord, reserved.command_id)
             if (
                 intent is None
@@ -305,9 +303,7 @@ class KakaoPacketService:
             ):
                 raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
             self._manifest_metadata(session, pointer, publication.publication_job_id)
-            validate_source_pointer_metadata_batch(
-                session, tuple(item.stored.manifest for item in selection.questions)
-            )
+            validate_source_pointer_metadata_batch(session, selection.artifact_references)
             if intent.state == "COMPLETED":
                 row = session.get(KakaoPacketRevisionRecord, reserved.revision_id)
                 if row is None or _view(row).manifest != pointer:
@@ -490,7 +486,9 @@ class KakaoPacketService:
                 session, actor, binding_id, PermissionKey.KAKAO_ARCHIVE_READ, lock=False
             )
             self._sources.validate_question_source_metadata(session, actor, selected.sources)
-            validate_source_pointer_metadata_batch(session, (accepted.stored.manifest,))
+            validate_source_pointer_metadata_batch(
+                session, (accepted.stored.manifest, *selected.artifact_references)
+            )
         return accepted, selected
 
     def list_packets(

@@ -80,6 +80,26 @@ def resolve_optional_kakao_json_sibling(
     if row is None:
         raise KakaoArchiveError("KAKAO_ARCHIVE_ADMISSION_EVIDENCE_INVALID")
     logical, revision, status = row
+    pointer = kakao_json_sibling_pointer(
+        primary, revision, member_path=member_path, schema_ref=schema_ref
+    )
+    _validate_metadata(logical, revision, status, [primary, pointer] if pointer else [primary])
+    return pointer
+
+
+def kakao_json_sibling_pointer(
+    primary: ArtifactMemberPointer,
+    revision: ArtifactRevisionRecord,
+    *,
+    member_path: str,
+    schema_ref: str,
+) -> ArtifactMemberPointer | None:
+    """Extract a sibling from an already loaded exact Artifact manifest, without DB I/O."""
+    if (revision.logical_artifact_id, revision.revision_id) != (
+        primary.artifact_id,
+        primary.artifact_revision_id,
+    ):
+        raise KakaoArchiveError("KAKAO_ARCHIVE_ADMISSION_EVIDENCE_INVALID")
     entries = revision.manifest.get("files") if isinstance(revision.manifest, dict) else None
     if not isinstance(entries, list):
         raise KakaoArchiveError("KAKAO_ARCHIVE_ADMISSION_EVIDENCE_INVALID")
@@ -89,9 +109,13 @@ def resolve_optional_kakao_json_sibling(
         if isinstance(entry, dict) and entry.get("file_name") == member_path
     ]
     if not matches:
-        _validate_metadata(logical, revision, status, [primary])
         return None
-    if len(matches) != 1 or not isinstance(digest := matches[0].get("sha256"), str):
+    if (
+        len(matches) != 1
+        or not isinstance(digest := matches[0].get("sha256"), str)
+        or matches[0].get("schema_ref") != schema_ref
+        or matches[0].get("media_type") != "application/json"
+    ):
         raise KakaoArchiveError("KAKAO_ARCHIVE_ADMISSION_EVIDENCE_INVALID")
     try:
         pointer = ArtifactMemberPointer(
@@ -104,7 +128,6 @@ def resolve_optional_kakao_json_sibling(
         )
     except ValueError:
         raise KakaoArchiveError("KAKAO_ARCHIVE_ADMISSION_EVIDENCE_INVALID") from None
-    _validate_metadata(logical, revision, status, [primary, pointer])
     return pointer
 
 

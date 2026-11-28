@@ -4,6 +4,8 @@ from collections.abc import Callable
 from typing import Annotated
 
 from eom_kakao_archive_contracts.report_workspace import (
+    ReportAdoptInput,
+    ReportAdoptIntent,
     ReportCreateInput,
     ReportCreateIntent,
     ReportPhotoQuery,
@@ -35,6 +37,19 @@ def install_kakao_report_routes(
         response: Response, body: ReportQuery, session: Annotated[WebSession, Depends(require_csrf)]
     ) -> dict[str, object]:
         outcome = await gateway.kakao_report(session, body)
+        response.headers["Cache-Control"] = "no-store"
+        return outcome.model_dump(mode="json")
+
+    @app.post(prefix + "/adopt", status_code=201)
+    async def adopt(
+        response: Response,
+        body: ReportAdoptInput,
+        session: Annotated[WebSession, Depends(require_csrf)],
+        idempotency_key: Annotated[StudioIdempotencyKey, Header(alias="Idempotency-Key")],
+    ) -> dict[str, object]:
+        outcome = await gateway.kakao_report(
+            session, ReportAdoptIntent(command=body, idempotency_key=idempotency_key)
+        )
         response.headers["Cache-Control"] = "no-store"
         return outcome.model_dump(mode="json")
 

@@ -415,11 +415,11 @@ from eom_catalog_contracts.registered_item_variation_source import (
 )
 from eom_item_registry import RegistryError, RegistryErrorCode
 from eom_kakao_archive_contracts.report_workspace import (
-    ReportCreateIntent,
+    ReportDocumentIntent,
+    ReportDocumentOutcome,
+    ReportOutcome,
     ReportPhotoDescriptor,
     ReportPhotoQuery,
-    ReportQuery,
-    ReportQueryOutcome,
     parse_report_outcome,
 )
 from eom_kakao_archive_contracts.supervised_view import KakaoSupervisedCommand, KakaoSupervisedView
@@ -794,8 +794,8 @@ class CatalogApplicationClient:
         raise CatalogApplicationClientError(reply.error_code, "Private roster request failed")
 
     def kakao_report(
-        self, intent: ReportQuery | ReportCreateIntent, *, actor: ActorContext
-    ) -> ReportQueryOutcome:
+        self, intent: ReportDocumentIntent, *, actor: ActorContext
+    ) -> ReportDocumentOutcome:
         try:
             frame = KakaoReportRequest.model_validate(
                 {**self._kakao_identity(actor), "intent": intent}
@@ -815,7 +815,7 @@ class CatalogApplicationClient:
     @staticmethod
     def _kakao_report_outcome(
         request: KakaoReportRequest, value: dict[str, object]
-    ) -> ReportQueryOutcome | ReportPhotoDescriptor:
+    ) -> ReportOutcome:
         reply = parse_report_reply(value)
         if reply.request_id != request.request_id:
             raise ValueError("different report request")

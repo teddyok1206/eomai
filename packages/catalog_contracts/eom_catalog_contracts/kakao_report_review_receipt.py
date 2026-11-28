@@ -23,7 +23,26 @@ from .validation import validate_contract
 
 REPORT_REVIEW_RECEIPT_REF = "eom://schemas/kakao-archive/report-review-receipt-v1/1.0"
 REPORT_REVIEW_RECEIPT_MEMBER = "report-review.json"
+REPORT_REVIEW_LINKS_REF = "eom://schemas/kakao-archive/report-review-links-v1/1.0"
+REPORT_REVIEW_LINKS_MEMBER = "report-review-links.json"
 _INVALID = "KAKAO_REPORT_REVIEW_RECEIPT_INVALID"
+
+
+class KakaoReportReviewLinks(FrozenModel):
+    schema_version: Literal["kakao-report-review-links/1.0"] = "kakao-report-review-links/1.0"
+    receipts: tuple[ArtifactMemberPointer, ...] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def exact_unique_revisions(self) -> Self:
+        try:
+            validate_contract("kakao-report-review-links-v1", self.model_dump(mode="json"))
+        except SchemaValidationError:
+            raise ValueError(_INVALID) from None
+        if len({(pin.artifact_id, pin.artifact_revision_id) for pin in self.receipts}) != len(
+            self.receipts
+        ):
+            raise ValueError(_INVALID)
+        return self
 
 
 class KakaoReportReviewedMessage(FrozenModel):

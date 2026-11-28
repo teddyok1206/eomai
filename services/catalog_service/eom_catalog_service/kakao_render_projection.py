@@ -127,6 +127,7 @@ def resolve_kakao_render_selection(
                 source_index[reference.normalization_revision_id]
                 for reference in item.question.sources
             ),
+            item.review,
         )
     return ResolvedKakaoRenderSelection(packet, subset, ordered, MappingProxyType(source_index))
 
@@ -198,7 +199,9 @@ def project_kakao_student_render(
             if block.role == "staff" and not packet.include_replies:
                 continue
             if isinstance(block, KakaoQuestionText):
-                value = resolve_question_text(block, source_index[block.normalization_revision_id])
+                value = resolve_question_text(
+                    block, source_index[block.normalization_revision_id], item.review
+                )
                 text.append(
                     RenderText(
                         span_id=block.block_id,

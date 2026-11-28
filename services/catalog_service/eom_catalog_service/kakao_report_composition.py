@@ -10,6 +10,7 @@ from sqlalchemy import Engine
 
 if TYPE_CHECKING:
     from .kakao_collection_attempt_service import KakaoCollectionAttemptService
+    from .kakao_question_service import KakaoQuestionService
     from .kakao_report_authorization import CatalogKakaoReportAuthorizationService
     from .kakao_report_batch_execution import KakaoReportBatchExecution
     from .kakao_report_workspace import KakaoReportWorkspace
@@ -28,6 +29,7 @@ def build_configured_kakao_reports(
     mode: str,
     source_commit: str | None,
     collection_attempts: KakaoCollectionAttemptService | None,
+    questions: KakaoQuestionService | None = None,
 ) -> KakaoReportApplication | None:
     if mode == "DISABLED":
         return None
@@ -66,7 +68,7 @@ def build_configured_kakao_reports(
         batches, inputs, artifacts, KakaoReportWorkflowAdapter(scopes)
     )
     return KakaoReportApplication(
-        KakaoReportWorkspace(batches, execution, artifacts),
+        KakaoReportWorkspace(batches, execution, artifacts, questions=questions),
         execution,
         CatalogKakaoReportAuthorizationService(scopes),
     )

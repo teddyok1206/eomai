@@ -392,6 +392,7 @@ def serve() -> int:
                 mode=os.environ.get("EOM_KAKAO_REPORT_MODE", "DISABLED"),
                 source_commit=os.environ.get("EOM_RUNTIME_SOURCE_COMMIT"),
                 collection_attempts=collection_attempts,
+                questions=questions.questions,
             )
         except ValueError:
             print("KAKAO_REPORT_CONFIGURATION_INVALID", flush=True)

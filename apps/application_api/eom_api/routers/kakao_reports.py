@@ -6,6 +6,9 @@ from typing import Annotated
 
 from eom_api_contracts import SingleResponse
 from eom_kakao_archive_contracts.report_workspace import (
+    ReportAdoptInput,
+    ReportAdoptIntent,
+    ReportAdoptOutcome,
     ReportBatchOutcome,
     ReportCreateInput,
     ReportCreateIntent,
@@ -42,6 +45,12 @@ _STATUS = {
     "KAKAO_ARCHIVE_ROOM_RETIRED": 409,
     "KAKAO_REPORT_DRAFT_NOT_READY": 409,
     "KAKAO_REPORT_SOURCE_SCOPE_CHANGED": 409,
+    "KAKAO_ARCHIVE_CANDIDATE_ALREADY_REGISTERED": 409,
+    "KAKAO_ARCHIVE_PRECONDITION_FAILED": 409,
+    "KAKAO_REPORT_REVIEW_SELECTION_INVALID": 422,
+    "KAKAO_REPORT_REVIEW_SOURCE_MISMATCH": 409,
+    "KAKAO_ARCHIVE_SOURCE_REFERENCE_INVALID": 409,
+    "KAKAO_ARCHIVE_ADMISSION_EVIDENCE_INVALID": 409,
     "CATALOG_APPLICATION_UNAVAILABLE": 503,
 }
 
@@ -93,6 +102,28 @@ def create_report(
     with _boundary():
         result = request.app.state.services.catalog_application.kakao_report(
             ReportCreateIntent(command=body, idempotency_key=idempotency_key),
+            actor=request.state.request_context.actor(),
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return one(request, result)
+
+
+@router.post(
+    "/adopt",
+    response_model=SingleResponse[ReportAdoptOutcome],
+    status_code=201,
+    operation_id="kakao_report_adopt",
+)
+def adopt_report_question(
+    request: Request,
+    response: Response,
+    body: ReportAdoptInput,
+    authentication: Auth,
+    idempotency_key: IdempotencyKey,
+) -> SingleResponse[ReportAdoptOutcome]:
+    with _boundary():
+        result = request.app.state.services.catalog_application.kakao_report(
+            ReportAdoptIntent(command=body, idempotency_key=idempotency_key),
             actor=request.state.request_context.actor(),
         )
     response.headers["Cache-Control"] = "no-store"

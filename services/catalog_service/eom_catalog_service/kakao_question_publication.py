@@ -17,6 +17,14 @@ from eom_catalog_contracts.kakao_question import (
     KakaoQuestionManifest,
     KakaoQuestionPacket,
 )
+from eom_catalog_contracts.kakao_report_review_receipt import (
+    REPORT_REVIEW_LINKS_MEMBER,
+    REPORT_REVIEW_LINKS_REF,
+    REPORT_REVIEW_RECEIPT_MEMBER,
+    REPORT_REVIEW_RECEIPT_REF,
+    KakaoReportReviewLinks,
+    KakaoReportReviewReceipt,
+)
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_protocol.artifact_members import ArtifactMemberPointer
 
@@ -27,15 +35,22 @@ from eom_catalog_service.kakao_question_editing import (
     build_question_packet,
     validate_question_sources,
 )
+from eom_catalog_service.kakao_question_review_facts import (
+    NO_QUESTION_REVIEW,
+    KakaoQuestionReviewFacts,
+)
 
 PACKET_REF = "eom://schemas/kakao-archive/question-packet-v1/1.0"
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+MAX_REVIEW_MEMBER_BYTES = 256 * 1024
+type ReviewMember = KakaoReportReviewReceipt | KakaoReportReviewLinks
 
 
 @dataclass(frozen=True, slots=True)
 class KakaoQuestionPublication:
     published: PublishedKakaoQuestion
     publication_job_id: str
+    review_member: ArtifactMemberPointer | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,16 +66,29 @@ def publish_kakao_question(
     question: KakaoQuestionManifest,
     sources: tuple[ResolvedKakaoQuestionSource, ...],
     authorize: Callable[[], None],
+    review: KakaoQuestionReviewFacts = NO_QUESTION_REVIEW,
+    review_member: ReviewMember | None = None,
 ) -> KakaoQuestionPublication:
     authorize()
     question = KakaoQuestionManifest.model_validate(question.model_dump(mode="json"))
-    validate_question_sources(question, sources)
-    pointer, job_id = _publish_manifest(
+    if (review_member is not None) != bool(review.roles):
+        raise ValueError("KAKAO_ARCHIVE_REVIEW_EVIDENCE_CONFLICT")
+    if isinstance(review_member, KakaoReportReviewReceipt) and (
+        question.previous_revision_id is not None
+        or question.created_at != review_member.reviewed_at
+        or question.created_by != review_member.reviewed_by
+    ):
+        raise ValueError("KAKAO_ARCHIVE_REVIEW_EVIDENCE_CONFLICT")
+    validate_question_sources(question, sources, review)
+    pointer, job_id, sibling = _publish_manifest(
         artifacts,
         value=question,
         authorize=authorize,
+        review_member=review_member,
     )
-    return KakaoQuestionPublication(PublishedKakaoQuestion(question, pointer), job_id)
+    return KakaoQuestionPublication(
+        PublishedKakaoQuestion(question, pointer, review), job_id, sibling
+    )
 
 
 def publish_kakao_packet(
@@ -96,7 +124,7 @@ def publish_kakao_packet(
     )
     if packet != rebuilt:
         raise ValueError("KAKAO_ARCHIVE_PACKET_MANIFEST_MISMATCH")
-    pointer, job_id = _publish_manifest(artifacts, value=packet, authorize=authorize)
+    pointer, job_id, _ = _publish_manifest(artifacts, value=packet, authorize=authorize)
     return KakaoPacketPublication(packet, pointer, job_id)
 
 
@@ -105,7 +133,8 @@ def _publish_manifest(
     *,
     value: KakaoQuestionManifest | KakaoQuestionPacket,
     authorize: Callable[[], None],
-) -> tuple[ArtifactMemberPointer, str]:
+    review_member: ReviewMember | None = None,
+) -> tuple[ArtifactMemberPointer, str, ArtifactMemberPointer | None]:
     if isinstance(value, KakaoQuestionManifest):
         kind, schema, member = "question", QUESTION_REF, "question.json"
         logical_id, revision_id = value.question_id, value.question_revision_id
@@ -126,9 +155,35 @@ def _publish_manifest(
         path = Path(folder) / member
         with path.open("xb") as stream:
             stream.write(payload)
+        files = {member: path}
+        hashes = {member: digest}
+        descriptors = {member: {"schema_ref": schema, "media_type": "application/json"}}
+        extra_request: dict[str, object] = {}
+        review_name = None
+        if review_member is not None:
+            if isinstance(review_member, KakaoReportReviewReceipt):
+                review_name, review_schema = REPORT_REVIEW_RECEIPT_MEMBER, REPORT_REVIEW_RECEIPT_REF
+            else:
+                review_name, review_schema = REPORT_REVIEW_LINKS_MEMBER, REPORT_REVIEW_LINKS_REF
+            body = canonical_json_bytes(review_member.model_dump(mode="json"))
+            if len(body) > MAX_REVIEW_MEMBER_BYTES:
+                raise ValueError("KAKAO_ARCHIVE_MANIFEST_TOO_LARGE")
+            sidecar = Path(folder) / review_name
+            with sidecar.open("xb") as stream:
+                stream.write(body)
+            files[review_name] = sidecar
+            hashes[review_name] = sha256_bytes(body)
+            descriptors[review_name] = {
+                "schema_ref": review_schema,
+                "media_type": "application/json",
+            }
+            extra_request = {
+                "report_review_member": review_name,
+                "report_review_sha256": hashes[review_name],
+            }
         authorize()
         artifact = artifacts.commit_file_set(
-            files={member: path},
+            files=files,
             primary_file=member,
             artifact_type=artifact_type,
             idempotency_key=f"kakao:{kind}:{value.source_binding_id}:{revision_id}",
@@ -138,10 +193,11 @@ def _publish_manifest(
                 "revision_id": revision_id,
                 "schema_ref": schema,
                 "manifest_sha256": digest,
+                **extra_request,
             },
             result={"manifest_sha256": digest, "selection_count": count},
-            file_metadata={member: {"schema_ref": schema, "media_type": "application/json"}},
-            expected_file_sha256={member: digest},
+            file_metadata=descriptors,
+            expected_file_sha256=hashes,
         )
         if artifact.content_hash != digest or artifact.content_bytes != len(payload):
             raise ValueError("KAKAO_ARCHIVE_PUBLICATION_MISMATCH")
@@ -154,4 +210,16 @@ def _publish_manifest(
             sha256=digest,
         )
         authorize()
-        return pointer, artifact.job_id
+        sibling = (
+            ArtifactMemberPointer(
+                artifact_id=artifact.artifact_id,
+                artifact_revision_id=artifact.revision_id,
+                member_path=review_name,
+                schema_ref=descriptors[review_name]["schema_ref"],
+                media_type="application/json",
+                sha256=hashes[review_name],
+            )
+            if review_name is not None
+            else None
+        )
+        return pointer, artifact.job_id, sibling

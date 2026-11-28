@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 
-REPOSITORY_ROOT="/home/eom/EOM"
+REPOSITORY_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 PYTHON="/srv/eom/conda/envs/eom-api/bin/python"
 
 fail() {
@@ -130,6 +130,7 @@ PY
 cd "${REPOSITORY_ROOT}"
 if [[ "${action}" == "kakao-tests" ]]; then
   export PYTHONPATH="${PYTHONPATH}:${REPOSITORY_ROOT}/packages/kakao_archive_contracts:${REPOSITORY_ROOT}/apps/web_gui"
+  export PYTHONPATH="${PYTHONPATH}:${REPOSITORY_ROOT}/services/kakao_archive_collector:${REPOSITORY_ROOT}/services/kakao_archive_worker"
   export EOM_RUN_INTEGRATION=1 EOM_API_TEST_STATE="${state_directory}"
   export EOM_RUN_API_INTEGRATION=1 EOM_EXTERNAL_ITEM_TEST_STATE="${state_directory}"
   "${PYTHON}" -m alembic upgrade head
@@ -166,6 +167,7 @@ if [[ "${action}" == "kakao-tests" ]]; then
     tests/integration/test_kakao_study_storage.py \
     tests/integration/test_kakao_study_export_storage.py \
     tests/integration/test_kakao_study_delivery_http.py \
+    tests/integration/test_kakao_report_adoption_http.py \
     tests/integration/test_control_plane_persistence.py::test_alembic_head_matches_composed_sqlalchemy_metadata
   exit 0
 fi

@@ -16,11 +16,12 @@ from urllib.parse import quote
 
 import httpx
 from eom_kakao_archive_contracts.report_workspace import (
+    ReportAdoptIntent,
     ReportCreateIntent,
+    ReportDocumentIntent,
+    ReportDocumentOutcome,
     ReportPhotoDescriptor,
     ReportPhotoQuery,
-    ReportQuery,
-    ReportQueryOutcome,
     parse_report_outcome,
 )
 from eom_kakao_archive_contracts.supervised_view import (
@@ -842,8 +843,8 @@ class ApplicationGateway(Protocol):
     ) -> RosterOutcome: ...
 
     async def kakao_report(
-        self, session: WebSession, intent: ReportQuery | ReportCreateIntent
-    ) -> ReportQueryOutcome: ...
+        self, session: WebSession, intent: ReportDocumentIntent
+    ) -> ReportDocumentOutcome: ...
 
     async def kakao_report_photo(
         self, session: WebSession, intent: ReportPhotoQuery
@@ -3043,14 +3044,14 @@ class HttpApplicationGateway:
         )
 
     async def kakao_report(
-        self, session: WebSession, intent: ReportQuery | ReportCreateIntent
-    ) -> ReportQueryOutcome:
+        self, session: WebSession, intent: ReportDocumentIntent
+    ) -> ReportDocumentOutcome:
         prefix = "/api/v1/kakao-archive/reports"
-        if isinstance(intent, ReportCreateIntent):
+        if isinstance(intent, (ReportCreateIntent, ReportAdoptIntent)):
             response = await self._authorized(
                 session,
                 "POST",
-                prefix,
+                prefix + ("/adopt" if isinstance(intent, ReportAdoptIntent) else ""),
                 json=intent.command.model_dump(mode="json"),
                 headers={"Idempotency-Key": intent.idempotency_key},
                 timeout=130.0,

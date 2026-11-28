@@ -47,7 +47,14 @@ from eom_catalog_contracts.validation import validate_contract
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_protocol.artifact_members import ArtifactMemberPointer
 
+from eom_catalog_service.kakao_question_review_facts import (
+    ConfirmedQuestionPhoto,
+    KakaoQuestionReviewFacts,
+    KakaoReviewedSourceRow,
+)
 from eom_catalog_service.kakao_question_rules import build_question_candidates
+
+_NO_REVIEW = KakaoQuestionReviewFacts()
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +119,10 @@ class ResolvedKakaoQuestionSource:
                 }
             ),
         )
+        if self.normalization.source_order == "unknown":
+            object.__setattr__(self, "unresolved_rows", tuple(rows))
+            object.__setattr__(self, "candidates", MappingProxyType({}))
+            return
         candidates = build_question_candidates(self.normalization)
         object.__setattr__(self, "unresolved_rows", candidates.unresolved_rows)
         object.__setattr__(
@@ -135,6 +146,7 @@ class ResolvedKakaoQuestionSource:
 class PublishedKakaoQuestion:
     question: KakaoQuestionManifest
     pointer: ArtifactMemberPointer
+    review: KakaoQuestionReviewFacts = _NO_REVIEW
 
     def __post_init__(self) -> None:
         if self.pointer.schema_ref != QUESTION_REF or self.pointer.media_type != "application/json":
@@ -244,8 +256,24 @@ def _contexts(
     return result
 
 
+def _reviewed_role(
+    source: ResolvedKakaoQuestionSource, row: int, review: KakaoQuestionReviewFacts
+) -> str | None:
+    material = source.messages[row]
+    confirmation = review.roles.get((source.normalization.normalization_revision_id, row))
+    if confirmation is not None:
+        if material.role not in {"unknown", confirmation}:
+            raise ValueError("KAKAO_ARCHIVE_REVIEW_EVIDENCE_CONFLICT")
+        return confirmation
+    if source.normalization.source_order == "unknown":
+        return None
+    return material.role
+
+
 def _validate_blocks(
-    blocks: tuple[KakaoQuestionBlock, ...], sources: Mapping[str, ResolvedKakaoQuestionSource]
+    blocks: tuple[KakaoQuestionBlock, ...],
+    sources: Mapping[str, ResolvedKakaoQuestionSource],
+    review: KakaoQuestionReviewFacts = _NO_REVIEW,
 ) -> None:
     spans: dict[tuple[str, str], list[tuple[int, int]]] = {}
     occurrence_normalizations: dict[str, str] = {}
@@ -263,7 +291,7 @@ def _validate_blocks(
             source is None
             or message is None
             or source.occurrence_ids[block.row_ordinal] != block.source_occurrence_id
-            or message.role != block.role
+            or _reviewed_role(source, block.row_ordinal, review) != block.role
             or message.sent_at_utc != block.sent_at_utc
         ):
             raise ValueError("KAKAO_ARCHIVE_BLOCK_SOURCE_MISMATCH")
@@ -276,6 +304,25 @@ def _validate_blocks(
             ).append((block.start_codepoint, block.end_codepoint))
         else:
             observed = source.observations.get(block.attachment_id)
+            confirmed = review.photos.get((block.normalization_revision_id, block.attachment_id))
+            if confirmed is not None:
+                if observed is not None or (
+                    block.row_ordinal,
+                    block.attachment_revision_id,
+                    block.availability,
+                    block.association,
+                    block.source_pointer,
+                    block.source_quality,
+                ) != (
+                    confirmed.row_ordinal,
+                    confirmed.attachment_revision_id,
+                    "available",
+                    "MANUAL_CONFIRMED",
+                    confirmed.pointer,
+                    "BEST_AVAILABLE",
+                ):
+                    raise ValueError("KAKAO_ARCHIVE_ATTACHMENT_SOURCE_MISMATCH")
+                continue
             attachment = observed[1] if observed and observed[0] == block.row_ordinal else None
             if attachment is None or (
                 attachment.attachment_revision_id != block.attachment_revision_id
@@ -298,20 +345,29 @@ def _validate_blocks(
 
 
 def validate_question_sources(
-    question: KakaoQuestionManifest, sources: tuple[ResolvedKakaoQuestionSource, ...]
+    question: KakaoQuestionManifest,
+    sources: tuple[ResolvedKakaoQuestionSource, ...],
+    review: KakaoQuestionReviewFacts = _NO_REVIEW,
 ) -> None:
     """Validate exact content before publication; current ACL/mapping stays with the owner."""
     contexts = _contexts(question, sources)
-    _validate_blocks(question.ordered_blocks, contexts)
+    _validate_blocks(question.ordered_blocks, contexts, review)
     if question.review_reasons != _reasons(
-        question.ordered_blocks, contexts, boundary_uncertain=question.boundary_uncertain
+        question.ordered_blocks,
+        contexts,
+        boundary_uncertain=question.boundary_uncertain,
+        review=review,
     ):
         raise ValueError("KAKAO_ARCHIVE_REVIEW_REASONS_MISMATCH")
 
 
-def resolve_question_text(block: KakaoQuestionText, source: ResolvedKakaoQuestionSource) -> str:
+def resolve_question_text(
+    block: KakaoQuestionText,
+    source: ResolvedKakaoQuestionSource,
+    review: KakaoQuestionReviewFacts = _NO_REVIEW,
+) -> str:
     """Materialize only an exact selected span (or its explicit override) for output."""
-    _validate_blocks((block,), {source.normalization.normalization_revision_id: source})
+    _validate_blocks((block,), {source.normalization.normalization_revision_id: source}, review)
     return (
         block.display_override.text
         if block.display_override
@@ -331,12 +387,19 @@ def _reasons(
     sources: Mapping[str, ResolvedKakaoQuestionSource],
     *,
     boundary_uncertain: bool,
+    review: KakaoQuestionReviewFacts = _NO_REVIEW,
 ) -> tuple[ReviewReason, ...]:
     reasons: set[ReviewReason] = {"UNKNOWN_SENDER"} if boundary_uncertain else set()
     rows = {
         (block.normalization_revision_id, block.row_ordinal)
         for block in blocks
         if block.role == "student"
+    }
+    confirmed_photos = {
+        (block.normalization_revision_id, block.row_ordinal)
+        for block in blocks
+        if isinstance(block, KakaoQuestionImage)
+        and (block.normalization_revision_id, block.attachment_id) in review.photos
     }
     for normalization_id, row in rows:
         source = sources[normalization_id]
@@ -350,9 +413,17 @@ def _reasons(
             reasons.add("SOURCE_SCOPE_UNVERIFIED")
         if message.kind == "deleted":
             reasons.add("SOURCE_DELETION")
-        if message.kind == "unknown" and message.text == "사진":
+        if (
+            message.kind == "unknown"
+            and message.text == "사진"
+            and (normalization_id, row) not in confirmed_photos
+        ):
             reasons.add("PHOTO_MARKER_UNVERIFIED")
-        if message.kind == "attachment" and not message.attachments:
+        if (
+            message.kind == "attachment"
+            and not message.attachments
+            and (normalization_id, row) not in confirmed_photos
+        ):
             reasons.add("ATTACHMENT_UNAVAILABLE")
     return tuple(sorted(reasons))
 
@@ -369,18 +440,90 @@ def question_from_candidate(
 ) -> KakaoQuestionManifest:
     if source.candidates.get(candidate.candidate_ordinal) != candidate:
         raise ValueError("KAKAO_ARCHIVE_CANDIDATE_MISMATCH")
+    return _question_from_rows(
+        source,
+        (*candidate.student_rows, *candidate.reply_rows),
+        question_id=question_id,
+        question_revision_id=question_revision_id,
+        student=student,
+        actor_id=actor_id,
+        created_at=created_at,
+        boundary_uncertain=candidate.boundary_uncertain,
+        review=_NO_REVIEW,
+    )
+
+
+def question_from_reviewed_rows(
+    source: ResolvedKakaoQuestionSource,
+    rows: tuple[KakaoReviewedSourceRow, ...],
+    review: KakaoQuestionReviewFacts,
+    *,
+    question_id: str,
+    question_revision_id: str,
+    student: KakaoQuestionStudentPin,
+    actor_id: str,
+    created_at: datetime,
+) -> KakaoQuestionManifest:
+    ordinals = tuple(row.source.row_ordinal for row in rows)
+    if (
+        not rows
+        or rows[0].role != "student"
+        or len(set(ordinals)) != len(ordinals)
+        or any(
+            source.messages.get(row.source.row_ordinal) != row.source
+            or source.occurrence_ids[row.source.row_ordinal] != row.occurrence_id
+            or review.roles.get(
+                (source.normalization.normalization_revision_id, row.source.row_ordinal)
+            )
+            != row.role
+            for row in rows
+        )
+    ):
+        raise ValueError("KAKAO_ARCHIVE_QUESTION_SELECTION_INVALID")
+    return _question_from_rows(
+        source,
+        ordinals,
+        question_id=question_id,
+        question_revision_id=question_revision_id,
+        student=student,
+        actor_id=actor_id,
+        created_at=created_at,
+        boundary_uncertain=source.normalization.source_order == "unknown",
+        review=review,
+    )
+
+
+def _question_from_rows(
+    source: ResolvedKakaoQuestionSource,
+    rows: tuple[int, ...],
+    *,
+    question_id: str,
+    question_revision_id: str,
+    student: KakaoQuestionStudentPin | None,
+    actor_id: str,
+    created_at: datetime,
+    boundary_uncertain: bool,
+    review: KakaoQuestionReviewFacts,
+) -> KakaoQuestionManifest:
     blocks: list[KakaoQuestionBlock] = []
-    for row in (*candidate.student_rows, *candidate.reply_rows):
+    normalization_id = source.normalization.normalization_revision_id
+    added_photos: dict[int, list[ConfirmedQuestionPhoto]] = {}
+    for photo in review.photos.values():
+        if photo.normalization_revision_id == normalization_id:
+            added_photos.setdefault(photo.row_ordinal, []).append(photo)
+    for row in rows:
         message = source.messages[row]
         occurrence = source.occurrence_ids[row]
         common = {
             "source_occurrence_id": occurrence,
-            "normalization_revision_id": source.normalization.normalization_revision_id,
+            "normalization_revision_id": normalization_id,
             "row_ordinal": row,
-            "role": message.role,
+            "role": _reviewed_role(source, row, review),
             "sent_at_utc": message.sent_at_utc,
         }
-        if message.text:
+        manual_photos = added_photos.get(row, [])
+        marker = message.kind in {"unknown", "attachment"} and message.text == "사진"
+        if message.text and not (marker and manual_photos):
             blocks.append(
                 KakaoQuestionText.model_validate(
                     {
@@ -412,9 +555,26 @@ def question_from_candidate(
                     }
                 )
             )
+        for photo in manual_photos:
+            blocks.append(
+                KakaoQuestionImage.model_validate(
+                    {
+                        **common,
+                        "block_id": photo.attachment_id,
+                        "attachment_id": photo.attachment_id,
+                        "attachment_revision_id": photo.attachment_revision_id,
+                        "availability": "available",
+                        "association": "MANUAL_CONFIRMED",
+                        "source_pointer": photo.pointer,
+                        "source_quality": "BEST_AVAILABLE",
+                    }
+                )
+            )
     selected = tuple(blocks)
-    contexts = {source.normalization.normalization_revision_id: source}
-    _validate_blocks(selected, contexts)
+    if not 1 <= len(selected) <= 230:
+        raise ValueError("KAKAO_ARCHIVE_QUESTION_SELECTION_INVALID")
+    contexts = {normalization_id: source}
+    _validate_blocks(selected, contexts, review)
     return KakaoQuestionManifest(
         question_id=question_id,
         question_revision_id=question_revision_id,
@@ -426,9 +586,12 @@ def question_from_candidate(
         ordered_blocks=selected,
         first_student_at_utc=_first_student(selected),
         review_reasons=_reasons(
-            selected, contexts, boundary_uncertain=candidate.boundary_uncertain
+            selected,
+            contexts,
+            boundary_uncertain=boundary_uncertain,
+            review=review,
         ),
-        boundary_uncertain=candidate.boundary_uncertain,
+        boundary_uncertain=boundary_uncertain,
         created_by=actor_id,
         created_at=created_at,
     )
@@ -548,6 +711,7 @@ def edit_question(
     actor_id: str,
     created_at: datetime,
     sources: tuple[ResolvedKakaoQuestionSource, ...],
+    review: KakaoQuestionReviewFacts = _NO_REVIEW,
 ) -> KakaoQuestionManifest:
     validate_contract("kakao-question-edit-v1", command.model_dump(mode="json"))
     if command.parent_revision_id != question.question_revision_id:
@@ -555,7 +719,7 @@ def edit_question(
     if question_revision_id == question.question_revision_id or created_at < question.created_at:
         raise ValueError("KAKAO_ARCHIVE_REVISION_REUSED")
     contexts = _contexts(question, sources)
-    _validate_blocks(question.ordered_blocks, contexts)
+    _validate_blocks(question.ordered_blocks, contexts, review)
     changes: dict[str, object] = {
         "question_revision_id": question_revision_id,
         "previous_revision_id": question.question_revision_id,
@@ -577,7 +741,7 @@ def edit_question(
             ).model_dump(mode="json"),
         )
     else:
-        _validate_blocks(command.ordered_blocks, contexts)
+        _validate_blocks(command.ordered_blocks, contexts, review)
         old = {block.block_id: block for block in question.ordered_blocks}
         new = {block.block_id: block for block in command.ordered_blocks}
         removed = set(old) - set(new)
@@ -618,7 +782,10 @@ def edit_question(
             review_state="UNREVIEWED",
             review_decision=None,
             review_reasons=_reasons(
-                command.ordered_blocks, contexts, boundary_uncertain=question.boundary_uncertain
+                command.ordered_blocks,
+                contexts,
+                boundary_uncertain=question.boundary_uncertain,
+                review=review,
             ),
         )
     return KakaoQuestionManifest.model_validate({**question.model_dump(mode="json"), **changes})
@@ -634,6 +801,7 @@ def _composed(
     actor_id: str,
     created_at: datetime,
     sources: tuple[ResolvedKakaoQuestionSource, ...],
+    review: KakaoQuestionReviewFacts,
 ) -> KakaoQuestionManifest:
     if question_id in {item.question_id for item in inputs} or question_revision_id in {
         item.question_revision_id for item in inputs
@@ -647,7 +815,7 @@ def _composed(
         _contexts(item, sources)
         if created_at < item.created_at:
             raise ValueError("KAKAO_ARCHIVE_TIME_INVALID")
-    _validate_blocks(blocks, contexts)
+    _validate_blocks(blocks, contexts, review)
     uncertain = any(item.boundary_uncertain for item in inputs)
     return KakaoQuestionManifest(
         question_id=question_id,
@@ -659,7 +827,7 @@ def _composed(
         sources=tuple(references.values()),
         ordered_blocks=blocks,
         first_student_at_utc=_first_student(blocks),
-        review_reasons=_reasons(blocks, contexts, boundary_uncertain=uncertain),
+        review_reasons=_reasons(blocks, contexts, boundary_uncertain=uncertain, review=review),
         boundary_uncertain=uncertain,
         source_stale=any(item.source_stale for item in inputs),
         provenance=tuple(
@@ -682,6 +850,7 @@ def split_question(
     actor_id: str,
     created_at: datetime,
     sources: tuple[ResolvedKakaoQuestionSource, ...],
+    review: KakaoQuestionReviewFacts = _NO_REVIEW,
 ) -> tuple[KakaoQuestionManifest, ...]:
     if expected_revision_id != question.question_revision_id:
         raise ValueError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
@@ -699,7 +868,7 @@ def split_question(
         raise ValueError("KAKAO_ARCHIVE_REVISION_REUSED")
     contexts = _contexts(question, sources)
     flattened = tuple(block for part in partitions for block in part)
-    _validate_blocks(flattened, contexts)
+    _validate_blocks(flattened, contexts, review)
     originals = {block.block_id: block for block in question.ordered_blocks}
     seen_images: set[str] = set()
     spans: dict[tuple[str, str], list[KakaoQuestionText]] = {}
@@ -757,6 +926,7 @@ def split_question(
             actor_id=actor_id,
             created_at=created_at,
             sources=sources,
+            review=review,
         )
         for partition, ids in zip(partitions, new_ids, strict=True)
     )
@@ -771,6 +941,7 @@ def merge_questions(
     actor_id: str,
     created_at: datetime,
     sources: tuple[ResolvedKakaoQuestionSource, ...],
+    review: KakaoQuestionReviewFacts = _NO_REVIEW,
 ) -> KakaoQuestionManifest:
     if not 2 <= len(questions) <= 100 or len(
         {question.question_id for question in questions}
@@ -796,6 +967,7 @@ def merge_questions(
         actor_id=actor_id,
         created_at=created_at,
         sources=sources,
+        review=review,
     )
 
 

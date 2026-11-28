@@ -9,7 +9,7 @@ from .kakao_archive_rpc import KAKAO_REPORT_WORKSPACE_OPERATION, RequestId
 from .models import FrozenModel, UtcDatetime
 from .validation import validate_contract
 
-_SCHEMA = "catalog-kakao-report-workspace-v1"
+_SCHEMA = "catalog-kakao-report-workspace-v2"
 REPORT_RPC_ERRORS = frozenset(
     {
         "CATALOG_APPLICATION_UNAVAILABLE",
@@ -25,6 +25,12 @@ REPORT_RPC_ERRORS = frozenset(
         "KAKAO_REPORT_DRAFT_NOT_READY",
         "KAKAO_REPORT_SOURCE_SCOPE_CHANGED",
         "KAKAO_REPORT_PHOTO_UNAVAILABLE",
+        "KAKAO_ARCHIVE_CANDIDATE_ALREADY_REGISTERED",
+        "KAKAO_ARCHIVE_PRECONDITION_FAILED",
+        "KAKAO_REPORT_REVIEW_SELECTION_INVALID",
+        "KAKAO_REPORT_REVIEW_SOURCE_MISMATCH",
+        "KAKAO_ARCHIVE_SOURCE_REFERENCE_INVALID",
+        "KAKAO_ARCHIVE_ADMISSION_EVIDENCE_INVALID",
     }
 )
 

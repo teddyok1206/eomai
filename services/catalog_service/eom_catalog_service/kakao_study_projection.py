@@ -28,6 +28,7 @@ from .kakao_question_editing import (
     ResolvedKakaoQuestionSource,
     resolve_question_text,
 )
+from .kakao_question_review_facts import NO_QUESTION_REVIEW, KakaoQuestionReviewFacts
 from .kakao_render_projection import (
     KakaoRenderImageInput,
     image_pointer_key,
@@ -41,6 +42,7 @@ def project_kakao_source_content(
     sources: Mapping[str, ResolvedKakaoQuestionSource],
     images: Mapping[tuple[str, ...], KakaoRenderImageInput],
     used_images: set[tuple[str, ...]],
+    review: KakaoQuestionReviewFacts = NO_QUESTION_REVIEW,
 ) -> StudySourceContent:
     text: list[StudySourceText] = []
     pictures: list[StudySourceImage] = []
@@ -52,7 +54,9 @@ def project_kakao_source_content(
                     source_occurrence_id=block.source_occurrence_id,
                     value=RenderText(
                         span_id=block.block_id,
-                        text=resolve_question_text(block, sources[block.normalization_revision_id]),
+                        text=resolve_question_text(
+                            block, sources[block.normalization_revision_id], review
+                        ),
                     ),
                 )
             )
@@ -119,10 +123,18 @@ def project_kakao_student_study(
                 if question.first_student_at_utc is not None
                 else None,
                 student=project_kakao_source_content(
-                    tuple(groups["student"]), selected.sources, image_index, used
+                    tuple(groups["student"]),
+                    selected.sources,
+                    image_index,
+                    used,
+                    item.review,
                 ),
                 staff=project_kakao_source_content(
-                    tuple(groups["staff"]), selected.sources, image_index, used
+                    tuple(groups["staff"]),
+                    selected.sources,
+                    image_index,
+                    used,
+                    item.review,
                 )
                 if groups["staff"]
                 else None,

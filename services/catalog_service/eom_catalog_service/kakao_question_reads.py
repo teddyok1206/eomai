@@ -85,7 +85,7 @@ class KakaoQuestionReads:
                 lock=False,
             )
             self._sources.validate_question_source_metadata(session, actor, selected.sources)
-            validate_source_pointer_metadata_batch(session, (stored.manifest,))
+            validate_source_pointer_metadata_batch(session, selected.artifact_references)
 
     def read_edit_context(
         self, actor: ActorContext, binding: str, room: str | None, question_id: str, revision: str
@@ -273,7 +273,9 @@ class KakaoQuestionReads:
                         block_id=block.block_id,
                         role=block.role,
                         text=resolve_question_text(
-                            block, contexts[block.normalization_revision_id]
+                            block,
+                            contexts[block.normalization_revision_id],
+                            item.published.review,
                         ),
                     )
                 )

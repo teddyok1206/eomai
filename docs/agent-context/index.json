@@ -228,6 +228,8 @@
         "packages/catalog_contracts/eom_catalog_contracts/kakao_report_review_receipt.py",
         "services/catalog_service/eom_catalog_service/kakao_report_review_evidence.py",
         "services/catalog_service/eom_catalog_service/kakao_report_review_selection.py",
+        "services/catalog_service/eom_catalog_service/kakao_question_review_store.py",
+        "services/catalog_service/eom_catalog_service/kakao_question_review_facts.py",
         "packages/kakao_archive_contracts/eom_kakao_archive_contracts/report_workspace.py",
         "apps/application_api/eom_api/routers/kakao_reports.py",
         "apps/web_gui/eom_web_gui/kakao_report_routes.py",
@@ -247,6 +249,7 @@
         "tests/integration/test_kakao_report_batch.py",
         "tests/integration/test_kakao_report_runner.py",
         "tests/integration/test_kakao_report_workspace_http.py",
+        "tests/integration/test_kakao_report_adoption_http.py",
         "tests/integration/test_kakao_concept_bootstrap.py",
         "tests/web_gui/kakao_reports_browser_checks.mjs",
         "tests/integration/test_kakao_student_archive_projection.py"

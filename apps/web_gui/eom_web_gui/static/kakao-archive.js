@@ -67,7 +67,16 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
   const nodes = {};
   const students = createKakaoStudents({document, api, explainError});
   const roster = createKakaoRoster({document, api, explainError});
-  const reports = createKakaoReports({document, api, explainError, schedule, unschedule, pollMilliseconds});
+  const reports = createKakaoReports({document, api, explainError, schedule, unschedule, pollMilliseconds,
+    onOpenQuestion: async saved => {
+      const token = generation;
+      if (!live(token) || !readReady() || saved.source_binding_id !== binding.source_binding_id) return;
+      showArea("questions", true);
+      if (currentRoom && currentRoom !== saved.room_id) await rooms.select(saved.room_id);
+      if (!live(token)) return;
+      void loadQuestions(token).catch(error => { if (live(token)) message(explainError(error), true); });
+      await openQuestion(saved.question_id, saved.question_revision_id, true, saved.room_id);
+    }});
   const supervised = createKakaoSupervisedRoom({document, api, explainError, schedule, unschedule,
     onReceived: () => captures.refresh(), onBindingStale: refreshSupervisedBinding});
   const manual = createKakaoManual({document, api, explainError, schedule, unschedule, onViewerChange: lease => {
@@ -698,14 +707,14 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     }); target.append(next);
   }
 
-  async function openQuestion(questionId, revisionId, focusDetail = false) {
+  async function openQuestion(questionId, revisionId, focusDetail = false, expectedRoom = null) {
     if (!active || !owner || !readReady()) return false;
     const token = generation, request = ++detailGeneration;
     markQuestion(null); empty(nodes.detail, "질문을 불러오고 있습니다.");
     if (focusDetail && selectedArea === "questions") nodes.detailHeading.focus();
     try {
       const query = new URLSearchParams({source_binding_id: binding.source_binding_id});
-      const roomId = questionRows.get(questionId)?.room_id;
+      const roomId = expectedRoom || questionRows.get(questionId)?.room_id;
       if (roomId) query.set("room_id", roomId);
       const value = await api(`${BASE}/questions/${identifier(questionId)}/revisions/${identifier(revisionId)}?${query}`);
       if (!live(token) || request !== detailGeneration) return;
@@ -730,6 +739,15 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
       }
       if (value.review_reasons?.length) nodes.detail.append(node("p", "학생·질문 경계 또는 사진 연결에 확인할 사항이 있습니다.", "form-message"));
       for (const notice of photoReviewNotices(value.review_reasons)) nodes.detail.append(node("p", notice, "form-message"));
+      if (allowed("export") && question.student && question.review_state !== "EXCLUDED") {
+        const feedback = node("p", undefined, "form-message"); feedback.setAttribute("role", "status");
+        nodes.detail.append(button("이 질문을 PDF 자료에 넣기", () => {
+          if (!live(token) || request !== detailGeneration) return;
+          const added = publications.addQuestion(question);
+          if (!added.error) showArea("pdf", true);
+          feedback.textContent = added.text; feedback.classList.toggle("error", added.error);
+        }), feedback);
+      }
       if (allowed("edit")) {
         installQuestionReview(question, token, request);
         nodes.detail.append(button("질문 나누기 준비", () => {

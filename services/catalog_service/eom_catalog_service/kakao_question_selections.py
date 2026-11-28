@@ -25,6 +25,10 @@ from eom_catalog_service.kakao_question_editing import (
     merge_questions,
     split_question,
 )
+from eom_catalog_service.kakao_question_review_facts import (
+    NO_QUESTION_REVIEW,
+    KakaoQuestionReviewFacts,
+)
 
 
 @dataclass(frozen=True)
@@ -77,6 +81,7 @@ def prepare_question_composition(
     actor_id: str,
     created_at: datetime,
     sources: tuple[ResolvedKakaoQuestionSource, ...],
+    review: KakaoQuestionReviewFacts = NO_QUESTION_REVIEW,
 ) -> tuple[KakaoQuestionManifest, ...]:
     """Pure preparation only: complete coverage, exact parents, server identities, stable order."""
     expected = command.inputs if isinstance(command, KakaoQuestionMerge) else (command.input,)
@@ -110,6 +115,7 @@ def prepare_question_composition(
                 actor_id=actor_id,
                 created_at=created_at,
                 sources=sources,
+                review=review,
             ),
         )
     if len(new_ids) != len(command.partitions):
@@ -130,4 +136,5 @@ def prepare_question_composition(
         actor_id=actor_id,
         created_at=created_at,
         sources=sources,
+        review=review,
     )

@@ -109,7 +109,9 @@ def prepare_kakao_concept_plan(
         source.resolved.normalization.normalization_revision_id: source.resolved
         for source in selected.sources
     }
-    validate_question_sources(item.published.question, tuple(sources.values()))
+    validate_question_sources(
+        item.published.question, tuple(sources.values()), item.published.review
+    )
     images: dict[tuple[str, ...], KakaoRenderImageInput] = {}
     files: list[KakaoConceptFile] = []
     formats = {"image/png": "png", "image/jpeg": "jpeg", "image/webp": "webp"}
@@ -167,8 +169,12 @@ def prepare_kakao_concept_plan(
         question=ConceptQuestion(
             question_revision_id=item.stored.question_revision_id,
             question_manifest_sha256=item.stored.manifest.sha256,
-            student=project_kakao_source_content(groups["student"], sources, images, used),
-            staff=project_kakao_source_content(groups["staff"], sources, images, used)
+            student=project_kakao_source_content(
+                groups["student"], sources, images, used, item.published.review
+            ),
+            staff=project_kakao_source_content(
+                groups["staff"], sources, images, used, item.published.review
+            )
             if groups["staff"]
             else None,
         ),

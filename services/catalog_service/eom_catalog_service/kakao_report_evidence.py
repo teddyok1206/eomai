@@ -32,7 +32,13 @@ from eom_kakao_archive_contracts.report_coupling import (
 
 from .kakao_archive_authorization import KakaoArchiveError
 from .kakao_report_sources import KakaoReportPrincipal, KakaoReportSources
-from .kakao_source_service import AcceptedKakaoArchiveMaterial, KakaoSourceService
+from .kakao_source_service import (
+    AcceptedKakaoArchiveMaterial,
+    AcceptedKakaoQuestionSource,
+    KakaoSourceService,
+)
+
+type KakaoReportSourceMaterial = AcceptedKakaoArchiveMaterial | AcceptedKakaoQuestionSource
 
 _CONTEXT_ROWS = 24
 _PHOTO_BYTE_BUDGET = 64 * 1024 * 1024
@@ -90,9 +96,7 @@ def report_local_date(message: KakaoNormalizedMessage) -> date:
         raise KakaoArchiveError(_ERR_INTEGRITY) from None
 
 
-def require_report_material(
-    pin: KakaoReportSourcePin, material: AcceptedKakaoArchiveMaterial
-) -> None:
+def require_report_material(pin: KakaoReportSourcePin, material: KakaoReportSourceMaterial) -> None:
     """Check the accepted source and normalization against the same immutable report pin."""
     resolution = material.accepted.resolution
     admission, normalized = resolution.admission, material.normalization
@@ -123,7 +127,7 @@ def require_report_material(
 
 
 def report_unassigned_photos(
-    pin: KakaoReportSourcePin, material: AcceptedKakaoArchiveMaterial
+    pin: KakaoReportSourcePin, material: KakaoReportSourceMaterial
 ) -> tuple[ReportPhotoReference, ...]:
     sidecar = material.photo_review
     if sidecar is None:

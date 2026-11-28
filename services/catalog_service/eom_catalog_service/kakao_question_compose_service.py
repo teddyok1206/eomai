@@ -17,6 +17,7 @@ from eom_catalog_contracts.kakao_question_composition import (
 )
 from eom_catalog_contracts.kakao_question_composition_result import KakaoQuestionCompositionResult
 from eom_catalog_contracts.kakao_question_store import KakaoStoredQuestion
+from eom_catalog_contracts.kakao_report_review_receipt import KakaoReportReviewLinks
 from eom_operator_identity.contracts import ActorContext, PermissionKey
 from eom_orchestrator.database import build_session_factory
 from pydantic import TypeAdapter
@@ -51,6 +52,7 @@ from eom_catalog_service.kakao_question_publication import (
     KakaoQuestionPublication,
     publish_kakao_question,
 )
+from eom_catalog_service.kakao_question_review_facts import KakaoQuestionReviewFacts
 from eom_catalog_service.kakao_question_selections import (
     ResolvedKakaoCompositionQuestion,
     prepare_question_composition,
@@ -255,9 +257,7 @@ class KakaoQuestionComposeService:
                 lock=False,
             )
             self._sources.validate_question_source_metadata(session, actor, resolved.sources)
-            validate_source_pointer_metadata_batch(
-                session, tuple(q.stored.manifest for q in resolved.questions)
-            )
+            validate_source_pointer_metadata_batch(session, resolved.artifact_references)
 
     def compose_questions(
         self, actor: ActorContext, command: KakaoQuestionComposition, *, idempotency_key: str
@@ -282,6 +282,11 @@ class KakaoQuestionComposeService:
             actor, command.source_binding_id, _provenance(_inputs(command)), room_id=command.room_id
         )
         sources = tuple(item.resolved for item in resolved.sources)
+        review = KakaoQuestionReviewFacts.combine(q.published.review for q in resolved.questions)
+        receipts = tuple(
+            dict.fromkeys(pin for item in resolved.questions for pin in item.review.receipts)
+        )
+        links = KakaoReportReviewLinks(receipts=receipts) if receipts else None
         manifests = prepare_question_composition(
             command,
             tuple(
@@ -292,6 +297,7 @@ class KakaoQuestionComposeService:
             actor_id=cast(str, actor.operator_id),
             created_at=reserved.at,
             sources=sources,
+            review=review,
         )
 
         def authorize() -> None:
@@ -299,7 +305,12 @@ class KakaoQuestionComposeService:
 
         publications = tuple(
             publish_kakao_question(
-                self._artifacts, question=value, sources=sources, authorize=authorize
+                self._artifacts,
+                question=value,
+                sources=sources,
+                authorize=authorize,
+                review=review,
+                review_member=links,
             )
             for value in manifests
         )
@@ -346,8 +357,9 @@ class KakaoQuestionComposeService:
             metadata = validate_source_pointer_metadata_batch(
                 session,
                 (
-                    *(q.stored.manifest for q in resolved.questions),
+                    *resolved.artifact_references,
                     *(p.published.pointer for p in publications),
+                    *(p.review_member for p in publications if p.review_member is not None),
                 ),
             )
             if (

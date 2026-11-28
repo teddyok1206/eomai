@@ -141,14 +141,17 @@ def test_unchanged_request_and_new_reply_pass_existing_correlated_dispatch(name)
 
 
 @pytest.mark.parametrize("policy", [None, "student-study-a4/1.0", "unreleased"])
-def test_composition_keeps_legacy_default_and_requires_explicit_known_policy(monkeypatch, policy):
+def test_composition_keeps_legacy_default_and_requires_explicit_known_policy(
+    monkeypatch, policy, tmp_path
+):
     import grp
     import pwd
 
+    import eom_catalog_service.kakao_delivery_composition as composition
     import eom_catalog_service.kakao_export_service as exports
-    from eom_catalog_service.kakao_delivery_composition import build_kakao_delivery_application
 
     factory = Mock()
+    monkeypatch.setattr(composition, "PDF_INPUT_ROOT", tmp_path)
     monkeypatch.setattr(exports, "KakaoExportService", factory)
     monkeypatch.setattr(pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=os.geteuid() + 1))
     monkeypatch.setattr(grp, "getgrnam", lambda _: SimpleNamespace(gr_gid=os.getgid() + 1))
@@ -163,10 +166,10 @@ def test_composition_keeps_legacy_default_and_requires_explicit_known_policy(mon
         env["EOM_KAKAO_PDF_LAYOUT_POLICY"] = policy
     if policy == "unreleased":
         with pytest.raises(ValueError, match="CONFIGURATION_INVALID"):
-            build_kakao_delivery_application(Mock(), Mock(), env)
+            composition.build_kakao_delivery_application(Mock(), Mock(), env)
         assert not factory.called
     else:
-        result = build_kakao_delivery_application(Mock(), Mock(), env)
+        result = composition.build_kakao_delivery_application(Mock(), Mock(), env)
         assert result.coordinator is not None
         assert factory.call_args.kwargs["profile"].layout_policy == (
             policy or "student-question-a4/1.0"

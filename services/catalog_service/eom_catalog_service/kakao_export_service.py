@@ -290,7 +290,7 @@ class KakaoExportService:
             raise KakaoArchiveError("KAKAO_ARCHIVE_STORED_EXPORT_INVALID")
         self._sources.validate_question_source_metadata(session, actor, selected.sources)
         validate_source_pointer_metadata_batch(
-            session, (packet.stored.manifest, *(q.stored.manifest for q in selected.questions))
+            session, (packet.stored.manifest, *selected.artifact_references)
         )
         self._study_metadata(session, actor, row)
 

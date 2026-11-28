@@ -8,7 +8,8 @@ This does not collect messages, reinterpret a snapshot or create a worker queue.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import islice
 from typing import Literal, cast
@@ -29,8 +30,11 @@ from eom_catalog_contracts.kakao_question_store import (
     KakaoQuestionPage,
     KakaoStoredQuestion,
 )
+from eom_catalog_contracts.kakao_report_requests import KakaoReportSourcePin
+from eom_catalog_contracts.kakao_report_review import KakaoReportGroupReview
 from eom_catalog_contracts.kakao_rooms import room_mapping_sha256
 from eom_catalog_contracts.kakao_students import student_display_sha256
+from eom_catalog_contracts.models import FrozenModel
 from eom_identifiers import sha256_bytes
 from eom_operator_identity.contracts import ActorContext, PermissionKey
 from eom_orchestrator.database import build_session_factory
@@ -54,6 +58,7 @@ from eom_catalog_service.kakao_question_editing import (
     edit_question,
     question_from_candidate,
     question_from_refreshed_source,
+    question_from_reviewed_rows,
     validate_question_sources,
 )
 from eom_catalog_service.kakao_question_models import (
@@ -66,6 +71,21 @@ from eom_catalog_service.kakao_question_publication import (
     KakaoQuestionPublication,
     publish_kakao_question,
 )
+from eom_catalog_service.kakao_question_review_facts import KakaoQuestionReviewFacts
+from eom_catalog_service.kakao_question_review_store import (
+    StoredQuestionReview,
+    authorize_question_review_pins,
+    question_review_member,
+    read_question_review_pins,
+    read_question_review_receipt,
+    resolve_question_review,
+)
+from eom_catalog_service.kakao_report_batch_execution import OpenedKakaoReportDraft
+from eom_catalog_service.kakao_report_review_evidence import (
+    receipt_from_reviewed_group,
+    resolve_review_receipt_rows,
+)
+from eom_catalog_service.kakao_report_review_selection import select_reviewed_report_group
 from eom_catalog_service.kakao_room_models import (
     KakaoRoomMappingRevisionRecord,
     KakaoRoomRecord,
@@ -82,8 +102,37 @@ from eom_catalog_service.kakao_student_models import (
     KakaoStudentRecord,
 )
 
+
+class _ReportQuestionCreate(FrozenModel):
+    """Exact Catalog-internal origin from an authorized report group, not a public DTO."""
+
+    review: KakaoReportGroupReview
+    source: KakaoReportSourcePin
+
+    @property
+    def source_binding_id(self) -> str:
+        return self.review.source_binding_id
+
+    @property
+    def room_id(self) -> str:
+        return self.source.room_id
+
+    @property
+    def source_revision_id(self) -> str:
+        return self.source.source_revision_id
+
+    @property
+    def candidate_ordinal(self) -> int:
+        return self.review.group_ordinal
+
+    @property
+    def expected_mapping_revision_id(self) -> str:
+        return self.source.mapping_revision_id
+
+
 RevisionCommand = KakaoQuestionChange | KakaoQuestionSourceRefresh
-QuestionCommand = KakaoQuestionCreate | RevisionCommand
+InitialQuestionCommand = KakaoQuestionCreate | _ReportQuestionCreate
+QuestionCommand = InitialQuestionCommand | RevisionCommand
 _MAX_SOURCE_BYTES = 128 * 1024 * 1024
 
 
@@ -91,12 +140,23 @@ _MAX_SOURCE_BYTES = 128 * 1024 * 1024
 class AcceptedKakaoQuestion:
     stored: KakaoStoredQuestion
     published: PublishedKakaoQuestion
+    review: StoredQuestionReview = field(default_factory=StoredQuestionReview)
 
 
 @dataclass(frozen=True, slots=True)
 class ResolvedKakaoQuestions:
     questions: tuple[AcceptedKakaoQuestion, ...]
     sources: tuple[AcceptedKakaoQuestionSource, ...]
+
+    @property
+    def artifact_references(self) -> tuple[ArtifactMemberPointer, ...]:
+        return tuple(
+            dict.fromkeys(
+                reference
+                for item in self.questions
+                for reference in (item.stored.manifest, *item.review.dependencies)
+            )
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +181,8 @@ class KakaoCandidateSavePage:
 
 
 def _scope_key(command: QuestionCommand) -> str:
+    if isinstance(command, _ReportQuestionCreate):
+        return "report-candidate/" + command.room_id
     return (
         "candidate/" + command.room_id
         if isinstance(command, KakaoQuestionCreate)
@@ -285,19 +347,22 @@ class KakaoQuestionService:
                     old.state == "COMPLETED",
                     owner,
                 )
-            create = isinstance(command, KakaoQuestionCreate)
-            if not isinstance(command, KakaoQuestionCreate):
+            create = isinstance(command, InitialQuestionCommand)
+            if not isinstance(command, InitialQuestionCommand):
                 self._head(session, owner, command)
             mapping_id = (
                 command.expected_mapping_revision_id
-                if isinstance(command, (KakaoQuestionCreate, KakaoQuestionSourceRefresh))
+                if isinstance(
+                    command,
+                    (KakaoQuestionCreate, _ReportQuestionCreate, KakaoQuestionSourceRefresh),
+                )
                 else room.current_mapping_revision_id
             )
             self.current_student_pin(session, room, mapping_id)
             result = _Reservation(
                 "kakaocommand_" + uuid4().hex,
                 "kakaoquestion_" + uuid4().hex
-                if isinstance(command, KakaoQuestionCreate)
+                if isinstance(command, InitialQuestionCommand)
                 else command.question_id,
                 "kakaoquestionrev_" + uuid4().hex,
                 mapping_id,
@@ -318,10 +383,10 @@ class KakaoQuestionService:
                     question_id=result.question_id,
                     question_revision_id=result.revision_id,
                     previous_revision_id=None
-                    if isinstance(command, KakaoQuestionCreate)
+                    if isinstance(command, InitialQuestionCommand)
                     else _parent_revision(command),
                     expected_version=0
-                    if isinstance(command, KakaoQuestionCreate)
+                    if isinstance(command, InitialQuestionCommand)
                     else command.expected_resource_version,
                     mapping_revision_id=mapping_id,
                     state="RESERVED",
@@ -337,6 +402,9 @@ class KakaoQuestionService:
         command: QuestionCommand,
         reserved: _Reservation,
         sources: tuple[AcceptedKakaoQuestionSource, ...],
+        *,
+        reviewed_origin: str | None = None,
+        review_references: tuple[ArtifactMemberPointer, ...] = (),
     ) -> KakaoQuestionStudentPin | None:
         with self._sessions.begin() as session:
             owner, room = self._write_access(actor, command).authorize_room(
@@ -347,6 +415,7 @@ class KakaoQuestionService:
                 lock=True,
             )
             self._sources.validate_question_source_metadata(session, actor, sources)
+            validate_source_pointer_metadata_batch(session, review_references)
             intent = session.get(KakaoQuestionCommandRecord, reserved.command_id)
             if intent is None or intent.request_sha256 != kakao_command_sha256(command):
                 raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
@@ -360,7 +429,7 @@ class KakaoQuestionService:
                     reserved.revision_id,
                 ).student
             pin = self.current_student_pin(session, room, reserved.mapping_id)
-            if not isinstance(command, KakaoQuestionCreate):
+            if not isinstance(command, InitialQuestionCommand):
                 head = self._head(session, owner, command)
                 if isinstance(command, KakaoQuestionSourceRefresh):
                     context = next(
@@ -395,11 +464,16 @@ class KakaoQuestionService:
                     ):
                         raise KakaoArchiveError("KAKAO_ARCHIVE_QUESTION_SELECTION_INVALID")
             else:
-                source = sources[0].resolved
-                candidate = source.candidates.get(command.candidate_ordinal)
-                if candidate is None:
-                    raise KakaoArchiveError("KAKAO_ARCHIVE_CANDIDATE_NOT_FOUND")
-                origin = source.occurrence_ids[candidate.student_rows[0]]
+                if isinstance(command, KakaoQuestionCreate):
+                    source = sources[0].resolved
+                    candidate = source.candidates.get(command.candidate_ordinal)
+                    if candidate is None:
+                        raise KakaoArchiveError("KAKAO_ARCHIVE_CANDIDATE_NOT_FOUND")
+                    origin = source.occurrence_ids[candidate.student_rows[0]]
+                elif reviewed_origin is not None:
+                    origin = reviewed_origin
+                else:
+                    raise KakaoArchiveError("KAKAO_ARCHIVE_QUESTION_SELECTION_INVALID")
                 if (
                     session.scalar(
                         select(KakaoQuestionRecord.question_id).where(
@@ -418,6 +492,92 @@ class KakaoQuestionService:
         command = KakaoQuestionCreate.model_validate(command.model_dump(mode="json"))
         key = validate_kakao_idempotency_key(idempotency_key)
         return self._create_question(actor, command, key)
+
+    def create_report_question(
+        self,
+        actor: ActorContext,
+        review: KakaoReportGroupReview,
+        *,
+        opened: OpenedKakaoReportDraft,
+        authorize_draft: Callable[[], None],
+        idempotency_key: str,
+    ) -> KakaoQuestionMutation:
+        """Save a human-selected group as one ordinary, still-editable question."""
+        key = validate_kakao_idempotency_key(idempotency_key)
+        group = select_reviewed_report_group(review, opened=opened, batch_id=review.batch_id)
+        command = _ReportQuestionCreate(review=review, source=group.source)
+        authorize_draft()
+        reserved = self._reserve(actor, command, key)
+        if reserved.completed:
+            return self._replay(actor, command, reserved)
+        context = self._sources.resolve_report_question_source_context(
+            actor,
+            command.source_binding_id,
+            command.room_id,
+            source_revision_id=command.source_revision_id,
+        )
+        receipt = receipt_from_reviewed_group(
+            review,
+            opened=opened,
+            group=group,
+            reviewed_by=reserved.owner_operator_id,
+            reviewed_at=reserved.at,
+        )
+        rows = resolve_review_receipt_rows(receipt, material=context)
+        facts = KakaoQuestionReviewFacts.from_rows(
+            context.normalization.normalization_revision_id, rows
+        )
+        origin = rows[0].occurrence_id
+        references = receipt.references()
+
+        def checked_student() -> KakaoQuestionStudentPin:
+            authorize_draft()
+            student = self._check(
+                actor,
+                command,
+                reserved,
+                (context,),
+                reviewed_origin=origin,
+                review_references=references,
+            )
+            if student is None or (student.student_id, student.student_display_revision_id) != (
+                receipt.student_id,
+                receipt.student_display_revision_id,
+            ):
+                raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+            return student
+
+        def authorize() -> None:
+            checked_student()
+
+        question = question_from_reviewed_rows(
+            context.resolved,
+            rows,
+            facts,
+            question_id=reserved.question_id,
+            question_revision_id=reserved.revision_id,
+            student=checked_student(),
+            actor_id=reserved.owner_operator_id,
+            created_at=reserved.at,
+        )
+        published = publish_kakao_question(
+            self._artifacts,
+            question=question,
+            sources=(context.resolved,),
+            authorize=authorize,
+            review=facts,
+            review_member=receipt,
+        )
+        return self._adopt(
+            actor,
+            command,
+            reserved,
+            published,
+            key,
+            sources=(context,),
+            origin_occurrence_id=origin,
+            review_references=references,
+        )
 
     def _candidate_origins(
         self,
@@ -610,7 +770,8 @@ class KakaoQuestionService:
             command.question_id,
             command.edit.parent_revision_id,
         )
-        self._check(actor, command, reserved, contexts)
+        review_references = accepted.review.dependencies
+        self._check(actor, command, reserved, contexts, review_references=review_references)
         sources = tuple(item.resolved for item in contexts)
         question = edit_question(
             accepted.published.question,
@@ -619,18 +780,29 @@ class KakaoQuestionService:
             actor_id=cast(str, actor.operator_id),
             created_at=reserved.at,
             sources=sources,
+            review=accepted.published.review,
         )
 
         def authorize() -> None:
-            self._check(actor, command, reserved, contexts)
+            self._check(actor, command, reserved, contexts, review_references=review_references)
 
         published = publish_kakao_question(
             self._artifacts,
             question=question,
             sources=sources,
             authorize=authorize,
+            review=accepted.published.review,
+            review_member=accepted.review.successor(),
         )
-        return self._adopt(actor, command, reserved, published, key, sources=contexts)
+        return self._adopt(
+            actor,
+            command,
+            reserved,
+            published,
+            key,
+            sources=contexts,
+            review_references=review_references,
+        )
 
     def refresh_question_source(
         self, actor: ActorContext, command: KakaoQuestionSourceRefresh, *, idempotency_key: str
@@ -664,7 +836,8 @@ class KakaoQuestionService:
                 source_revision_id=command.source_revision_id,
             )
             contexts = (*contexts, context)
-        self._check(actor, command, reserved, contexts)
+        review_references = previous.review.dependencies
+        self._check(actor, command, reserved, contexts, review_references=review_references)
         candidate = context.resolved.candidates[command.candidate_ordinal]
         question = question_from_refreshed_source(
             previous.published.question,
@@ -676,7 +849,7 @@ class KakaoQuestionService:
         )
 
         def authorize() -> None:
-            self._check(actor, command, reserved, contexts)
+            self._check(actor, command, reserved, contexts, review_references=review_references)
 
         published = publish_kakao_question(
             self._artifacts,
@@ -684,7 +857,15 @@ class KakaoQuestionService:
             sources=(context.resolved,),
             authorize=authorize,
         )
-        return self._adopt(actor, command, reserved, published, key, sources=contexts)
+        return self._adopt(
+            actor,
+            command,
+            reserved,
+            published,
+            key,
+            sources=contexts,
+            review_references=review_references,
+        )
 
     def _adopt(
         self,
@@ -696,6 +877,7 @@ class KakaoQuestionService:
         *,
         sources: tuple[AcceptedKakaoQuestionSource, ...],
         origin_occurrence_id: str | None = None,
+        review_references: tuple[ArtifactMemberPointer, ...] = (),
     ) -> KakaoQuestionMutation:
         question, pointer = publication.published.question, publication.published.pointer
         with self._sessions.begin() as session:
@@ -732,6 +914,8 @@ class KakaoQuestionService:
             pointers = (
                 pointer,
                 *parent_pointers,
+                *review_references,
+                *((publication.review_member,) if publication.review_member is not None else ()),
                 *(source.pointer for source in question.sources),
                 *(
                     block.source_pointer
@@ -762,7 +946,7 @@ class KakaoQuestionService:
             pin = self.current_student_pin(session, room, reserved.mapping_id)
             if question.student != pin:
                 raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
-            if isinstance(command, KakaoQuestionCreate):
+            if isinstance(command, InitialQuestionCommand):
                 if origin_occurrence_id is None:
                     raise KakaoArchiveError("KAKAO_ARCHIVE_STORED_QUESTION_INVALID")
                 if (
@@ -950,7 +1134,12 @@ class KakaoQuestionService:
         return cls._descriptor(*row)
 
     def _sources_for(
-        self, actor: ActorContext, binding_id: str, questions: tuple[KakaoQuestionManifest, ...]
+        self,
+        actor: ActorContext,
+        binding_id: str,
+        questions: tuple[KakaoQuestionManifest, ...],
+        *,
+        reviewed_source_ids: frozenset[str] = frozenset(),
     ) -> tuple[AcceptedKakaoQuestionSource, ...]:
         pins: dict[str, KakaoNormalizationRef] = {}
         rooms: dict[str, str] = {}
@@ -997,11 +1186,15 @@ class KakaoQuestionService:
             if total > _MAX_SOURCE_BYTES:
                 raise KakaoArchiveError("KAKAO_ARCHIVE_SOURCE_BYTES_LIMIT")
             identities = {row.normalization_revision_id: row.source_revision_id for row in rows}
+        if not reviewed_source_ids.issubset(identities.values()):
+            raise KakaoArchiveError("KAKAO_ARCHIVE_SOURCE_REFERENCE_INVALID")
         result = tuple(
-            self._sources.resolve_question_source_context(
-                actor, binding_id, rooms[identity], source_revision_id=identities[identity]
-            )
-            for identity in pins
+            (
+                self._sources.resolve_report_question_source_context
+                if source_id in reviewed_source_ids
+                else self._sources.resolve_question_source_context
+            )(actor, binding_id, rooms[identity], source_revision_id=source_id)
+            for identity, source_id in identities.items()
         )
         if any(
             item.resolved.reference != pins[item.resolved.normalization.normalization_revision_id]
@@ -1128,31 +1321,72 @@ class KakaoQuestionService:
             )
             if total > _MAX_SOURCE_BYTES:
                 raise KakaoArchiveError("KAKAO_ARCHIVE_SOURCE_BYTES_LIMIT")
+            members = tuple(
+                question_review_member(
+                    item.manifest,
+                    metadata[(item.manifest.artifact_id, item.manifest.artifact_revision_id)][1],
+                )
+                for item in ordered
+            )
         questions = tuple(self._read_manifest(actor, item) for item in ordered)
-        sources = self._sources_for(actor, binding_id, questions)
+        review_pins = tuple(
+            read_question_review_pins(self._artifacts, member) for member in members
+        )
+        receipt_pins = tuple(dict.fromkeys(pin for pins in review_pins for pin in pins))
+        if receipt_pins:
+            with self._sessions.begin() as session:
+                current_owner, _ = authorize_kakao_binding_scope(
+                    session,
+                    actor,
+                    binding_id,
+                    PermissionKey.KAKAO_ARCHIVE_READ,
+                    lock=False,
+                )
+                authorize_question_review_pins(
+                    session, owner=current_owner, binding=binding_id, pointers=receipt_pins
+                )
+        receipts = {pin: read_question_review_receipt(self._artifacts, pin) for pin in receipt_pins}
+        sources = self._sources_for(
+            actor,
+            binding_id,
+            questions,
+            reviewed_source_ids=frozenset(
+                receipt.source.source_revision_id for receipt in receipts.values()
+            ),
+        )
         by_normalization = {
             item.resolved.normalization.normalization_revision_id: item.resolved for item in sources
         }
-        for question in questions:
+        by_source = {item.accepted.resolution.source_revision_id: item for item in sources}
+        output = []
+        for stored, question, member, pointers in zip(
+            ordered, questions, members, review_pins, strict=True
+        ):
+            review, facts = resolve_question_review(
+                question,
+                member=member,
+                pointers=pointers,
+                receipts=receipts,
+                sources=by_source,
+            )
             validate_question_sources(
                 question,
                 tuple(by_normalization[pin.normalization_revision_id] for pin in question.sources),
+                facts,
             )
+            output.append(
+                AcceptedKakaoQuestion(
+                    stored, PublishedKakaoQuestion(question, stored.manifest, facts), review
+                )
+            )
+        resolved = ResolvedKakaoQuestions(tuple(output), sources)
         with self._sessions.begin() as session:
             authorize_kakao_binding_scope(
                 session, actor, binding_id, PermissionKey.KAKAO_ARCHIVE_READ, lock=False
             )
             self._sources.validate_question_source_metadata(session, actor, sources)
-            validate_source_pointer_metadata_batch(
-                session, tuple(item.manifest for item in ordered)
-            )
-        return ResolvedKakaoQuestions(
-            tuple(
-                AcceptedKakaoQuestion(stored, PublishedKakaoQuestion(question, stored.manifest))
-                for stored, question in zip(ordered, questions, strict=True)
-            ),
-            sources,
-        )
+            validate_source_pointer_metadata_batch(session, resolved.artifact_references)
+        return resolved
 
     def _resolved_question(
         self, actor: ActorContext, binding: str, room: str, question_id: str, revision_id: str

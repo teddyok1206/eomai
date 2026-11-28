@@ -162,6 +162,7 @@ def prepare_kakao_pdf_inputs(
             tuple(
                 contexts[pin.normalization_revision_id] for pin in item.published.question.sources
             ),
+            item.published.review,
         )
     raw_font = _font_bytes(font_source, font)
     write_local(source_root, "font.otf", raw_font, gid=os.getgid())

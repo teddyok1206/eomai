@@ -321,7 +321,7 @@ class KakaoStudyService:
                 raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
             self.sources.validate_question_source_metadata(session, actor, selected.sources)
             validate_source_pointer_metadata_batch(
-                session, (packet.stored.manifest, *(q.stored.manifest for q in selected.questions))
+                session, (packet.stored.manifest, *selected.artifact_references)
             )
 
     def save_study(
@@ -699,6 +699,9 @@ class KakaoStudyService:
                     )
                     self.sources.validate_question_source_metadata(
                         session, actor, study.selected.sources
+                    )
+                    validate_source_pointer_metadata_batch(
+                        session, study.selected.artifact_references
                     )
                 return KakaoStudyReferenceImage(
                     study_id=study_id,

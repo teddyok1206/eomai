@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 from eom_catalog_contracts.kakao_archive import KakaoMessageNormalization
@@ -109,6 +110,11 @@ class AcceptedKakaoQuestionSource:
 
     accepted: AcceptedKakaoSource
     resolved: ResolvedKakaoQuestionSource
+    photo_review: AcceptedKakaoCapturePhotoReview | None = None
+
+    @property
+    def normalization(self) -> KakaoMessageNormalization:
+        return self.resolved.normalization
 
 
 @dataclass(frozen=True, slots=True)
@@ -1138,6 +1144,35 @@ class KakaoSourceService:
         source_revision_id: str,
     ) -> AcceptedKakaoQuestionSource:
         """Read once, retaining immutable source provenance for post-I/O adoption."""
+        return self._resolve_question_source_context(
+            actor,
+            source_binding_id,
+            room_id,
+            source_revision_id,
+            purpose="CANDIDATE",
+        )
+
+    def resolve_report_question_source_context(
+        self, actor: ActorContext, source_binding_id: str, room_id: str, *, source_revision_id: str
+    ) -> AcceptedKakaoQuestionSource:
+        """Resolve an exact original for scoped review; never build a turn from unknown order."""
+        return self._resolve_question_source_context(
+            actor,
+            source_binding_id,
+            room_id,
+            source_revision_id,
+            purpose="REPORT_REVIEW",
+        )
+
+    def _resolve_question_source_context(
+        self,
+        actor: KakaoSourcePrincipal,
+        source_binding_id: str,
+        room_id: str,
+        source_revision_id: str,
+        *,
+        purpose: Literal["CANDIDATE", "REPORT_REVIEW"],
+    ) -> AcceptedKakaoQuestionSource:
         accepted = self.get_source(
             actor, source_binding_id, room_id, source_revision_id=source_revision_id
         )
@@ -1186,7 +1221,7 @@ class KakaoSourceService:
                     attachments[attachment.attachment_id] = KakaoAttachmentSource(
                         attachment.attachment_revision_id, attachment.original, attachment.quality
                     )
-            if normalization.source_order == "unknown":
+            if purpose == "CANDIDATE" and normalization.source_order == "unknown":
                 raise KakaoArchiveError("KAKAO_ARCHIVE_SOURCE_ORDER_UNVERIFIED")
             resolved = ResolvedKakaoQuestionSource(
                 normalization,
@@ -1194,6 +1229,7 @@ class KakaoSourceService:
                 {row.row_ordinal: row.occurrence_id for row in resolution.rows},
                 attachments,
             )
+            photo_review = self._photo_review(accepted) if purpose == "REPORT_REVIEW" else None
         except KakaoArchiveError:
             raise
         except (ValueError, AttributeError):
@@ -1202,7 +1238,7 @@ class KakaoSourceService:
         # same immutable source closure before returning any original content.
         with self._sessions.begin() as session:
             self.validate_accepted_source_metadata(session, actor, (accepted,))
-        return AcceptedKakaoQuestionSource(accepted, resolved)
+        return AcceptedKakaoQuestionSource(accepted, resolved, photo_review)
 
     def validate_question_source_metadata(
         self,
@@ -1226,6 +1262,15 @@ class KakaoSourceService:
         self.validate_accepted_source_metadata(
             session, actor, tuple(item.accepted for item in contexts)
         )
+        proofs = tuple(
+            dict.fromkeys(
+                pointer
+                for item in contexts
+                if item.photo_review is not None
+                for pointer in (item.photo_review.pointer, *item.photo_review.evidence.references())
+            )
+        )
+        validate_source_pointer_metadata_batch(session, proofs)
 
     def validate_accepted_source_metadata(
         self,

@@ -1,11 +1,8 @@
 """Build a reproducible receipt only from an owner-reopened report and its exact selection."""
 
 from collections import defaultdict
-from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal
 
-from eom_catalog_contracts.kakao_archive import KakaoNormalizedMessage
 from eom_catalog_contracts.kakao_report_evidence import ReportPhotoReference
 from eom_catalog_contracts.kakao_report_review import KakaoReportGroupReview
 from eom_catalog_contracts.kakao_report_review_receipt import (
@@ -15,26 +12,17 @@ from eom_catalog_contracts.kakao_report_review_receipt import (
 )
 
 from .kakao_archive_authorization import KakaoArchiveError
+from .kakao_question_review_facts import KakaoReviewedSourceRow
 from .kakao_report_batch_execution import OpenedKakaoReportDraft
 from .kakao_report_evidence import (
+    KakaoReportSourceMaterial,
     report_local_date,
     report_unassigned_photos,
     require_report_material,
 )
-from .kakao_report_review_selection import select_reviewed_report_group
-from .kakao_source_service import AcceptedKakaoArchiveMaterial
+from .kakao_report_review_selection import ReviewedReportGroup, select_reviewed_report_group
 
 _INVALID = "KAKAO_REPORT_REVIEW_SOURCE_MISMATCH"
-
-
-@dataclass(frozen=True, slots=True)
-class KakaoReviewedSourceRow:
-    """A per-question role and selected photos, not a rewrite of the source row."""
-
-    source: KakaoNormalizedMessage = field(repr=False)
-    occurrence_id: str
-    role: Literal["student", "staff"]
-    confirmed_photos: tuple[ReportPhotoReference, ...]
 
 
 def make_review_receipt(
@@ -46,7 +34,23 @@ def make_review_receipt(
     reviewed_at: datetime,
 ) -> KakaoReportReviewReceipt:
     """The Catalog caller supplies authenticated actor and reserved UTC; never client values."""
-    group = select_reviewed_report_group(command, opened=opened, batch_id=batch_id)
+    return receipt_from_reviewed_group(
+        command,
+        opened=opened,
+        group=select_reviewed_report_group(command, opened=opened, batch_id=batch_id),
+        reviewed_by=reviewed_by,
+        reviewed_at=reviewed_at,
+    )
+
+
+def receipt_from_reviewed_group(
+    command: KakaoReportGroupReview,
+    *,
+    opened: OpenedKakaoReportDraft,
+    group: ReviewedReportGroup,
+    reviewed_by: str,
+    reviewed_at: datetime,
+) -> KakaoReportReviewReceipt:
     selection = opened.prepared.index.selection
     return KakaoReportReviewReceipt(
         review=command,
@@ -72,7 +76,7 @@ def make_review_receipt(
 
 
 def resolve_review_receipt_rows(
-    receipt: KakaoReportReviewReceipt, *, material: AcceptedKakaoArchiveMaterial
+    receipt: KakaoReportReviewReceipt, *, material: KakaoReportSourceMaterial
 ) -> tuple[KakaoReviewedSourceRow, ...]:
     """Compare selected evidence against a currently authorized source, in O(selected rows)."""
     require_report_material(receipt.source, material)

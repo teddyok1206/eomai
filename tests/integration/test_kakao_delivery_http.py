@@ -44,7 +44,9 @@ class StoppedLocalRender(RenderProcess):
 
 
 @contextmanager
-def delivery_api(question_store, tmp_path, *, launcher=None, layout_policy=LAYOUTS[0]):
+def delivery_api(
+    question_store, tmp_path, *, launcher=None, layout_policy=LAYOUTS[0], reports=None
+):
     engine, _actor, questions, _initial, sources, artifacts, _binding = question_store
     packets = KakaoPacketService(engine, artifacts=artifacts, questions=questions, sources=sources)
     font_path, member = font(tmp_path)
@@ -76,7 +78,11 @@ def delivery_api(question_store, tmp_path, *, launcher=None, layout_policy=LAYOU
     )
     coordinator = KakaoPdfCoordinator(driver)
     application = KakaoDeliveryApplication(packets, exports, coordinator.submit)
-    with question_api(question_store, tmp_path, delivery=application) as (api, _state, _reads):
+    with question_api(question_store, tmp_path, delivery=application, reports=reports) as (
+        api,
+        _state,
+        _reads,
+    ):
         yield api, coordinator, launcher, exports, driver, application
 
 

@@ -78,6 +78,36 @@ occurrence의 선택과 역할, 직접 연결을 확인한 사진 포인터만 �
 병합 시 한 사진의 서로 다른 메시지 연결이나 동일 occurrence의 상충 역할은 거절한다.
 이 계약과 선택 검증은 정식 질문 작성·발행이 이미 활성화됐다는 뜻이 아니다.
 
+### 질문 Artifact에 붙는 방식
+
+- 질문·묶음의 기존 공개 JSON 버전과 DB 모양은 그대로 둔다. 첫 질문 revision은
+  기존 `question.json`과 `report-review.json`을 한 file-set으로 발행한다. 후속
+  revision은 원래 receipt의 typed pointer만 작은 `report-review-links.json`에
+  고정한다. 이전 정식 질문·묶음은 새 member가 없어도 이전대로 읽는다.
+- 질문 DB owner는 기존 `CREATE` 의도/CAS를 재사용한다. 보고서에서 온 최초 질문은
+  해당 그룹 순번을 origin ordinal로, 선택 시작 메시지의 정본 occurrence를
+  중복 판단 키로 사용한다. 보고서용 멱등 namespace는 자동 후보와 분리한다.
+  다른 멱등 키로 같은 occurrence를 저장해도 덮어쓰거나 새 정식 질문을 만들지 않는다.
+- 읽기 시 일괄 Artifact metadata에서 해당 revision에 속한 member를 찾고, receipt·
+  원본·근거 사진 lifecycle/hash를 다시 검증한다. 정본 normalization은 한 번만
+  해석한다. 승인 역할은 (normalization revision, 행), 수동 사진은 같은 revision의
+  stable attachment ID에 인덱싱한다. 질문별 보기·편집·출력만 이 해석을 명시적으로
+  사용한다. 여러 질문을 읽는다고 proof를 전체 원본에 합치지 않는다. 명시적 병합에서만
+  입력 proof들을 합치고 역할 또는 사진 위치가 서로 다르면 거절한다.
+- 기존 자동 후보 조회는 순서 미확정 원본을 계속 거절한다. 사람이 확인한 출처 읽기는
+  순서 미확정 원본에서 필요한 행과 이미 받은 사진을 찾을 수 있지만 시각대를 추정하거나
+  원본 사진의 상태를 올리지 않는다. 같은 turn 자료의 별도 PDF 파이프라인은 두지 않는다.
+- Studio에서 학생 질문·조교 답변의 역할과 포함 여부를 고르고, 사진별 위치는 초깃값
+  '연결하지 않음'에서 직접 변경한다. 같은 화면에서 미리 볼 수 있는 미배정 사진도
+  기간/원본을 검증할 수 없는 별도 보관 별칭(`U####`)은 이 명령에서 붙이지 않는다.
+  최초 저장이 확인되면 기존 '질문 검토'로 이동할 수 있다. 그 exact revision에서
+  일반 '학생별 PDF'의 자료 목록에 담는다.
+- `POST .../reports/adopt`는 기존 Studio 세션·CSRF와 API의 EDIT 검사를 재사용한다.
+  공개 요청은 표시 별칭과 그룹 위치만 전달하고, 결과와 원본 SHA는 Catalog에서 고정한다.
+  새 peer schema는 기존 v1의 바이트를 바꾸지 않고 ADOPT 요청·응답을 추가한다.
+  Studio의 같은 선택은 같은 멱등 키에 매핑되며, 변경된 선택으로 이미 저장한
+  질문을 몰래 대체하지 않는다.
+
 ## 완료를 판단하는 증거
 
 1. 합성 실환경: 수락된 원본, 아동별 명부 격리, 입력/결과 해시 고정, 확정 전 사진 미포함,

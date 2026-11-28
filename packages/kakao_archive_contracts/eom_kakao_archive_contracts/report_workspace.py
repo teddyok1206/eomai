@@ -8,9 +8,11 @@ from pydantic import ConfigDict, Field, TypeAdapter, model_validator
 from .render import FrozenModel, Sha256
 from .report_coupling import (
     MAX_REPORT_MESSAGES,
+    MAX_REPORT_PHOTOS,
     KakaoReportPeriod,
     KakaoReportQuestionGroup,
     MessageKey,
+    PhotoKey,
     TimeBasis,
 )
 
@@ -122,11 +124,38 @@ class ReportCreateIntent(_Private):
     idempotency_key: str = Field(pattern=r"^[!-~]{16,128}$", repr=False)
 
 
+class ReportPhotoSelection(_Private):
+    photo_key: PhotoKey
+    message_key: MessageKey
+
+
+class ReportAdoptInput(_Child):
+    schema_version: Literal["kakao-report-adoption/1.0"] = "kakao-report-adoption/1.0"
+    group_ordinal: int = Field(strict=True, ge=1, le=160)
+    student_message_keys: tuple[MessageKey, ...] = Field(
+        min_length=1, max_length=MAX_REPORT_MESSAGES
+    )
+    reply_message_keys: tuple[MessageKey, ...] = Field(max_length=MAX_REPORT_MESSAGES)
+    confirmed_photos: tuple[ReportPhotoSelection, ...] = Field(max_length=MAX_REPORT_PHOTOS)
+
+
+class ReportAdoptIntent(_Private):
+    action: Literal["ADOPT"] = "ADOPT"
+    command: ReportAdoptInput
+    idempotency_key: str = Field(pattern=r"^[!-~]{16,128}$", repr=False)
+
+
 type ReportQuery = Annotated[
     ReportListQuery | ReportBatchQuery | ReportDraftQuery, Field(discriminator="action")
 ]
+type ReportDocumentIntent = ReportQuery | ReportCreateIntent | ReportAdoptIntent
 type ReportIntent = Annotated[
-    ReportListQuery | ReportBatchQuery | ReportDraftQuery | ReportPhotoQuery | ReportCreateIntent,
+    ReportListQuery
+    | ReportBatchQuery
+    | ReportDraftQuery
+    | ReportPhotoQuery
+    | ReportCreateIntent
+    | ReportAdoptIntent,
     Field(discriminator="action"),
 ]
 
@@ -231,11 +260,21 @@ class ReportPhotoDescriptor(_Child):
     sha256: Sha256
 
 
+class ReportAdoptOutcome(_Child):
+    action: Literal["ADOPT"] = "ADOPT"
+    group_ordinal: int = Field(strict=True, ge=1, le=160)
+    room_id: str = Field(pattern=r"^kakaoroom_[0-9a-f]{32}$")
+    question_id: str = Field(pattern=r"^kakaoquestion_[0-9a-f]{32}$")
+    question_revision_id: str = Field(pattern=r"^kakaoquestionrev_[0-9a-f]{32}$")
+    replayed: bool = Field(strict=True)
+
+
 type ReportQueryOutcome = Annotated[
     ReportHistory | ReportBatchOutcome | ReportDraft, Field(discriminator="action")
 ]
+type ReportDocumentOutcome = ReportQueryOutcome | ReportAdoptOutcome
 type ReportOutcome = Annotated[
-    ReportHistory | ReportBatchOutcome | ReportDraft | ReportPhotoDescriptor,
+    ReportHistory | ReportBatchOutcome | ReportDraft | ReportPhotoDescriptor | ReportAdoptOutcome,
     Field(discriminator="action"),
 ]
 _OUTCOME: TypeAdapter[ReportOutcome] = TypeAdapter(ReportOutcome)
@@ -244,7 +283,15 @@ _OUTCOME: TypeAdapter[ReportOutcome] = TypeAdapter(ReportOutcome)
 def parse_report_outcome(value: object, intent: ReportIntent) -> ReportOutcome:
     outcome = _OUTCOME.validate_python(value)
     match = False
-    if isinstance(intent, ReportCreateIntent) and isinstance(outcome, ReportBatchOutcome):
+    if isinstance(intent, ReportAdoptIntent) and isinstance(outcome, ReportAdoptOutcome):
+        command = intent.command
+        match = (
+            command.source_binding_id,
+            command.batch_id,
+            command.child_id,
+            command.group_ordinal,
+        ) == (outcome.source_binding_id, outcome.batch_id, outcome.child_id, outcome.group_ordinal)
+    elif isinstance(intent, ReportCreateIntent) and isinstance(outcome, ReportBatchOutcome):
         batch = outcome.batch
         match = (
             batch.source_binding_id,

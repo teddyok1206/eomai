@@ -24,7 +24,7 @@ const DENIED = new Set(["PERMISSION_DENIED", "KAKAO_ARCHIVE_PERMISSION_DENIED", 
 const REJECTED_INTENT = new Set(["KAKAO_ARCHIVE_REQUEST_INVALID", "HTTP_422",
   "KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT", "KAKAO_ARCHIVE_BINDING_RETIRED"]);
 
-export function createKakaoReports({document, api, explainError, schedule, unschedule, pollMilliseconds}) {
+export function createKakaoReports({document, api, explainError, schedule, unschedule, pollMilliseconds, onOpenQuestion = () => {}}) {
   const view = {};
   let owner = null, binding = null, allowed = false, visible = false, generation = 0;
   let studentRows = new Map(), history = new Map(), selectedStudents = [], currentBatch = null;
@@ -327,6 +327,98 @@ export function createKakaoReports({document, api, explainError, schedule, unsch
     entry.append(el("figcaption", PHOTO_ROLE[photo.relationship]), open);
     return entry;
   }
+  function reviewGroup(draft, group, ordinal, byMessage, photos) {
+    const section = el("details", undefined, "kakao-report-review");
+    section.append(el("summary", "검토하고 질문으로 저장"));
+    section.addEventListener("toggle", () => {
+      if (!section.open || section.childElementCount !== 1) return;
+      const inputs = el("fieldset", undefined, "kakao-question-review");
+      inputs.append(el("legend", "저장할 질문과 답변"),
+        el("p", "학생과 조교의 글을 확인하세요. 사진은 대화 위치를 직접 고른 경우에만 연결합니다.", "muted-label"));
+      const suggestedRoles = new Map([...group.student_message_keys.map(key => [key, "student"]),
+        ...group.reply_message_keys.map(key => [key, "staff"])]);
+      const roles = new Map();
+      let order = 0;
+      for (const key of [...suggestedRoles.keys()].sort()) {
+        const message = byMessage.get(key), select = el("select");
+        select.setAttribute("aria-label", `대화 ${++order}의 역할`);
+        for (const [value, title] of [["", "넣지 않기"], ["student", "학생 질문"], ["staff", "조교 답변"]]) {
+          if (value && message.known_role !== "unknown" && message.known_role !== value) continue;
+          const option = el("option", title); option.value = value; select.append(option);
+        }
+        select.value = suggestedRoles.get(key); roles.set(key, {select, order});
+        inputs.append(labeled(`${order}. ${message.text.slice(0, 76) || "사진 메시지"}`, select));
+      }
+      const photoTargets = new Map();
+      for (const [index, photo] of photos) {
+        const line = el("details");
+        line.append(el("summary", `사진 ${index + 1} · ${PHOTO_ROLE[photo.relationship]}`),
+          photoCard(draft, photo));
+        const target = el("select"); target.setAttribute("aria-label", `사진 ${index + 1} 넣을 위치`);
+        photoTargets.set(photo.key, target);
+        line.append(labeled("사진 넣을 위치", target)); inputs.append(line);
+      }
+      function syncTargets() {
+        for (const target of photoTargets.values()) {
+          const previous = target.value;
+          target.replaceChildren(el("option", "연결하지 않음")); target.firstChild.value = "";
+          for (const [key, {select, order}] of roles) {
+            if (!select.value) continue;
+            const option = el("option", `대화 ${order} · ${ROLE[select.value]}`);
+            option.value = key; target.append(option);
+          }
+          if (Array.from(target.options).some(option => option.value === previous)) target.value = previous;
+        }
+      }
+      for (const {select} of roles.values()) select.addEventListener("change", syncTargets);
+      syncTargets();
+      const feedback = el("p", undefined, "form-message"); feedback.setAttribute("role", "status");
+      let working = false;
+      const save = button("검토한 질문으로 저장", async () => {
+        const token = generation, request = draftRequest;
+        const current = () => live(token) && request === draftRequest && section.isConnected;
+        if (working || !current()) return;
+        const keys = role => [...roles].filter(([, entry]) => entry.select.value === role).map(([key]) => key);
+        const student = keys("student"), reply = keys("staff");
+        if (!student.length || (reply.length && reply[0] < student[0])) {
+          feedback.textContent = "첫 대화를 학생 질문으로 포함하고 질문·답변 순서를 확인해 주세요."; return;
+        }
+        const body = {
+          schema_version: "kakao-report-adoption/1.0", source_binding_id: draft.source_binding_id,
+          batch_id: draft.batch_id, child_id: draft.child_id, group_ordinal: ordinal,
+          student_message_keys: student, reply_message_keys: reply,
+          confirmed_photos: [...photoTargets].filter(([, target]) => target.value)
+            .map(([photo_key, target]) => ({photo_key, message_key: target.value})),
+        };
+        working = true; save.disabled = true; inputs.disabled = true;
+        feedback.textContent = "검토한 질문을 저장하고 있습니다.";
+        try {
+          // Same scope and exact selection keep their key across redirects, reloads and retries.
+          const bytes = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(body)));
+          if (!current()) return;
+          const key = "kakao-adopt-" + Array.from(new Uint8Array(bytes), v => v.toString(16).padStart(2, "0")).join("");
+          const saved = await api(BASE + "/adopt", {method: "POST", mutation: true, body, headers: {"Idempotency-Key": key}});
+          if (!current()) return;
+          if (saved?.action !== "ADOPT" || saved.source_binding_id !== binding || saved.batch_id !== draft.batch_id ||
+              saved.child_id !== draft.child_id || saved.group_ordinal !== ordinal ||
+              !/^kakaoroom_[0-9a-f]{32}$/.test(saved.room_id) || !/^kakaoquestion_[0-9a-f]{32}$/.test(saved.question_id) ||
+              !/^kakaoquestionrev_[0-9a-f]{32}$/.test(saved.question_revision_id)) throw new Error("다른 질문이 반환됐습니다.");
+          feedback.textContent = "질문을 저장했습니다. 질문 검토에서 수정하거나 PDF 자료에 넣을 수 있습니다.";
+          save.replaceWith(button("저장한 질문 열기", () => { if (current()) void onOpenQuestion(saved); }, "button primary"));
+        } catch (error) {
+          if (!current()) return;
+          if (DENIED.has(error?.code)) { clearPrivate(); note("이 채널의 질문을 저장할 권한이 없습니다.", true); return; }
+          feedback.textContent = {
+            KAKAO_ARCHIVE_CANDIDATE_ALREADY_REGISTERED: "이미 저장된 질문입니다. 질문 검토에서 기존 질문을 열어 주세요.",
+            KAKAO_REPORT_REVIEW_SELECTION_INVALID: "질문·답변의 순서나 사진 위치를 확인해 주세요. 다른 대화 범위의 사진은 붙일 수 없습니다.",
+          }[error?.code] || `저장 결과를 확인하지 못했습니다. 같은 내용으로 다시 확인할 수 있습니다. ${explainError(error)}`;
+          save.disabled = false; inputs.disabled = false;
+        } finally { working = false; }
+      }, "button primary");
+      section.append(inputs, save, feedback);
+    });
+    return section;
+  }
   function renderDraft(draft) {
     const byMessage = new Map(draft.messages.map(message => [message.key, message]));
     const photos = new Map(), unlinked = [];
@@ -363,6 +455,11 @@ export function createKakaoReports({document, api, explainError, schedule, unsch
       const card = el("section", undefined, "kakao-report-group");
       card.append(el("h3", `질문 후보 ${index + 1}`), ...group.student_message_keys.map(message),
         el("h4", "답변 후보"), ...(group.reply_message_keys.length ? group.reply_message_keys.map(message) : [el("p", "연결된 답변이 없습니다.", "muted-label")]));
+      const messages = new Set([...group.student_message_keys, ...group.reply_message_keys]);
+      const choices = draft.photos.entries();
+      const reviewPhotos = [...choices].filter(([, photo]) => photo.key.startsWith("P") &&
+        (photo.relationship === "UNLINKED" || (photo.relationship === "SUGGESTED" && messages.has(photo.message_key))));
+      card.append(reviewGroup(draft, group, index + 1, byMessage, reviewPhotos));
       view.draft.append(card);
     });
     if (!draft.groups.length) view.draft.append(el("p", "자동으로 묶은 질문이 없습니다. 아래 미분류 자료를 확인할 수 있습니다.", "empty-state"));

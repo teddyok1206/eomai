@@ -100,6 +100,12 @@ CATALOG_SCHEMA_RESOURCES: Mapping[str, CatalogSchemaResource] = MappingProxyType
             "1.0",
             "sha256:a668b5db1ba3852e1dc62d687d36e27a7ae263cd910405d732882a1eadfe6f1d",
         ),
+        "kakao-report-review-links-v1": CatalogSchemaResource(
+            "schemas/kakao-archive/report-review-links-v1.schema.json",
+            "resources/kakao-archive/report-review-links-v1.schema.json",
+            "1.0",
+            "sha256:991b871ecd4b4cb1e4a290820df5ccf53c4cc77c942449c5d85e8f09e24d41bf",
+        ),
         "kakao-concept-task-store-v1": CatalogSchemaResource(
             "schemas/kakao-archive/concept-task-store-v1.schema.json",
             "resources/kakao-archive/concept-task-store-v1.schema.json",
@@ -339,6 +345,12 @@ CATALOG_SCHEMA_RESOURCES: Mapping[str, CatalogSchemaResource] = MappingProxyType
             "resources/kakao-archive/catalog-kakao-report-workspace-v1.schema.json",
             "1.0",
             "sha256:5f85a759445721c1cb0cde36726a89a70fd22b9698eb3f6b79631bc0340d2383",
+        ),
+        "catalog-kakao-report-workspace-v2": CatalogSchemaResource(
+            "schemas/kakao-archive/catalog-kakao-report-workspace-v2.schema.json",
+            "resources/kakao-archive/catalog-kakao-report-workspace-v2.schema.json",
+            "2.0",
+            "sha256:199164e850e7cba0f9677728311705cd129235c905e2e1c3578b6669efea923e",
         ),
         "kakao-report-evidence-index-v1": CatalogSchemaResource(
             "schemas/kakao-archive/report-evidence-index-v1.schema.json",
