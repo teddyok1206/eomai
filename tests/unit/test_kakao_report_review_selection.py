@@ -1,0 +1,253 @@
+"""A proposed alias cannot become an approved link or impersonate another source."""
+
+from dataclasses import replace
+from datetime import date
+
+import pytest
+from eom_catalog_contracts.kakao_media import MEDIA_BLOB_REF, MEDIA_FORMAT_REF
+from eom_catalog_contracts.kakao_report_evidence import (
+    REPORT_EVIDENCE_REF,
+    REPORT_INPUT_REF,
+    KakaoReportEvidenceIndex,
+    ReportMessageReference,
+    ReportPhotoReference,
+    report_evidence_sha256,
+)
+from eom_catalog_contracts.kakao_report_requests import (
+    KakaoReportSourcePin,
+    KakaoReportStudentSources,
+)
+from eom_catalog_contracts.kakao_report_review import KakaoReportGroupReview
+from eom_catalog_contracts.kakao_source import SUPERVISED_SOURCE_RESOLUTION_REF
+from eom_catalog_contracts.kakao_supervised_source import (
+    SUPERVISED_PROOF_MEMBER,
+    SUPERVISED_PROOF_REF,
+)
+from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
+from eom_catalog_service.kakao_report_batch_execution import OpenedKakaoReportDraft
+from eom_catalog_service.kakao_report_input_store import StoredKakaoReportInput
+from eom_catalog_service.kakao_report_review_selection import select_reviewed_report_group
+from eom_identifiers import sha256_bytes
+from eom_kakao_archive_contracts.report_coupling import (
+    KakaoReportCouplingInput,
+    KakaoReportCouplingResult,
+    KakaoReportPeriod,
+    validate_coupling_result,
+)
+from eom_workflow.kakao_report_request import REPORT_RESULT_MEMBER, REPORT_RESULT_REF
+
+from tests.unit.test_kakao_report_workflow_contracts import ident, member
+
+
+@pytest.fixture
+def selection_case():
+    period = KakaoReportPeriod(start_date=date(2026, 11, 24), end_date_inclusive=date(2026, 11, 27))
+    sources = tuple(
+        KakaoReportSourcePin(
+            room_id=ident("kakaoroom", digit),
+            mapping_revision_id=ident("kakaomappingrev", digit),
+            source_revision_id=ident("kakaosourcerev", digit),
+            resource_version=1,
+            resolution=member("resolution.json", SUPERVISED_SOURCE_RESOLUTION_REF, digit=digit),
+        )
+        for digit in "12"
+    )
+    selection = KakaoReportStudentSources(
+        source_binding_id=ident("kakaobinding"),
+        student_id=ident("kakaostudent"),
+        display_revision_id=ident("kakaostudentrev"),
+        period=period,
+        sources=sources,
+        limit_exceeded=False,
+    )
+    messages = tuple(
+        ReportMessageReference(
+            key=f"M{number:04d}",
+            source_revision_id=sources[number >= 4].source_revision_id,
+            row_ordinal=number,
+            occurrence_id=ident("kakaomessage", str(number)),
+        )
+        for number in range(1, 5)
+    )
+    photos = tuple(
+        ReportPhotoReference(
+            key=key,
+            source_revision_id=sources[other].source_revision_id,
+            original=member("photo.png", MEDIA_FORMAT_REF, mime="image/png", digit=digit),
+            media_receipt=member("media.json", MEDIA_BLOB_REF, digit=digit),
+            byte_count=95,
+            attachment_revision_id=ident("kakaoattachmentrev", digit) if direct else None,
+            review_evidence=None
+            if direct
+            else member(SUPERVISED_PROOF_MEMBER, SUPERVISED_PROOF_REF),
+            review_ordinal=None if direct else int(digit) - 3,
+        )
+        for key, digit, direct, other in (
+            ("P0001", "3", True, False),
+            ("P0002", "4", False, False),
+            ("P0003", "5", False, True),
+            (None, "6", False, False),
+        )
+    )
+    work = KakaoReportCouplingInput.model_validate(
+        {
+            "period": period.model_dump(mode="json"),
+            "evidence_sha256": report_evidence_sha256(
+                selection, messages, photos[:3], photos[3:], True
+            ),
+            "windows": [
+                {"key": key, "order_evidence": "CSV_LOCAL_UNVERIFIED", "boundary_limited": True}
+                for key in ("W01", "W02")
+            ],
+            "messages": [
+                {
+                    "key": ref.key,
+                    "window_key": "W01" if i < 3 else "W02",
+                    "speaker_key": f"S{i + 1:04d}",
+                    "known_role": role,
+                    "text": "fixture message",
+                    "local_date": day,
+                    "time_basis": "CSV_LOCAL_UNVERIFIED",
+                    "kind": "TEXT",
+                }
+                for i, (ref, role, day) in enumerate(
+                    zip(
+                        messages,
+                        ("unknown", "staff", "unknown", "student"),
+                        ("2026-11-24", "2026-11-25", "2026-11-28", "2026-11-26"),
+                        strict=True,
+                    )
+                )
+            ],
+            "photos": [
+                {"key": "P0001", "window_key": "W01", "existing_message_key": "M0002"},
+                {"key": "P0002", "window_key": "W01", "existing_message_key": None},
+                {"key": "P0003", "window_key": "W02", "existing_message_key": None},
+            ],
+        }
+    )
+    digest = sha256_bytes(work.encoded())
+    index = KakaoReportEvidenceIndex(
+        child_id=ident("kakaoreportchild"),
+        selection=selection,
+        input_sha256=digest,
+        messages=messages,
+        photos=photos[:3],
+        unplaced_photos=photos[3:],
+        media_incomplete=True,
+    )
+    result = KakaoReportCouplingResult.model_validate(
+        {
+            "input_sha256": digest,
+            "groups": [
+                {"student_message_keys": ["M0001"], "reply_message_keys": ["M0002", "M0003"]},
+                {"student_message_keys": ["M0004"], "reply_message_keys": []},
+            ],
+            "photo_candidates": [
+                {"photo_key": "P0002", "message_key": "M0002", "reason": "VISIBLE_CONTENT"}
+            ],
+        }
+    )
+    opened = OpenedKakaoReportDraft(
+        StoredKakaoReportInput(
+            member("report-index.json", REPORT_EVIDENCE_REF),
+            member("report-input.json", REPORT_INPUT_REF, digest=digest),
+            index,
+            index.verify_input(work.encoded()),
+            len(work.encoded()),
+            (),
+        ),
+        member(REPORT_RESULT_MEMBER, REPORT_RESULT_REF, digit="7"),
+        validate_coupling_result(work, result),
+        "Synthetic learner",
+    )
+    review = {
+        "source_binding_id": selection.source_binding_id,
+        "batch_id": ident("kakaoreportbatch"),
+        "child_id": index.child_id,
+        "expected_result_sha256": opened.result.sha256,
+        "group_ordinal": 1,
+        "student_message_keys": ["M0001"],
+        "reply_message_keys": ["M0002"],
+        "confirmed_photos": [],
+    }
+    return opened, review
+
+
+def test_only_explicit_confirmation_attaches_unlinked_photo(selection_case):
+    opened, review = selection_case
+    automatic = select_reviewed_report_group(
+        KakaoReportGroupReview.model_validate(review), opened=opened, batch_id=review["batch_id"]
+    )
+    assert [(photo.reference.key, photo.relation) for photo in automatic.photos] == [
+        ("P0001", "SOURCE")
+    ]
+    revised = KakaoReportGroupReview.model_validate(
+        review | {"confirmed_photos": [{"photo_key": "P0002", "message_key": "M0001"}]}
+    )
+    approved = select_reviewed_report_group(revised, opened=opened, batch_id=review["batch_id"])
+    assert approved.source == opened.prepared.index.selection.sources[0]
+    assert approved.student[0].reference == opened.prepared.index.messages[0]
+    assert approved.local_date == date(2026, 11, 24)
+    assert approved.time_basis == "CSV_LOCAL_UNVERIFIED"
+    assert approved.photos[1].reference == opened.prepared.index.photos[1]
+    assert approved.photos[1].message == approved.student[0].reference
+    assert approved.photos[1].relation == "MANUAL_CONFIRMED"
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"group_ordinal": 3},
+        {"student_message_keys": ["M0004"], "reply_message_keys": []},
+        {"student_message_keys": ["M0002"], "reply_message_keys": []},
+        {"student_message_keys": ["M0003"], "reply_message_keys": []},
+        {"reply_message_keys": ["M0003", "M0002"]},
+        {"confirmed_photos": [{"photo_key": "P0001", "message_key": "M0001"}]},
+        {"confirmed_photos": [{"photo_key": "P0003", "message_key": "M0001"}]},
+        {"confirmed_photos": [{"photo_key": "P0009", "message_key": "M0002"}]},
+    ],
+)
+def test_refuses_unsupported_selection(selection_case, updates):
+    opened, review = selection_case
+    command = KakaoReportGroupReview.model_validate(review | updates)
+    with pytest.raises(KakaoArchiveError, match="REVIEW_SELECTION_INVALID"):
+        select_reviewed_report_group(command, opened=opened, batch_id=review["batch_id"])
+
+
+def test_result_and_batch_pins_required_even_if_aliases_look_identical(selection_case):
+    opened, review = selection_case
+    command = KakaoReportGroupReview.model_validate(review)
+    changed = replace(
+        opened, result=opened.result.model_copy(update={"sha256": sha256_bytes(b"different")})
+    )
+    with pytest.raises(KakaoArchiveError, match="PRECONDITION_FAILED"):
+        select_reviewed_report_group(command, opened=changed, batch_id=review["batch_id"])
+    with pytest.raises(KakaoArchiveError, match="PRECONDITION_FAILED"):
+        select_reviewed_report_group(
+            command, opened=opened, batch_id=ident("kakaoreportbatch", "9")
+        )
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"room_id": ident("kakaoroom")},
+        {"group_ordinal": True},
+        {"student_message_keys": []},
+        {"reply_message_keys": ["M0001"]},
+        {"reply_message_keys": ["M0002", "M0002"]},
+        {"confirmed_photos": [{"photo_key": "U0001", "message_key": "M0001"}]},
+        {"confirmed_photos": [{"photo_key": "P0002", "message_key": "M0003"}]},
+        {
+            "confirmed_photos": [
+                {"photo_key": "P0002", "message_key": "M0001"},
+                {"photo_key": "P0002", "message_key": "M0002"},
+            ]
+        },
+    ],
+)
+def test_closed_command_and_distinct_review_keys(selection_case, updates):
+    _opened, review = selection_case
+    with pytest.raises(ValueError):
+        KakaoReportGroupReview.model_validate(review | updates)

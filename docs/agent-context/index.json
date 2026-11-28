@@ -224,6 +224,8 @@
         "services/catalog_service/eom_catalog_service/kakao_report_authorization.py",
         "services/catalog_service/eom_catalog_service/kakao_report_workspace.py",
         "packages/catalog_contracts/eom_catalog_contracts/kakao_report_rpc.py",
+        "packages/catalog_contracts/eom_catalog_contracts/kakao_report_review.py",
+        "services/catalog_service/eom_catalog_service/kakao_report_review_selection.py",
         "packages/kakao_archive_contracts/eom_kakao_archive_contracts/report_workspace.py",
         "apps/application_api/eom_api/routers/kakao_reports.py",
         "apps/web_gui/eom_web_gui/kakao_report_routes.py",
@@ -238,6 +240,7 @@
       ],
       "test_paths": [
         "tests/unit/test_kakao_report_coupling.py",
+        "tests/unit/test_kakao_report_review_selection.py",
         "tests/integration/test_kakao_report_evidence.py",
         "tests/integration/test_kakao_report_batch.py",
         "tests/integration/test_kakao_report_runner.py",
@@ -248,6 +251,7 @@
       ],
       "reference_paths": [
         "docs/architecture/KAKAO_STUDENT_ARCHIVE_REPORTS.md",
+        "docs/architecture/KAKAO_REPORT_REVIEW_ADOPTION.md",
         "docs/operations/KAKAO_ARCHIVE_IMPLEMENTATION_CHECKPOINT.md"
       ]
     },

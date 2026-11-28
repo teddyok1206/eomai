@@ -49,3 +49,8 @@ preset revision·hash의 모델 후보/PLATFORM/capacity만 재사용한다. 같
 → `kakao_report_rpc.py` → API `routers/kakao_reports.py` → Studio `kakao_report_routes.py`와
 `static/kakao-reports.js`가 공개 경계다. 이력 인덱스는 0104다. 보고서 초안은 정본 질문
 편집이나 PDF 출력을 자동으로 실행하지 않는다.
+
+[검토 채택 설계](../architecture/KAKAO_REPORT_REVIEW_ADOPTION.md)의 첫 경계는
+`kakao_report_review.py`의 선택 계약과 `kakao_report_review_selection.py`다. 사람이
+확인한 그룹을 정확한 입력·결과와 대조해 원본 occurrence 및 사진 포인터로 해석한다.
+선택 검증만으로 정식 질문이 저장되거나 운영 기능이 열린 것은 아니다.
