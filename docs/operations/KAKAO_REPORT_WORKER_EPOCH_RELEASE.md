@@ -132,3 +132,32 @@ systemd `Environment=` 설정값만 보면 기존 `EnvironmentFile=`에서 재�
 선행 `43dbf2aa`의 좁은 successor `2889c278`은 `kakao-reports.js`와 빌드 기록만
 바뀐 wheel로 적용했다. 로그인 응답 및 실제 제공 asset SHA를 확인했고 API/Catalog/
 Runner/HWPX/Chat은 재시작하지 않았다. 운영 사용자 사진 표시 결과는 별도 기록한다.
+
+## 검토한 질문 저장과 PDF 연결 — 2026-11-28 19:50 UTC
+
+- 소스 `588404f20ba8fc23022954947ba126853acffa99`를 커밋·푸시했다.
+  기존 보고서의 정확한 입력·결과를 재사용하고, 사람이 사진의 위치를 직접 확인한
+  질문만 기존 질문 편집·학생 packet/PDF 발행 경로에 저장한다. 새 수집·AI 실행이나
+  원본/실패 이력 변경은 없다. 모호한 사진과 시각은 확인되지 않은 상태를 유지한다.
+- 가드된 임시 PostgreSQL에서 합성 CSV와 미연결 사진을 원본으로 수락한 뒤 Studio
+  → API → Catalog에서 동시 채택, 원본 사진 열기, 질문 수정·재조회, 학생 묶음,
+  실제 렌더러 PDF 1쪽의 사진 1장과 같은 결과 다운로드/재전송을 검증했다.
+  같은 채택 요청은 질문 하나, 같은 PDF 요청은 렌더 1회를 사용했다. 원본 시각이
+  미확정인 경우 FINAL은 거절하고 DRAFT로 내려받았다. 격리 Chromium 16개도 통과했다.
+  임시 DB 회귀는 기능 513개 PASS, 별도 전체 ORM 대조에서 기존 0098 migration의
+  `ix_jobs_variation_hwpx_ready`가 ORM 선언에 없는 차이 1개가 남았다.
+  이 변경은 migration·job index를 추가·삭제하지 않는다.
+- API 네 wheel의 RECORD 및 실제 설치본 OpenAPI, Web과 pure contracts의 잠금
+  closure·격리 설치 검증이 통과했다. 두 빌드의 Kakao contracts wheel 내용은
+  RECORD가 동일하다. 현재 설치본과 후보 비교는 보고서·질문·PDF와 해당 계약의
+  변경으로 제한됐다.
+- 최초 시도에서는 systemd의 Catalog 기동 신호 직후 실제 환경 확인이 너무 일러
+  이전 호환본으로 복귀했다. 사용자가 제공한 같은 인증으로 준비된 정확한 wheel을
+  재사용하고 Catalog PID의 실제 import 경로를 대기한 뒤 API/Web을 순차 재기동했다.
+  `/opt/eom/api-releases/588404f20ba8fc23022954947ba126853acffa99`의 보호 설치본을
+  Catalog/API/Web의 활성 PID에서 확인했다. HTTPS 준비 상태·새 asset SHA,
+  비인증 채택 요청 거절(401)을 확인했다. 슬롯 런너·HWPX·Chat·Kakao 수집기·
+  GPU INDEX/QUERY의 PID는 적용 중 그대로였고 새로운 policy나 DB 변경은 없었다.
+- 실제 방 자료로 만든 이전 운영 초안은 그대로 열 수 있다. 사용자 사진 선택·정식
+  질문 저장·수정과 실제 학생 PDF 다운로드는 이번 적용 뒤 별도로 확인한다.
+  전체 방 인벤토리/주기 수집은 아직 배포하지 않았다.
