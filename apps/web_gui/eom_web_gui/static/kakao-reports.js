@@ -347,7 +347,18 @@ export function createKakaoReports({document, api, explainError, schedule, unsch
     }
     view.draft.replaceChildren(el("h2", `${draft.student_name} · 검토 초안`),
       el("p", "자동으로 묶은 질문·답변 후보입니다. 사람 검토 전이며 정본이나 PDF로 확정되지 않았습니다.", "muted-label"));
+    if (draft.photos.length) {
+      view.draft.append(el("p", `보관 사진 ${draft.photos.length}장 · 질문·답변에 표시 ${draft.photos.length - unlinked.length}장 · 미연결 ${unlinked.length}장`, "muted-label"));
+    } else {
+      view.draft.append(el("p", "이 초안에서 열 수 있는 보관 사진이 없습니다.", "muted-label"));
+    }
     if (draft.media_incomplete) view.draft.append(el("p", "받지 못했거나 연결을 확인하지 못한 사진이 있습니다.", "form-message"));
+    if (unlinked.length) {
+      const details = el("details", undefined, "kakao-report-group");
+      details.open = true;
+      details.append(el("summary", `아직 연결하지 못한 사진 ${unlinked.length}개`), el("p", "어느 질문에 속하는지 확정하지 않았으며, 기간도 확인되지 않았을 수 있습니다.", "muted-label"),
+        ...unlinked.map(photo => photoCard(draft, photo))); view.draft.append(details);
+    }
     draft.groups.forEach((group, index) => {
       const card = el("section", undefined, "kakao-report-group");
       card.append(el("h3", `질문 후보 ${index + 1}`), ...group.student_message_keys.map(message),
@@ -358,11 +369,6 @@ export function createKakaoReports({document, api, explainError, schedule, unsch
     if (draft.unresolved_message_keys.length) {
       const details = el("details", undefined, "kakao-report-group");
       details.append(el("summary", `미분류 대화 ${draft.unresolved_message_keys.length}개`), ...draft.unresolved_message_keys.map(message)); view.draft.append(details);
-    }
-    if (unlinked.length) {
-      const details = el("details", undefined, "kakao-report-group");
-      details.append(el("summary", `아직 연결하지 못한 사진 ${unlinked.length}개`), el("p", "어느 질문에 속하는지 확정하지 않았으며, 기간도 확인되지 않았을 수 있습니다.", "muted-label"),
-        ...unlinked.map(photo => photoCard(draft, photo))); view.draft.append(details);
     }
   }
   return {install, setContext, setVisible};
