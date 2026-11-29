@@ -27,6 +27,7 @@ from .auto_room_browser import (
 from .manual_download import ManualDownloads, Page
 from .profile import BrowserRuntimeError
 from .remote_input import XvncInputControl, run_input_config
+from .room_list_probe import probe_room_list
 from .supervised_room import SupervisedRoomDriver
 
 START_SECONDS = 10.0
@@ -203,6 +204,7 @@ async def run_manual(config: setup.ManualSetup, stopping: asyncio.Event) -> None
     context: BrowserContext | None = None
     downloads: ManualDownloads | None = None
     supervised: SupervisedRoomDriver | None = None
+    roster_probe: asyncio.Task[None] | None = None
     closed = asyncio.Event()
     failure: BaseException | None = None
     try:
@@ -244,6 +246,7 @@ async def run_manual(config: setup.ManualSetup, stopping: asyncio.Event) -> None
             lambda arguments: run_input_config(arguments, setup.child_environment())
         )
         supervised = SupervisedRoomDriver(config.fence, opened, downloads, input_control, stopping)
+        roster_probe = asyncio.create_task(probe_room_list(config.fence, opened, stopping))
         while not stopping.is_set():
             if child.poll() is not None:
                 raise BrowserRuntimeError("KAKAO_BROWSER_XVNC_EXITED")
@@ -260,6 +263,9 @@ async def run_manual(config: setup.ManualSetup, stopping: asyncio.Event) -> None
     except BaseException as error:
         failure = error
     finally:
+        if roster_probe is not None:
+            roster_probe.cancel()
+            await asyncio.gather(roster_probe, return_exceptions=True)
         # Record incomplete transfers before context close removes SDK temp files.
         if supervised is not None:
             try:

@@ -56,6 +56,9 @@ lifetime과 원래 실행 pin을 저장한다. 기존 `kakao_profile_runtime`을
 목록 관측이다. exact 채널 목록에서 내부 방 key와 스크롤/로딩 표시만 반환한다. 스크롤
 끝이나 로딩 표시 부재만으로 scope 완료를 선언하지 않는다. 가상 목록은 모의 Chromium으로
 검증했으며, 실방 필터·종료 증거, 브라우저 driver 연결, 지속 스케줄러는 별도다.
+`room_list_probe.py`는 같은 MANUAL 창에서 실방 구조를 확인하는 짧고 선택적인 운영 진단이다.
+root가 profile/채널과 시간 창을 지정할 때만 동작한다. 24개 이하의 aggregate 샘플만 private
+runtime에 쓰며 제목·본문·방 key는 넣지 않는다. 이 진단은 수집 driver나 coverage 증명이 아니다.
 
 MANUAL 전용 `manual_driver.py`는 원격 크롬을 열 때 공식 파트너센터 목록(`/profiles`)을
 한 번만 요청한다. 채널/방 주소나 사용자 입력은 사용하지 않고 복구된 탭을 덮어쓰지 않는다.

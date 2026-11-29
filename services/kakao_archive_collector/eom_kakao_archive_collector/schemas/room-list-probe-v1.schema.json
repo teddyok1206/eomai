@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:eom:kakao:room-list-probe:1.0",
+  "oneOf": [{"$ref": "#/$defs/arm"}, {"$ref": "#/$defs/sample"}],
+  "$defs": {
+    "probe_id": {"type": "string", "pattern": "^kakaorosterprobe_[0-9a-f]{32}$"},
+    "provider_key": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,128}$"},
+    "utc": {"type": "string", "format": "date-time", "pattern": "Z$"},
+    "pixel": {"type": "integer", "minimum": 0, "maximum": 33554432},
+    "count": {"type": "integer", "minimum": 0, "maximum": 512},
+    "arm": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema_version", "probe_id", "profile_id", "space_key", "channel_key",
+        "created_at", "expires_at"],
+      "properties": {
+        "schema_version": {"const": "kakao-room-list-probe-arm/1.0"},
+        "probe_id": {"$ref": "#/$defs/probe_id"},
+        "profile_id": {"type": "string", "pattern": "^kakaoprofile_[0-9a-f]{32}$"},
+        "space_key": {"$ref": "#/$defs/provider_key"},
+        "channel_key": {"$ref": "#/$defs/provider_key"},
+        "created_at": {"$ref": "#/$defs/utc"},
+        "expires_at": {"$ref": "#/$defs/utc"}
+      }
+    },
+    "sample": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema_version", "probe_id", "ordinal", "observed_at", "status", "view"],
+      "properties": {
+        "schema_version": {"const": "kakao-room-list-probe-sample/1.0"},
+        "probe_id": {"$ref": "#/$defs/probe_id"},
+        "ordinal": {"type": "integer", "minimum": 1, "maximum": 24},
+        "observed_at": {"$ref": "#/$defs/utc"},
+        "status": {"enum": ["VIEW", "MULTIPLE_TABS", "NOT_READY", "LAYOUT", "IDENTITY", "LIMIT"]},
+        "view": {
+          "type": ["object", "null"], "additionalProperties": false,
+          "required": ["loaded", "previous_overlap", "top", "viewport_height", "content_height",
+            "loading_marked"],
+          "properties": {
+            "loaded": {"$ref": "#/$defs/count"},
+            "previous_overlap": {"$ref": "#/$defs/count"},
+            "top": {"$ref": "#/$defs/pixel"},
+            "viewport_height": {"$ref": "#/$defs/pixel"},
+            "content_height": {"$ref": "#/$defs/pixel"},
+            "loading_marked": {"type": "boolean"}
+          }
+        }
+      },
+      "if": {"properties": {"status": {"const": "VIEW"}}},
+      "then": {"properties": {"view": {"type": "object"}}},
+      "else": {"properties": {"view": {"type": "null"}}}
+    }
+  }
+}
