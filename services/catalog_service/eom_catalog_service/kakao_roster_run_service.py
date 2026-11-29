@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Literal, cast
 from uuid import UUID, uuid4, uuid5
 
+from eom_catalog_contracts.kakao_archive_binding import KakaoCollectionPolicyRevision
 from eom_catalog_contracts.kakao_room_intake import manual_channel_identity_sha256
 from eom_catalog_contracts.kakao_roster_coverage import KakaoRosterCoverageApproval
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
@@ -18,6 +19,7 @@ from eom_kakao_archive_contracts.capture import (
     ROSTER_SELECTED_SCOPE,
     CaptureCapability,
     CaptureCommand,
+    CaptureInventory,
     CaptureResult,
     validate_capture_contract,
     validate_capture_result,
@@ -25,6 +27,11 @@ from eom_kakao_archive_contracts.capture import (
 from eom_kakao_archive_contracts.execution import WorkerExecution
 from eom_kakao_archive_contracts.kakao_remote import ProfileFence
 from eom_kakao_archive_contracts.render import LocalMember
+from eom_kakao_archive_contracts.room_inventory_observation import (
+    MAX_ROSTER_OBSERVATION_BYTES,
+    ROSTER_OBSERVATION_FILE,
+    ROSTER_OBSERVATION_REF,
+)
 from eom_operator_identity import ActorContext, PermissionKey
 from eom_orchestrator.database import build_session_factory
 from eom_protocol.artifact_members import ArtifactMemberPointer
@@ -40,17 +47,30 @@ from .kakao_archive_authorization import (
 )
 from .kakao_archive_commands import validate_kakao_idempotency_key
 from .kakao_archive_models import KakaoCollectionPolicyRevisionRecord
+from .kakao_archive_service import kakao_policy_revision_view
 from .kakao_collection_browser_models import KakaoCollectionBrowserRecord as Browser
 from .kakao_manual_models import KakaoProfileRuntimeRecord as Profile
-from .kakao_roster_inventory import ROSTER_INVENTORY_ARTIFACT_TYPE, ROSTER_INVENTORY_MEMBER
+from .kakao_roster_inventory import (
+    ROSTER_INVENTORY_ARTIFACT_TYPE,
+    ROSTER_INVENTORY_MEMBER,
+    ReconciledRoster,
+    reconcile_roster_observation,
+)
 from .kakao_roster_inventory_publication import PublishedRosterInventory
 from .kakao_roster_run_authorization import (
+    CompletedRosterPin,
     authorize_kakao_roster_preparation,
+    completed_roster_pin,
+    require_current_completed_roster,
     roster_approval_pointer,
+    roster_inventory_pointer,
     validate_roster_approval_metadata,
 )
 from .kakao_roster_run_models import KakaoRosterRunRecord as Run
-from .kakao_source_pointers import validate_source_pointer_metadata
+from .kakao_source_pointers import (
+    resolve_optional_kakao_json_sibling,
+    validate_source_pointer_metadata,
+)
 
 type RosterRunState = Literal["QUEUED", "COMPLETED", "AUTH_REQUIRED", "FAILED"]
 _INVALID = "KAKAO_ARCHIVE_ROSTER_APPROVAL_INVALID"
@@ -76,27 +96,21 @@ class PreparedRosterRun:
     binding_version: int
 
 
+@dataclass(frozen=True, slots=True)
+class CompletedRosterRun:
+    pin: CompletedRosterPin
+    policy: KakaoCollectionPolicyRevision
+    coverage: CaptureCapability = field(repr=False)
+    roster: ReconciledRoster = field(repr=False)
+    published: PublishedRosterInventory = field(repr=False)
+
+
 def _id(prefix: str, run_id: str) -> str:
     return f"{prefix}_{uuid5(_NAMESPACE, prefix + ':' + run_id).hex}"
 
 
 def _status(row: Run) -> RosterRunStatus:
-    inventory = None
-    if row.state == "COMPLETED":
-        if (
-            row.result_artifact_id is None
-            or row.result_artifact_revision_id is None
-            or row.result_sha256 is None
-        ):
-            raise KakaoArchiveError(_RESULT_INVALID)
-        inventory = ArtifactMemberPointer(
-            artifact_id=row.result_artifact_id,
-            artifact_revision_id=row.result_artifact_revision_id,
-            member_path=ROSTER_INVENTORY_MEMBER,
-            schema_ref=CAPTURE_REF,
-            media_type="application/json",
-            sha256=row.result_sha256,
-        )
+    inventory = roster_inventory_pointer(row) if row.state == "COMPLETED" else None
     return RosterRunStatus(row.run_id, cast(RosterRunState, row.state), inventory)
 
 
@@ -398,6 +412,12 @@ class KakaoRosterRunService:
         """Rebuild identical command bytes from the stored parent and exact browser epoch."""
         with self._sessions.begin() as session:
             row, browser, pointer = self._proof(session, run_id, browser_id, phase)
+        return self._rebuild(row, browser, pointer)
+
+    def _rebuild(
+        self, row: Run, browser: Browser, pointer: ArtifactMemberPointer
+    ) -> PreparedRosterRun:
+        run_id = row.run_id
         approval, coverage, size = self._coverage(
             pointer,
             owner=row.owner_operator_id,
@@ -453,6 +473,76 @@ class KakaoRosterRunService:
             pointer,
             row.binding_version,
         )
+
+    def load_completed(self, run_id: str) -> CompletedRosterRun:
+        """Recover the original approved source for trusted Catalog promotion."""
+        with self._sessions.begin() as session:
+            row = session.get(Run, run_id)
+            if row is None or row.state != "COMPLETED" or row.finished_at is None:
+                raise KakaoArchiveError(_RESULT_INVALID)
+            pin, _, policy, approval = completed_roster_pin(
+                session,
+                row,
+                adapter_release_sha256=self.adapter_sha256,
+            )
+            browser = session.scalar(select(Browser).where(Browser.roster_run_id == run_id))
+            if (
+                browser is None
+                or browser.profile_id != self.profile_id
+                or browser.phase != "CLOSED"
+                or browser.close_kind != "STOPPED"
+                or browser.closed_at is None
+                or browser.closed_at > row.finished_at
+            ):
+                raise KakaoArchiveError(_FENCE)
+            observation = resolve_optional_kakao_json_sibling(
+                session,
+                pin.inventory,
+                member_path=ROSTER_OBSERVATION_FILE,
+                schema_ref=ROSTER_OBSERVATION_REF,
+            )
+            if observation is None:
+                raise KakaoArchiveError(_RESULT_INVALID)
+            policy_view = kakao_policy_revision_view(policy)
+        original = self._rebuild(row, browser, approval)
+        request = original.request
+        try:
+            inv_raw = self._read_roster_member(pin.inventory, 8 * 1024 * 1024)
+            inventory = CaptureInventory.model_validate_json(inv_raw)
+            published = PublishedRosterInventory(inventory, pin.inventory)
+            _outcome(original, published)
+            roster = reconcile_roster_observation(
+                self._read_roster_member(observation, MAX_ROSTER_OBSERVATION_BYTES),
+                command=request.command,
+                capability=original.coverage,
+                fence=original.fence,
+                channel_key=request.channel_key,
+                space_key=request.space_key,
+                now=self._clock(),
+            )
+            if roster.confirmed_at >= request.expires_at:
+                raise ValueError
+        except (OSError, ValueError):
+            raise KakaoArchiveError(_RESULT_INVALID) from None
+        self.assert_completed(pin)
+        return CompletedRosterRun(pin, policy_view, original.coverage, roster, published)
+
+    def _read_roster_member(self, pointer: ArtifactMemberPointer, maximum: int) -> bytes:
+        return self._artifacts.read_member(
+            artifact_id=pointer.artifact_id,
+            revision_id=pointer.artifact_revision_id,
+            member_path=pointer.member_path,
+            sha256=pointer.sha256,
+            schema_ref=pointer.schema_ref,
+            media_type=pointer.media_type,
+            max_bytes=maximum,
+        )
+
+    def assert_completed(self, pin: CompletedRosterPin) -> None:
+        with self._sessions.begin() as session:
+            require_current_completed_roster(
+                session, pin, adapter_release_sha256=self.adapter_sha256
+            )
 
     def _recheck(
         self,

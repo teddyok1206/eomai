@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import Final, Literal
 from uuid import UUID, uuid5
 
+from eom_catalog_contracts.kakao_collection import KakaoRoomCollectionCreate
 from eom_catalog_contracts.kakao_room_intake import (
     MANUAL_ROOM_EVIDENCE_REFS,
     manual_channel_identity_sha256,
@@ -34,7 +35,7 @@ from eom_orchestrator.file_set_control_artifacts import (
 )
 from eom_protocol.artifact_members import ArtifactMemberPointer
 from pydantic import BaseModel
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from .artifacts import CatalogArtifactService
@@ -49,6 +50,7 @@ from .kakao_capability_models import KakaoCapabilityAcceptanceRecord as Receipt
 from .kakao_room_intake_models import KakaoManualChannelPinRecord
 from .kakao_roster_inventory import ROSTER_INVENTORY_ARTIFACT_TYPE, ReconciledRoster
 from .kakao_roster_inventory_publication import PublishedRosterInventory
+from .kakao_roster_run_authorization import CompletedRosterPin, require_current_completed_roster
 from .kakao_source_pointers import (
     resolve_pinned_kakao_json_member,
     validate_source_pointer_metadata,
@@ -57,6 +59,7 @@ from .kakao_source_pointers import (
 _INVALID = "KAKAO_ARCHIVE_ROSTER_CAPABILITY_INVALID"
 _MEDIA: Final = "application/json"
 _NAMESPACE = UUID("cf78f1a5-af66-4ab3-8e7b-be872a992d4c")
+type RoomAuthority = Callable[[Session, bool], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +81,26 @@ class RosterRoomSelections:
         if (value := self._rooms.get(room_id)) is None:
             raise KakaoArchiveError(_INVALID)
         return value
+
+
+def _reservation(owner: str, selection: _RosterRoomSelection, adapter: str) -> tuple[str, str]:
+    request = canonical_json_bytes(
+        [
+            owner,
+            selection.binding_id,
+            selection.room_id,
+            adapter,
+            selection.inventory_revision_id,
+            selection.inventory.sha256,
+        ]
+    )
+    key = "kakao:roster-cap:" + sha256_bytes(request)[7:]
+    return key, "kakaocapabilityrev_" + uuid5(_NAMESPACE, key).hex
+
+
+def _require_selection(pin: CompletedRosterPin, selection: _RosterRoomSelection) -> None:
+    if (selection.binding_id, selection.inventory) != (pin.source_binding_id, pin.inventory):
+        raise KakaoArchiveError(_INVALID)
 
 
 def roster_room_selections(
@@ -219,23 +242,130 @@ class KakaoRosterRoomCapabilityService:
         authorize_roster: Callable[[], None],
     ) -> PinnedRosterRoomInput:
         """Internal only: the authoritative inventory owner rechecks the accepted selection."""
-        authorize_roster()
         selection = selections.select(room_id)
         owner = actor.operator_id
-        if owner is None or selection.observed_at > datetime.now(UTC):
+        if owner is None:
             raise KakaoArchiveError(_INVALID)
-        request = canonical_json_bytes(
-            [
-                owner,
+
+        def current(session: Session, lock: bool) -> None:
+            authorize_kakao_actor(
+                session,
+                actor,
+                PermissionKey.KAKAO_ARCHIVE_COLLECT,
+                now=datetime.now(UTC),
+                admin_only=True,
+            )
+            actual, binding = authorize_kakao_binding_scope(
+                session,
+                actor,
                 selection.binding_id,
-                selection.room_id,
-                self._adapter,
-                selection.inventory_revision_id,
-                selection.inventory.sha256,
-            ]
+                PermissionKey.KAKAO_ARCHIVE_READ,
+                lock=lock,
+            )
+            if (actual, binding.resource_version) != (owner, expected_binding_version):
+                raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+
+        return self._accept(
+            owner,
+            selection,
+            publisher=publisher,
+            source_commit=source_commit,
+            current=current,
+            authorize_roster=authorize_roster,
         )
-        key = "kakao:roster-cap:" + sha256_bytes(request)[7:]
-        revision = "kakaocapabilityrev_" + uuid5(_NAMESPACE, key).hex
+
+    def planned_commands(
+        self,
+        pin: CompletedRosterPin,
+        selections: RosterRoomSelections,
+    ) -> tuple[KakaoRoomCollectionCreate, ...]:
+        if pin.adapter_release_sha256 != self._adapter:
+            raise KakaoArchiveError(_INVALID)
+        commands = []
+        for selection in selections._rooms.values():
+            _require_selection(pin, selection)
+            _, revision = _reservation(pin.owner_operator_id, selection, self._adapter)
+            commands.append(
+                KakaoRoomCollectionCreate(
+                    source_binding_id=pin.source_binding_id,
+                    room_id=selection.room_id,
+                    capability_revision_id=revision,
+                    expected_binding_version=pin.binding_version,
+                    expected_policy_revision_id=pin.policy_revision_id,
+                )
+            )
+        return tuple(commands)
+
+    def accepted_revisions(
+        self,
+        pin: CompletedRosterPin,
+        commands: tuple[KakaoRoomCollectionCreate, ...],
+    ) -> frozenset[str]:
+        """A batch receipt lookup, not permission to read/use any returned capability."""
+        if not commands:
+            return frozenset()
+        expected = {cmd.capability_revision_id: cmd.room_id for cmd in commands}
+        with self._sessions.begin() as session:
+            require_current_completed_roster(session, pin, adapter_release_sha256=self._adapter)
+            rows = session.execute(
+                select(Receipt.capability_revision_id, Receipt.room_id).where(
+                    Receipt.owner_operator_id == pin.owner_operator_id,
+                    Receipt.source_binding_id == pin.source_binding_id,
+                    Receipt.adapter_release_sha256 == self._adapter,
+                    Receipt.capability_revision_id.in_(expected),
+                )
+            )
+            accepted = set()
+            for revision, room_id in rows:
+                if expected[revision] != room_id:
+                    raise KakaoArchiveError(_INVALID)
+                accepted.add(revision)
+            return frozenset(accepted)
+
+    def accept_for_completed_roster(
+        self,
+        pin: CompletedRosterPin,
+        selections: RosterRoomSelections,
+        room_id: str,
+        *,
+        publisher: ControlFileSetPublisher,
+        source_commit: str,
+    ) -> PinnedRosterRoomInput:
+        selection = selections.select(room_id)
+        _require_selection(pin, selection)
+
+        def current(session: Session, lock: bool) -> None:
+            require_current_completed_roster(
+                session, pin, adapter_release_sha256=self._adapter, lock=lock
+            )
+
+        def authorize() -> None:
+            with self._sessions.begin() as session:
+                current(session, False)
+
+        return self._accept(
+            pin.owner_operator_id,
+            selection,
+            publisher=publisher,
+            source_commit=source_commit,
+            current=current,
+            authorize_roster=authorize,
+        )
+
+    def _accept(
+        self,
+        owner: str,
+        selection: _RosterRoomSelection,
+        *,
+        publisher: ControlFileSetPublisher,
+        source_commit: str,
+        current: RoomAuthority,
+        authorize_roster: Callable[[], None],
+    ) -> PinnedRosterRoomInput:
+        authorize_roster()
+        if selection.observed_at > datetime.now(UTC):
+            raise KakaoArchiveError(_INVALID)
+        key, revision = _reservation(owner, selection, self._adapter)
         capability = _project(
             selection.binding_id,
             revision,
@@ -261,23 +391,24 @@ class KakaoRosterRoomCapabilityService:
         proof_raw = canonical_json_bytes(proof.model_dump(mode="json"))
         digest = sha256_bytes(proof_raw)
 
-        def current(session: Session, *, lock: bool) -> None:
-            authorize_kakao_actor(
-                session,
-                actor,
-                PermissionKey.KAKAO_ARCHIVE_COLLECT,
-                now=datetime.now(UTC),
-                admin_only=True,
-            )
-            actual, binding = authorize_kakao_binding_scope(
-                session, actor, selection.binding_id, PermissionKey.KAKAO_ARCHIVE_READ, lock=lock
-            )
-            if (actual, binding.resource_version) != (owner, expected_binding_version):
-                raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+        def scope(session: Session, lock: bool) -> None:
+            current(session, lock)
             _scope(session, proof)
 
         with self._sessions.begin() as session:
-            current(session, lock=False)
+            scope(session, False)
+            prior = session.get(Receipt, revision)
+            if prior is not None:
+                pointer = resolve_pinned_kakao_json_member(
+                    session,
+                    artifact_id=prior.manifest_artifact_id,
+                    revision_id=prior.manifest_artifact_revision_id,
+                    member_path="verification.json",
+                    sha256=digest,
+                    permitted_schemas=(ROSTER_ROOM_CAPABILITY_REF,),
+                )
+                self._verify_receipt(prior, pointer, proof)
+                return PinnedRosterRoomInput(capability, proof)
         with tempfile.TemporaryDirectory(
             prefix="kakao-roster-room.", dir=publisher.settings.staging_root
         ) as folder:
@@ -311,7 +442,7 @@ class KakaoRosterRoomCapabilityService:
         )
         with self._sessions.begin() as session:
             lock_kakao_intent(session, owner, "capability/" + selection.binding_id, key)
-            current(session, lock=True)
+            scope(session, True)
             validate_source_pointer_metadata(session, pointer)
             prior = session.get(Receipt, revision)
             if prior is None:

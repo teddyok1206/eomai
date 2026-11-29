@@ -50,7 +50,9 @@ def _binding_id(value: str) -> str:
     return value
 
 
-def _policy_view(row: KakaoCollectionPolicyRevisionRecord) -> KakaoCollectionPolicyRevision:
+def kakao_policy_revision_view(
+    row: KakaoCollectionPolicyRevisionRecord,
+) -> KakaoCollectionPolicyRevision:
     try:
         return KakaoCollectionPolicyRevision(
             source_binding_id=row.source_binding_id,
@@ -81,7 +83,7 @@ def _view(
                 Literal["DRAFT", "RETIRED"], receipt.result_state if receipt else binding.state
             ),
             resource_version=receipt.result_version if receipt else binding.resource_version,
-            policy_revision=_policy_view(policy),
+            policy_revision=kakao_policy_revision_view(policy),
             created_at=binding.created_at,
             updated_at=receipt.completed_at if receipt else binding.updated_at,
         )
@@ -282,7 +284,9 @@ class KakaoArchiveService:
             if binding.resource_version == 2147483647:
                 raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
             policy = self._policy(session, binding_id, binding.current_policy_revision_id)
-            _policy_view(policy)  # An invalid stored hash never becomes a valid successor.
+            kakao_policy_revision_view(
+                policy
+            )  # An invalid stored hash never becomes a valid successor.
             now = datetime.now(UTC)
             if isinstance(command, KakaoBindingUpdatePolicy):
                 policy = self._new_policy(session, binding_id, owner, command.policy, now, policy)

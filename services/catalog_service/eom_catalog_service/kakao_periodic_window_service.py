@@ -1,5 +1,6 @@
 """Catalog owner of a periodic cursor over ordinary, independently fenced room runs."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, cast
@@ -45,6 +46,7 @@ from .kakao_periodic_publication import (
     read_periodic_plan,
 )
 from .kakao_room_intake_models import KakaoManualChannelPinRecord as ChannelPin
+from .kakao_roster_run_authorization import CompletedRosterPin, require_current_completed_roster
 from .kakao_source_pointers import (
     resolve_pinned_kakao_json_member,
     validate_source_pointer_metadata_batch,
@@ -54,6 +56,7 @@ type WindowState = Literal["OPEN", "AUTH_REQUIRED", "COMPLETED", "PARTIAL"]
 type WindowProgress = Literal[
     "ROOM_QUEUED", "ADVANCED", "WAITING", "AUTH_REQUIRED", "COMPLETED", "PARTIAL"
 ]
+type WindowAuthority = Callable[[Session, bool], Binding]
 _ACTIVE = ("OPEN", "AUTH_REQUIRED")
 _INVALID = "KAKAO_ARCHIVE_PERIODIC_WINDOW_INVALID"
 _PENDING_ROOM = "KAKAO_ARCHIVE_COLLECTION_ALREADY_PENDING"
@@ -191,9 +194,48 @@ class KakaoPeriodicWindowService:
     ) -> PeriodicWindowStatus:
         """Internal only: take a verified inventory owner's published plan, without dispatching."""
 
+        def current(session: Session, lock: bool) -> Binding:
+            return self._operator(session, actor, binding_id, lock=lock)
+
+        return self._accept_plan(binding_id, window_key, pointer, current=current)
+
+    def accept_completed_roster_plan(
+        self,
+        pin: CompletedRosterPin,
+        *,
+        window_key: str,
+        pointer: ArtifactMemberPointer,
+    ) -> PeriodicWindowStatus:
+        """Use the current owner of the persisted roster, not a synthetic actor."""
+
+        def current(session: Session, lock: bool) -> Binding:
+            return require_current_completed_roster(
+                session,
+                pin,
+                adapter_release_sha256=self._adapter,
+                lock=lock,
+            )
+
+        return self._accept_plan(
+            pin.source_binding_id,
+            window_key,
+            pointer,
+            current=current,
+            inventory=pin.inventory,
+        )
+
+    def _accept_plan(
+        self,
+        binding_id: str,
+        window_key: str,
+        pointer: ArtifactMemberPointer,
+        *,
+        current: WindowAuthority,
+        inventory: ArtifactMemberPointer | None = None,
+    ) -> PeriodicWindowStatus:
         def authorize() -> None:
             with self._sessions.begin() as session:
-                self._operator(session, actor, binding_id, lock=False)
+                current(session, False)
 
         plan = read_periodic_plan(
             pointer,
@@ -202,18 +244,20 @@ class KakaoPeriodicWindowService:
             artifacts=self._artifacts,
             authorize=authorize,
         )
+        if inventory is not None and plan.spec.inventory != inventory:
+            raise KakaoArchiveError(_INVALID)
         inventory_started = self._validate_membership(plan)
         with self._sessions.begin() as session:
-            binding = self._operator(session, actor, binding_id, lock=True)
-            current = session.get(Window, window_key)
-            if current is not None:
-                if (current.source_binding_id, current.owner_operator_id, _pointer(current)) != (
+            binding = current(session, True)
+            existing = session.get(Window, window_key)
+            if existing is not None:
+                if (existing.source_binding_id, existing.owner_operator_id, _pointer(existing)) != (
                     binding_id,
                     binding.owner_operator_id,
                     pointer,
                 ):
                     raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
-                return _status(current)
+                return _status(existing)
             policy = _validate_pins(session, binding, plan, pointer)
             if (
                 inventory_started < policy.created_at
@@ -257,6 +301,32 @@ class KakaoPeriodicWindowService:
             )
             session.add(row)
             session.flush()
+            return _status(row)
+
+    def find_completed_roster_window(
+        self,
+        pin: CompletedRosterPin,
+        window_key: str,
+    ) -> PeriodicWindowStatus | None:
+        """Recover an already accepted exact plan without issuing room capabilities again."""
+        with self._sessions.begin() as session:
+            require_current_completed_roster(session, pin, adapter_release_sha256=self._adapter)
+            row = session.get(Window, window_key)
+            if row is None:
+                return None
+            if (row.owner_operator_id, row.source_binding_id, row.policy_revision_id) != (
+                pin.owner_operator_id,
+                pin.source_binding_id,
+                pin.policy_revision_id,
+            ):
+                raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
+        if self._plan(row).spec.inventory != pin.inventory:
+            raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
+        with self._sessions.begin() as session:
+            require_current_completed_roster(session, pin, adapter_release_sha256=self._adapter)
+            row = session.get(Window, window_key)
+            if row is None:
+                raise KakaoArchiveError(_INVALID)
             return _status(row)
 
     def _validate_membership(self, plan: PeriodicCollectionPlan) -> datetime:

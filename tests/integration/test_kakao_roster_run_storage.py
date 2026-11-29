@@ -3,7 +3,7 @@
 import os
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
@@ -18,16 +18,28 @@ from eom_catalog_contracts.kakao_roster_coverage import (
     KakaoRosterCoverageApproval,
 )
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
-from eom_catalog_service import kakao_room_service, kakao_roster_inventory_publication
+from eom_catalog_service import (
+    kakao_room_service,
+    kakao_roster_inventory_publication,
+    kakao_roster_room_capabilities,
+)
 from eom_catalog_service.artifacts import CatalogArtifactService
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
+from eom_catalog_service.kakao_capability_models import KakaoCapabilityAcceptanceRecord
+from eom_catalog_service.kakao_capability_service import KakaoCapabilityService
 from eom_catalog_service.kakao_collection_browser_models import KakaoCollectionBrowserRecord
 from eom_catalog_service.kakao_collection_browser_service import KakaoCollectionBrowserService
+from eom_catalog_service.kakao_collection_service import KakaoCollectionService
 from eom_catalog_service.kakao_one_roster_collection import KakaoOneRosterCollection
+from eom_catalog_service.kakao_periodic_models import KakaoPeriodicRoomRunRecord
+from eom_catalog_service.kakao_periodic_plan import periodic_window_key
+from eom_catalog_service.kakao_periodic_window_service import KakaoPeriodicWindowService
 from eom_catalog_service.kakao_room_service import KakaoRoomService
+from eom_catalog_service.kakao_roster_periodic_promotion import KakaoRosterPeriodicPromotion
 from eom_catalog_service.kakao_roster_run_models import KakaoRosterRunRecord
 from eom_catalog_service.kakao_roster_run_service import KakaoRosterRunService
 from eom_identifiers import canonical_json_bytes, sha256_bytes
+from eom_identity_service.models import ApiSessionRecord, OperatorRecord
 from eom_kakao_archive_collector.auto_room_browser import write_auto_auth_refusal
 from eom_kakao_archive_contracts.capture import ROOM_AUTH_REFUSAL_NAME
 from eom_kakao_archive_contracts.room_inventory_observation import ROSTER_OBSERVATION_FILE
@@ -252,6 +264,9 @@ def test_exact_fenced_output_survives_recovery_without_new_claim(
         kakao_roster_inventory_publication, "datetime", SimpleNamespace(now=lambda _: h.now)
     )
     monkeypatch.setattr(kakao_room_service, "datetime", SimpleNamespace(now=lambda _: h.now))
+    monkeypatch.setattr(
+        kakao_roster_room_capabilities, "datetime", SimpleNamespace(now=lambda _: h.now)
+    )
     staged = []
     started = []
     alive = True
@@ -360,6 +375,131 @@ def test_exact_fenced_output_survives_recovery_without_new_claim(
             assert session.scalar(
                 select(func.count()).select_from(JobRecord).where(JobRecord.idempotency_key == key)
             ) == int(expected == "COMPLETED")
+    if exit_kind == "inventory":
+        _check_periodic_promotion_after_restart(f, run.run_id, result.inventory, monkeypatch)
+    else:
+        with pytest.raises(KakaoArchiveError, match="ROSTER_RESULT_INVALID"):
+            f.runs.load_completed(run.run_id)
+
+
+def _check_periodic_promotion_after_restart(f, run_id, inventory, monkeypatch):
+    h, browser = f.h, f.browser
+    # Finish the fixture's earlier ordinary room using the same closure owner.
+    manual = reserve(browser)
+    browser.service.request_stop(manual.browser_run_id)
+    browser.service.accept_closed(
+        manual.browser_run_id, observe_stopped=lambda i: closed(browser, i)
+    )
+    browser.service.record_unusable_one_room_output(manual.browser_run_id)
+    # No browser workspace survives. Real Studio auth is no longer reusable;
+    # the admitted work still belongs to the current operator.
+    with Session(h.engine) as session, session.begin():
+        session.execute(
+            update(ApiSessionRecord)
+            .where(
+                ApiSessionRecord.api_session_id == h.actor.session_id,
+            )
+            .values(idle_expires_at=datetime.now(UTC) - timedelta(seconds=1))
+        )
+    with pytest.raises(KakaoArchiveError, match="PERMISSION_DENIED"):
+        f.runs.status(h.actor, run_id)
+
+    def restart():
+        runs = KakaoRosterRunService(
+            f.catalog_engine,
+            artifacts=f.artifacts,
+            profile_id=h.profile,
+            adapter_release_sha256=browser.service.adapter_sha256,
+            clock=lambda: h.now,
+        )
+        caps = KakaoCapabilityService(
+            f.catalog_engine,
+            artifacts=f.artifacts,
+            adapter_release_sha256=browser.service.adapter_sha256,
+        )
+        collections = KakaoCollectionService(f.catalog_engine, capabilities=caps)
+        windows = KakaoPeriodicWindowService(f.catalog_engine, collections=collections)
+        return (
+            runs,
+            windows,
+            KakaoRosterPeriodicPromotion(
+                runs,
+                caps.roster,
+                windows,
+                publisher=f.publisher,
+                source_commit="a" * 40,
+                clock=lambda: h.now,
+                rooms_per_step=1,
+            ),
+        )
+
+    def counts(key):
+        with Session(h.engine) as session:
+            caps = session.scalar(
+                select(func.count())
+                .select_from(KakaoCapabilityAcceptanceRecord)
+                .where(
+                    KakaoCapabilityAcceptanceRecord.source_binding_id == f.binding,
+                    KakaoCapabilityAcceptanceRecord.idempotency_key.startswith("kakao:roster-cap:"),
+                )
+            )
+            plans = session.scalar(
+                select(func.count())
+                .select_from(JobRecord)
+                .where(
+                    JobRecord.idempotency_key
+                    == "kakao:periodic-plan:" + key.removeprefix("sha256:"),
+                )
+            )
+            links = session.scalar(
+                select(func.count())
+                .select_from(KakaoPeriodicRoomRunRecord)
+                .where(
+                    KakaoPeriodicRoomRunRecord.window_key == key,
+                )
+            )
+            return caps, plans, links
+
+    runs, _, first = restart()
+    loaded = runs.load_completed(run_id)
+    assert loaded.pin.inventory == inventory
+    key = periodic_window_key(
+        f.binding,
+        loaded.pin.policy_revision_id,
+        loaded.policy.policy.interval_minutes,
+        loaded.published.inventory.inventory_started_at,
+    )
+    assert first.advance(run_id) is None
+    assert counts(key) == (1, 0, 0)
+    _, windows, second = restart()
+
+    def interrupt(*_args, **_kwargs):
+        raise RuntimeError("synthetic interruption after plan publication")
+
+    monkeypatch.setattr(windows, "accept_completed_roster_plan", interrupt)
+    with pytest.raises(RuntimeError, match="after plan publication"):
+        second.advance(run_id)
+    assert counts(key) == (2, 1, 0)
+
+    runs, windows, third = restart()
+    accepted = third.advance(run_id)
+    assert accepted is not None and (accepted.window_key, accepted.room_count) == (key, 2)
+    assert third.advance(run_id) == accepted
+    assert counts(key) == (2, 1, 0)
+    assert windows.advance(key) == "ROOM_QUEUED"
+    assert restart()[1].advance(key) == "WAITING"
+    assert counts(key) == (2, 1, 1)
+    with Session(h.engine) as session, session.begin():
+        session.execute(
+            update(OperatorRecord)
+            .where(
+                OperatorRecord.operator_id == h.actor.operator_id,
+            )
+            .values(must_change_password=True)
+        )
+    with pytest.raises(KakaoArchiveError, match="PERMISSION_DENIED"):
+        restart()[2].advance(run_id)
+    assert counts(key) == (2, 1, 1)
 
 
 def test_roster_migration_matches_its_models_and_owner_role_cannot_rewrite_pins(

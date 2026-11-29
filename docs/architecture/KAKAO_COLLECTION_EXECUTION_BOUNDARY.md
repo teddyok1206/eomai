@@ -145,6 +145,29 @@ O(1)이다. 별도 파일 index나 실행 queue 없이 기존 run/task의 실제
   외부 key나 제목을 화면용 학생 이름으로 쓰지 않는다. 임시 방 테이블, 이름 매칭,
   방별 원본 복사는 정본 충돌/개인정보 혼입 위험을 늘리므로 추가하지 않는다.
 
+#### 종료된 목록에서 기존 창 계획 복구
+
+- Catalog만 `COMPLETED` 목록 실행을 기존 UTC 수집 창으로 넘긴다. 목록 포인터가 존재해도
+  접수 전·브라우저 종료 전·FAILED·인증 거절이면 시작하지 않는다. 권한은 실제로 접수된
+  목록의 owner와 현재 ADMIN/READ/COLLECT 및 동일 연결·정책·adapter·채널 승인에서 온다.
+  앱 세션/비밀번호, 임의 operator 주입 또는 브라우저 로그인 갱신은 필요하지 않다.
+- 최초 scope 승인 Artifact, 종료된 정확한 browser epoch, 저장된 inventory·순회 원본
+  revision 및 SHA에서 원래 명령/두 회차를 한 번 복구한다. 파일만으로 승인하지 않는다.
+  원 inventory 순서 전체를 기존 방별 capability와 계획으로 투영하고, 창의 key는 관측
+  시작 시각을 기준으로 고정한다. 재시작 뒤 현재 시각으로 창을 바꾸지 않는다.
+- 관리 경로의 정상 한 방·과거 계획 수락은 기존 경계를 그대로 사용한다. 목록 경로는
+  각 방의 proof에 exact provider digest/room/Artifact를 재대조하고, 같은 방/목록의 불변
+  capability receipt를 재사용한다. 창 DB 수락 전에도 목록 실행의 현재 scope와 전체
+  순서를 다시 검증한다. 새 큐/중복 정본/워커에게 DB 권한은 만들지 않는다.
+- 접근은 run 및 연결된 browser PK, UTC window key, room-key map과 기존 capability revision
+  PK 조회다. 10,000개까지 목록 해석·계획 검증은 선형이며, 방마다 전체 목록 bytes를 다시
+  읽지 않는다. 한 준비 호출은 소수의 새 capability만 만들고, 재시작은 기존 receipt를
+  이용한다. 이미 만들어진 창의 재조회는 같은 기록을 반환하며 방을 다시 시작하지 않는다.
+- 파일 해석·발행과 짧은 Catalog binding 쓰기 transaction을 분리한다. 원 창을 수락하기
+  전에 중단되면 같은 방 증거/원 계획 pointer만 재개한다. 권한 변경·열려 있는 이전 창은
+  해당 효과를 거절한다. 운영 timer가 새 목록을 접수하도록 활성화하는 일과 실제 scope
+  adapter 확인은 별도다. 임의 최신 목록이나 단일 방 수동 증거로 계획을 만들 수 없다.
+
 ### 목록으로 확인한 방의 수집 입력
 
 - Catalog가 채택된 완전 목록을 정본 방과 연결한 뒤에만 목록 기반 capability를 발행한다.
