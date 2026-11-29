@@ -362,8 +362,12 @@
         "schemas/kakao-archive/periodic-plan-v1.schema.json",
         "schemas/kakao-archive/room-inventory-observation-v1.schema.json",
         "schemas/kakao-archive/roster-room-capability-v1.schema.json",
+        "schemas/kakao-archive/roster-coverage-approval-v1.schema.json",
+        "services/catalog_service/eom_catalog_service/kakao_room_service.py",
         "services/catalog_service/eom_catalog_service/kakao_roster_inventory.py",
         "services/catalog_service/eom_catalog_service/kakao_roster_inventory_publication.py",
+        "services/catalog_service/eom_catalog_service/kakao_roster_run_service.py",
+        "services/catalog_service/eom_catalog_service/kakao_one_roster_collection.py",
         "services/catalog_service/eom_catalog_service/kakao_roster_room_capabilities.py",
         "services/catalog_service/eom_catalog_service/kakao_periodic_plan.py",
         "services/catalog_service/eom_catalog_service/kakao_periodic_publication.py",
@@ -380,6 +384,7 @@
         "tests/unit/test_kakao_roster_inventory.py",
         "tests/integration/test_kakao_periodic_publication.py",
         "tests/integration/test_kakao_roster_inventory_publication.py",
+        "tests/integration/test_kakao_roster_run_storage.py",
         "tests/integration/test_kakao_periodic_window_storage.py"
       ],
       "reference_paths": [

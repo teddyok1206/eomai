@@ -14,6 +14,7 @@ import pytest
 from eom_catalog_service.artifacts import CatalogArtifactService
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_archive_service import KakaoArchiveService
+from eom_catalog_service.kakao_room_models import KakaoRoomRecord
 from eom_catalog_service.kakao_room_service import KakaoRoomService
 from eom_catalog_service.kakao_roster_inventory import reconcile_roster_observation
 from eom_catalog_service.kakao_roster_inventory_publication import (
@@ -27,12 +28,12 @@ from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
 from eom_orchestrator.kakao_capture_inputs import KakaoCaptureInputError, KakaoCaptureOutputReader
 from eom_orchestrator.models import JobRecord
 from eom_orchestrator.settings import Settings
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
 from tests.integration.test_catalog_artifact_created_recovery import _settings
 from tests.integration.test_kakao_archive_storage import create, make_actor
-from tests.integration.test_kakao_room_storage import admit, observed
+from tests.integration.test_kakao_room_storage import admit, observed, student_and_map
 from tests.unit.test_kakao_roster_inventory import roster_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.api_integration]
@@ -85,18 +86,17 @@ def _publish(fixture, *, authorize=_allow, roster=None, raw=None):
     )
 
 
-def _register(fixture):
-    for found in fixture.roster.rooms:
-        binding = fixture.binding
-        admit(
+def _register(fixture, found):
+    binding = fixture.binding
+    return admit(
+        fixture.engine,
+        (fixture.actor, binding, fixture.directory),
+        values=observed(
             fixture.engine,
-            (fixture.actor, binding, fixture.directory),
-            values=observed(
-                fixture.engine,
-                binding.source_binding_id,
-                source_identity_sha256=found.identity_sha256,
-            ),
-        )
+            binding.source_binding_id,
+            source_identity_sha256=found.identity_sha256,
+        ),
+    )[0]
 
 
 def _jobs(fixture):
@@ -111,14 +111,18 @@ def _jobs(fixture):
         )
 
 
-def test_exact_inventory_and_private_source_publish_once_after_directory_resolution(
-    inventory_scope,
-):
+def test_concurrent_inventory_adopts_new_room_and_preserves_the_known_one(inventory_scope):
     fixture = inventory_scope
-    with pytest.raises(KakaoArchiveError, match="ROOM_NOT_REGISTERED"):
-        _publish(fixture)
-    assert _jobs(fixture) == []
-    _register(fixture)
+    known = _register(fixture, fixture.roster.rooms[0]).room
+    _, mapping = student_and_map(fixture.engine, fixture.actor, known)
+    known = fixture.directory.command_room(
+        fixture.actor,
+        fixture.binding.source_binding_id,
+        known.room_id,
+        mapping,
+        idempotency_key="roster-preserve-student-" + uuid4().hex,
+    ).room
+    assert known.mapping.state == "MAPPED"
 
     entered = Barrier(2)
 
@@ -132,6 +136,29 @@ def test_exact_inventory_and_private_source_publish_once_after_directory_resolut
     assert first == second == _publish(fixture)
     inventory, pointer = first.inventory, first.pointer
     assert inventory.inventory_complete and len(inventory.rooms) == 2
+    assert inventory.rooms[0].room_id == known.room_id
+    assert (
+        fixture.directory.get_room(fixture.actor, fixture.binding.source_binding_id, known.room_id)
+        == known
+    )
+    novel = fixture.directory.get_room(
+        fixture.actor,
+        fixture.binding.source_binding_id,
+        inventory.rooms[1].room_id,
+    )
+    assert novel.identity_level == "SOURCE_VERIFIED" and novel.mapping.state == "UNMAPPED"
+    assert novel.mapping.student_id is None and novel.display_name.startswith("목록에서 발견한 방")
+    with Session(fixture.engine) as session:
+        row = session.get(KakaoRoomRecord, novel.room_id)
+        assert (
+            row.evidence_artifact_id,
+            row.evidence_artifact_revision_id,
+            row.evidence_sha256,
+        ) == (
+            pointer.artifact_id,
+            pointer.artifact_revision_id,
+            fixture.roster.evidence.sha256,
+        )
     (job,) = _jobs(fixture)
     assert len(job.request["members"]) == 2 and job.status == "SUCCEEDED"
     evidence = fixture.roster.evidence
@@ -150,7 +177,6 @@ def test_exact_inventory_and_private_source_publish_once_after_directory_resolut
 
 def test_loss_after_publish_replays_and_a_different_scan_cannot_replace_it(inventory_scope):
     fixture = inventory_scope
-    _register(fixture)
     calls = 0
 
     def revoke_after_publication():
@@ -162,6 +188,7 @@ def test_loss_after_publish_replays_and_a_different_scan_cannot_replace_it(inven
     with pytest.raises(PermissionError, match="scope revoked"):
         _publish(fixture, authorize=revoke_after_publication)
     (job,) = _jobs(fixture)
+    assert not _registered_ids(fixture)
     original = _publish(fixture)
     assert original.pointer.artifact_revision_id == job.revision_id
 
@@ -179,7 +206,6 @@ def test_loss_after_publish_replays_and_a_different_scan_cannot_replace_it(inven
 
 def test_only_original_protected_attempt_and_in_time_handoff_can_be_published(inventory_scope):
     fixture = inventory_scope
-    _register(fixture)
     pins = fixture.pins
     start = pins["command"].issued_at
     request = AutoInventoryCommand(
@@ -237,3 +263,65 @@ def test_only_original_protected_attempt_and_in_time_handoff_can_be_published(in
         (job,) = _jobs(fixture)
         assert job.revision_id == first.pointer.artifact_revision_id
         assert original.read_bytes() == fixture.raw
+
+
+def _registered_ids(fixture):
+    with Session(fixture.engine) as session:
+        return tuple(
+            session.scalars(
+                select(KakaoRoomRecord.room_id).where(
+                    KakaoRoomRecord.source_binding_id == fixture.binding.source_binding_id,
+                )
+            )
+        )
+
+
+def test_existing_manual_admission_can_win_after_plan_without_changing_roster_ids(inventory_scope):
+    fixture = inventory_scope
+    calls = 0
+    accepted = []
+
+    def accept_one_during_publication():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            assert not _registered_ids(fixture)
+            accepted.append(_register(fixture, fixture.roster.rooms[0]).room)
+
+    result = _publish(fixture, authorize=accept_one_during_publication)
+    (manual,) = accepted
+    assert result.inventory.rooms[0].room_id == manual.room_id
+    assert (
+        fixture.directory.get_room(fixture.actor, fixture.binding.source_binding_id, manual.room_id)
+        == manual
+    )
+    assert len(_registered_ids(fixture)) == 2 and _publish(fixture) == result
+
+
+def test_room_adoption_is_batched_for_a_large_roster(inventory_scope):
+    fixture = inventory_scope
+    keys = tuple(f"fixture-room-{i}" for i in range(300))
+    value, pins = roster_fixture(
+        fixture.binding.source_binding_id,
+        rooms=keys,
+        inventory_revision_id="kakaoinventoryrev_" + uuid4().hex,
+    )
+    raw = value.encoded()
+    roster = reconcile_roster_observation(raw, **pins)
+    statements = []
+
+    def record(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.startswith("SELECT kakao_rooms.") or statement.startswith(
+            ("INSERT INTO kakao_rooms ", "INSERT INTO kakao_room_mapping_revisions ")
+        ):
+            statements.append(statement)
+
+    event.listen(fixture.engine, "before_cursor_execute", record)
+    try:
+        result = _publish(fixture, roster=roster, raw=raw)
+    finally:
+        event.remove(fixture.engine, "before_cursor_execute", record)
+    assert len(result.inventory.rooms) == len(keys) == len(_registered_ids(fixture))
+    assert len(set(room.room_id for room in result.inventory.rooms)) == len(keys)
+    assert sum(sql.startswith("SELECT kakao_rooms.") for sql in statements) == 2
+    assert 2 <= sum(sql.startswith("INSERT") for sql in statements) <= 6

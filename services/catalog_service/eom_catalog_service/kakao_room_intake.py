@@ -48,6 +48,7 @@ from sqlalchemy.orm import Session
 from .artifacts import CatalogArtifactService
 from .kakao_archive_authorization import KakaoArchiveError
 from .kakao_archive_commands import (
+    MANUAL_ROOM_OBSERVATION_KEY_PREFIX,
     kakao_command_sha256,
     lock_kakao_intent,
     validate_kakao_idempotency_key,
@@ -361,7 +362,7 @@ class KakaoRoomIntakeService:
                     },
                     primary="observation.json",
                     kind="kakao-room-identity",
-                    key="kakao:room-identity:" + scope,
+                    key=MANUAL_ROOM_OBSERVATION_KEY_PREFIX + scope,
                     schemas={"observation.json": ROOM_OBSERVATION_REF},
                     request=metadata | {"source_sha256": source.sha256},
                     authorize=authorize,

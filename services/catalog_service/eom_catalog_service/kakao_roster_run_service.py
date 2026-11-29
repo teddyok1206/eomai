@@ -42,10 +42,8 @@ from .kakao_archive_commands import validate_kakao_idempotency_key
 from .kakao_archive_models import KakaoCollectionPolicyRevisionRecord
 from .kakao_collection_browser_models import KakaoCollectionBrowserRecord as Browser
 from .kakao_manual_models import KakaoProfileRuntimeRecord as Profile
-from .kakao_roster_inventory_publication import (
-    ROSTER_INVENTORY_ARTIFACT_TYPE,
-    PublishedRosterInventory,
-)
+from .kakao_roster_inventory import ROSTER_INVENTORY_ARTIFACT_TYPE, ROSTER_INVENTORY_MEMBER
+from .kakao_roster_inventory_publication import PublishedRosterInventory
 from .kakao_roster_run_authorization import (
     authorize_kakao_roster_preparation,
     roster_approval_pointer,
@@ -94,7 +92,7 @@ def _status(row: Run) -> RosterRunStatus:
         inventory = ArtifactMemberPointer(
             artifact_id=row.result_artifact_id,
             artifact_revision_id=row.result_artifact_revision_id,
-            member_path="inventory.json",
+            member_path=ROSTER_INVENTORY_MEMBER,
             schema_ref=CAPTURE_REF,
             media_type="application/json",
             sha256=row.result_sha256,
@@ -533,7 +531,7 @@ class KakaoRosterRunService:
                     inventory.member_path,
                     inventory.schema_ref,
                     inventory.media_type,
-                ) != ("inventory.json", CAPTURE_REF, "application/json"):
+                ) != (ROSTER_INVENTORY_MEMBER, CAPTURE_REF, "application/json"):
                     raise KakaoArchiveError(_RESULT_INVALID)
                 row.result_artifact_id = inventory.artifact_id
                 row.result_artifact_revision_id = inventory.artifact_revision_id

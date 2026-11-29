@@ -25,10 +25,13 @@
 - `room_inventory_observation.py`는 두 순회를 고정 C1 command fingerprint에 묶는 private
   wire schema다. `kakao_roster_inventory.py`는 exact 프로필 fence/채널/scope와 순회를
   대조한다. 이 값은 활동 중인 세션이나 실제 채널 관측 범위를 스스로 인가하지 않는다.
-  `kakao_room_service.py`의 provider digest는 확인 경로와 무관한 기존 정본 ID로 해석한다.
-  `kakao_roster_inventory_publication.py`는 모든 방이 resolve됐을 때 순회 원본 한 파일과
-  논리 room ID로 된 C1 inventory 한 파일을 기존 Artifact owner로 발행한다. 같은 revision의
-  재조회는 같은 Artifacts를 사용하며 대화·파일명·학생 이름을 관측 증거에 담지 않는다.
+  `kakao_room_service.py`는 provider digest를 기준으로 기존 Room ID를 유지하고, 처음
+  발견된 방에는 수동·목록이 공통으로 사용할 정본 ID를 계산한다.
+  `kakao_roster_inventory_publication.py`는 순회 원본 한 파일과 C1 inventory 한 파일을
+  기존 Artifact owner로 발행하고 같은 binding 잠금에서 새 방만 일괄 채택한다. 새 방은
+  미연결 상태이며 방별 원본 사본을 만들지 않는다. 같은 revision 재조회는 동일 Artifact와
+  Room ID다. 목록 원본은 수동 실행 증거가 아니다. 나중에 확인한 최초 수동 원본은
+  `kakao_capability_service.py`가 별도로 참조하고 기존 방의 최초 근거는 보존한다.
 - `publish_staged_roster_inventory`는 완료·현재 인가된 원 attempt가 제출한 고정 파일을
   기존 `KakaoCaptureOutputReader`로 읽는다. 발행 I/O 전에 원 epoch/채널/만료/권한을 확인하고,
   그 기한 안에 끝난 원래 증거의 늦은 회수를 허용한다. 읽기 가능 여부는 권한이나 종료 증명이 아니다.
@@ -50,6 +53,6 @@
   확인한다. NAS 읽기, 브라우저 시작, 결과 채택은 window 잠금 안에서 실행하지 않는다.
 - 기존 room run의 종료가 증명되면 다음 순번으로 이동하고, 누락이 있으면 PARTIAL이다.
   인정된 provider 인증 거절은 같은 순번에서 멈춘다. 새 카카오 인증·변경된 승인 이후 복구,
-  실방 필터/종료 근거에 묶은 승인 발급, 새 방 등록, 주기 신호 연결은 남아 있다. 목록 기반 단일 방은
+  실방 필터/종료 근거에 묶은 승인 발급, 채택 완료 목록의 주기 신호 연결은 남아 있다. 목록 기반 단일 방은
   기존 early 확인 후 현재 목록만 추가로 탐색한다. 다른 scope까지 확인했다는 보장이 없다.
   운영 ONE_ROOM을 이 소스만으로 바꾸지 않는다.

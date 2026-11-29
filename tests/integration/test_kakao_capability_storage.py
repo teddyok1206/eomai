@@ -20,6 +20,9 @@ from eom_catalog_service.kakao_capability_models import KakaoCapabilityAcceptanc
 from eom_catalog_service.kakao_capability_service import KakaoCapabilityService
 from eom_catalog_service.kakao_collection_service import KakaoCollectionService
 from eom_catalog_service.kakao_manual_dispatch import KakaoManualApplication
+from eom_catalog_service.kakao_room_models import KakaoRoomRecord
+from eom_catalog_service.kakao_roster_inventory import reconcile_roster_observation
+from eom_catalog_service.kakao_roster_inventory_publication import publish_roster_inventory
 from eom_catalog_service.kakao_supervised_service import KakaoSupervisedRoomService
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_identity_service.models import ApiSessionRecord
@@ -31,7 +34,9 @@ from eom_kakao_archive_contracts.supervised_view import (
     StartSupervisedRoom,
     StopSupervisedRoom,
 )
+from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
 from eom_orchestrator.models import ArtifactRecord, ArtifactRevisionRecord
+from eom_orchestrator.settings import Settings
 from sqlalchemy import DateTime, String, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -42,6 +47,7 @@ from tests.integration.test_kakao_room_intake import intake as intake
 from tests.integration.test_kakao_room_storage import admit
 from tests.unit.test_kakao_archive_rules import csv_bytes
 from tests.unit.test_kakao_photo_alignment import GROUPS, document
+from tests.unit.test_kakao_roster_inventory import roster_fixture
 from tests.unit.test_kakao_supervised_room import transport as transport
 
 pytestmark = [pytest.mark.integration, pytest.mark.api_integration]
@@ -208,6 +214,79 @@ def test_supervised_room_uses_canonical_manual_proof_without_activating_auto(cap
         cap.service.select_supervised_room(outsider, binding, room, expected_version=1)
     with Session(cap.engine) as session:
         assert count_receipts(cap, session) == 0
+
+
+def test_roster_first_room_needs_manual_confirmation_and_preserves_both_proofs(cap):
+    intake, binding = cap.intake, cap.command.source_binding_id
+    value, pins = roster_fixture(
+        binding,
+        channel_key=cap.original.expected_channel_key,
+        rooms=(cap.original.expected_room_key, "novel-roster-room"),
+        inventory_revision_id="kakaoinventoryrev_" + uuid4().hex,
+    )
+    raw = value.encoded()
+    roster = reconcile_roster_observation(raw, **pins)
+    settings = intake.artifacts.settings
+    stored = publish_roster_inventory(
+        roster,
+        raw,
+        actor=cap.actor,
+        expected_binding_version=1,
+        directory=intake.rooms,
+        publisher=ControlFileSetPublisher(
+            cap.engine,
+            Settings(
+                staging_root=settings.staging_root, nas_artifact_root=settings.nas_artifact_root
+            ),
+        ),
+        source_commit="a" * 40,
+        authorize=lambda: None,
+    )
+    old, novel = stored.inventory.rooms
+    assert old.room_id == cap.command.room_id
+    with pytest.raises(KakaoArchiveError, match="CAPABILITY_UNVERIFIED"):
+        cap.service.select_supervised_room(cap.actor, binding, novel.room_id, expected_version=1)
+
+    manual = intake.prepare(room="novel-roster-room")
+    manual_key = "manual-after-roster-" + uuid4().hex
+    accepted = intake.service.confirm_room(cap.actor, manual, idempotency_key=manual_key)
+    assert (accepted.room.room_id, accepted.room.identity_level, accepted.room.mapping.state) == (
+        novel.room_id,
+        "SOURCE_VERIFIED",
+        "UNMAPPED",
+    )
+    manual_proof = intake.service.get_confirmation(cap.actor, binding, idempotency_key=manual_key)
+    chosen = cap.service.select_supervised_room(
+        cap.actor, binding, novel.room_id, expected_version=1
+    )
+    assert (chosen.channel_key, chosen.room_key, chosen.scope.observation) == (
+        manual.expected_channel_key,
+        manual.expected_room_key,
+        manual_proof.evidence,
+    )
+    request = ConfirmKakaoCapability(
+        source_binding_id=binding,
+        room_id=novel.room_id,
+        expected_binding_version=1,
+    )
+    key = "manual-roster-capability-" + uuid4().hex
+    capability = confirm(cap, request, key)
+    manual_second = intake.prepare(room="novel-roster-room")
+    intake.service.confirm_room(
+        cap.actor, manual_second, idempotency_key="manual-later-" + uuid4().hex
+    )
+    assert confirm(cap, request, key).verification == capability.verification
+    with Session(cap.engine) as session:
+        persisted = session.get(KakaoRoomRecord, novel.room_id)
+        assert (
+            persisted.evidence_artifact_id,
+            persisted.evidence_artifact_revision_id,
+            persisted.evidence_sha256,
+        ) == (
+            stored.pointer.artifact_id,
+            stored.pointer.artifact_revision_id,
+            roster.evidence.sha256,
+        )
 
 
 def test_supervised_api_intent_and_status_follow_original_authorized_lease(cap, transport):

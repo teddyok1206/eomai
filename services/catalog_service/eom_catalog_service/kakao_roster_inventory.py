@@ -26,6 +26,9 @@ from eom_kakao_archive_contracts.room_inventory_observation import (
 
 from .kakao_periodic_plan import RosterPage, RosterTraversal, reconcile_room_inventory
 
+ROSTER_INVENTORY_ARTIFACT_TYPE = "control_kakao_roster_inventory"
+ROSTER_INVENTORY_MEMBER = "inventory.json"
+
 
 @dataclass(frozen=True, slots=True)
 class ReconciledRoom:

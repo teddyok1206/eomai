@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection
 from datetime import UTC, datetime
-from typing import cast
-from uuid import uuid4
+from typing import Literal, cast
+from uuid import UUID, uuid4, uuid5
 
 from eom_catalog_contracts.kakao_rooms import (
     ROOM_OBSERVATION_REF,
@@ -21,17 +21,24 @@ from eom_catalog_contracts.kakao_rooms import (
     MappingState,
     room_mapping_sha256,
 )
+from eom_catalog_contracts.kakao_source import CAPTURE_REF
 from eom_catalog_contracts.kakao_students import student_display_sha256
 from eom_identifiers import canonical_json_bytes, sha256_bytes
+from eom_kakao_archive_contracts.room_inventory_observation import ROSTER_OBSERVATION_REF
 from eom_operator_identity.contracts import ActorContext, PermissionKey
 from eom_orchestrator.database import build_session_factory
-from eom_orchestrator.models import ArtifactRecord, ArtifactRevisionRecord
+from eom_orchestrator.models import ArtifactRecord, ArtifactRevisionRecord, JobRecord
 from eom_protocol.artifact_members import ArtifactMemberPointer
 from sqlalchemy import Engine, and_, select
 from sqlalchemy.orm import Session
 
-from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError, authorize_kakao_actor
+from eom_catalog_service.kakao_archive_authorization import (
+    KakaoArchiveError,
+    authorize_kakao_actor,
+    authorize_kakao_binding_scope,
+)
 from eom_catalog_service.kakao_archive_commands import (
+    MANUAL_ROOM_OBSERVATION_KEY_PREFIX,
     kakao_command_sha256,
     lock_kakao_intent,
     validate_kakao_idempotency_key,
@@ -42,7 +49,15 @@ from eom_catalog_service.kakao_room_models import (
     KakaoRoomMappingRevisionRecord,
     KakaoRoomRecord,
 )
-from eom_catalog_service.kakao_source_pointers import validate_source_pointer_metadata
+from eom_catalog_service.kakao_roster_inventory import (
+    ROSTER_INVENTORY_ARTIFACT_TYPE,
+    ROSTER_INVENTORY_MEMBER,
+    ReconciledRoster,
+)
+from eom_catalog_service.kakao_source_pointers import (
+    validate_source_pointer_metadata,
+    validate_source_pointer_metadata_batch,
+)
 from eom_catalog_service.kakao_student_models import (
     KakaoStudentDisplayRevisionRecord,
     KakaoStudentRecord,
@@ -52,6 +67,138 @@ RoomObservationAuthorizer = Callable[
     [Session, ActorContext, KakaoRoomObservation, ArtifactMemberPointer], None
 ]
 _INITIAL_REASON = "원본 대화방 확인 · 학생 연결 전"
+_ROOM_ID_NAMESPACE = UUID("7999d7d0-ee7e-4b9f-a495-819c07df4476")
+_INVENTORY_INVALID = "KAKAO_ARCHIVE_ROSTER_INVENTORY_INVALID"
+
+
+def _new_room_id(binding_id: str, provider_digest: str) -> str:
+    # A manual confirmation may commit while the roster owner publishes its
+    # immutable Artifact. Both first admissions must allocate the same ID.
+    return "kakaoroom_" + uuid5(_ROOM_ID_NAMESPACE, binding_id + ":" + provider_digest).hex
+
+
+def _new_room_and_mapping(
+    owner: str,
+    binding: str,
+    digest: str,
+    *,
+    display_name: str,
+    identity_level: Literal["MANUAL_CONFIRMED", "SOURCE_VERIFIED"],
+    evidence: ArtifactMemberPointer,
+    observed: datetime,
+    now: datetime,
+) -> tuple[KakaoRoomRecord, KakaoRoomMappingRevisionRecord]:
+    room = KakaoRoomRecord(
+        room_id=_new_room_id(binding, digest),
+        owner_operator_id=owner,
+        source_binding_id=binding,
+        identity_level=identity_level,
+        source_identity_sha256=digest,
+        display_name=display_name,
+        state="ACTIVE",
+        resource_version=1,
+        current_mapping_revision_id="kakaomappingrev_" + uuid4().hex,
+        evidence_artifact_id=evidence.artifact_id,
+        evidence_artifact_revision_id=evidence.artifact_revision_id,
+        evidence_sha256=evidence.sha256,
+        created_at=now,
+        last_observed_at=observed,
+    )
+    return room, KakaoRoomMappingRevisionRecord(
+        mapping_revision_id=room.current_mapping_revision_id,
+        room_id=room.room_id,
+        owner_operator_id=owner,
+        source_binding_id=binding,
+        previous_revision_id=None,
+        revision_number=1,
+        state="UNMAPPED",
+        student_id=None,
+        student_display_revision_id=None,
+        reason=_INITIAL_REASON,
+        sha256=room_mapping_sha256(
+            student_id=None,
+            student_display_revision_id=None,
+            reason=_INITIAL_REASON,
+        ),
+        idempotency_key=None,
+        request_sha256=None,
+        created_by=owner,
+        created_at=now,
+    )
+
+
+def _insert_rooms(
+    session: Session,
+    rows: Collection[tuple[KakaoRoomRecord, KakaoRoomMappingRevisionRecord]],
+) -> None:
+    if rows:
+        rooms, mappings = zip(*rows, strict=True)
+        session.add_all(rooms)
+        session.flush(rooms)
+        session.add_all(mappings)
+        session.flush(mappings)
+
+
+def _inventory_digests(roster: ReconciledRoster) -> tuple[str, ...]:
+    digests = tuple(room.identity_sha256 for room in roster.rooms)
+    if (
+        len(digests) > 10000
+        or len(set(digests)) != len(digests)
+        or any(re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None for digest in digests)
+    ):
+        raise KakaoArchiveError(_INVENTORY_INVALID)
+    return digests
+
+
+def _inventory_ids(
+    binding_id: str,
+    digests: tuple[str, ...],
+    rooms: dict[str, KakaoRoomRecord],
+) -> dict[str, str]:
+    if any(room.state != "ACTIVE" for room in rooms.values()):
+        raise KakaoArchiveError("KAKAO_ARCHIVE_ROOM_RETIRED")
+    return {
+        digest: rooms[digest].room_id if digest in rooms else _new_room_id(binding_id, digest)
+        for digest in digests
+    }
+
+
+def first_manual_room_observation(
+    session: Session,
+    room: KakaoRoomRecord,
+) -> ArtifactMemberPointer | None:
+    """Resolve a later manual confirmation without changing the room's original proof."""
+    row = session.scalar(
+        select(KakaoRoomAdmissionRecord)
+        .join(
+            ArtifactRevisionRecord,
+            and_(
+                ArtifactRevisionRecord.revision_id
+                == KakaoRoomAdmissionRecord.evidence_artifact_revision_id,
+                ArtifactRevisionRecord.logical_artifact_id
+                == KakaoRoomAdmissionRecord.evidence_artifact_id,
+            ),
+        )
+        .join(JobRecord, JobRecord.job_id == ArtifactRevisionRecord.job_id)
+        .where(
+            KakaoRoomAdmissionRecord.owner_operator_id == room.owner_operator_id,
+            KakaoRoomAdmissionRecord.source_binding_id == room.source_binding_id,
+            KakaoRoomAdmissionRecord.room_id == room.room_id,
+            JobRecord.idempotency_key.startswith(MANUAL_ROOM_OBSERVATION_KEY_PREFIX),
+        )
+        .order_by(KakaoRoomAdmissionRecord.completed_at, KakaoRoomAdmissionRecord.command_id)
+        .limit(1)
+    )
+    if row is None:
+        return None
+    return ArtifactMemberPointer(
+        artifact_id=row.evidence_artifact_id,
+        artifact_revision_id=row.evidence_artifact_revision_id,
+        member_path="observation.json",
+        schema_ref=ROOM_OBSERVATION_REF,
+        media_type="application/json",
+        sha256=row.evidence_sha256,
+    )
 
 
 def _identity(value: str, prefix: str) -> str:
@@ -239,6 +386,94 @@ class KakaoRoomService:
                 raise KakaoArchiveError("KAKAO_ARCHIVE_ROOM_RETIRED")
             return {digest: room.room_id for digest, room in rooms.items()}
 
+    def plan_inventory_room_ids(
+        self,
+        actor: ActorContext,
+        roster: ReconciledRoster,
+        *,
+        expected_binding_version: int,
+    ) -> dict[str, str]:
+        """Project existing and new canonical IDs without writing ahead of Artifact validation."""
+        binding_id, digests = roster.command.source_binding_id, _inventory_digests(roster)
+        with self._sessions.begin() as session:
+            owner = self._authorize(session, actor, PermissionKey.KAKAO_ARCHIVE_COLLECT)
+            binding = self._binding(session, owner, binding_id, mutate=True)
+            if binding.resource_version != expected_binding_version:
+                raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+            rooms = self._by_provider_identity(session, owner, binding_id, digests)
+            return _inventory_ids(binding_id, digests, rooms)
+
+    def accept_inventory_rooms(
+        self,
+        actor: ActorContext,
+        roster: ReconciledRoster,
+        *,
+        expected_binding_version: int,
+        canonical_ids: dict[str, str],
+        inventory: ArtifactMemberPointer,
+        authorize_current: Callable[[], None],
+    ) -> None:
+        """Only the Catalog roster publisher calls this after exact file-set commit."""
+        binding_id, digests = roster.command.source_binding_id, _inventory_digests(roster)
+        if (inventory.member_path, inventory.schema_ref, inventory.media_type) != (
+            ROSTER_INVENTORY_MEMBER,
+            CAPTURE_REF,
+            "application/json",
+        ) or roster.confirmed_at > datetime.now(UTC):
+            raise KakaoArchiveError(_INVENTORY_INVALID)
+        observation = ArtifactMemberPointer(
+            artifact_id=inventory.artifact_id,
+            artifact_revision_id=inventory.artifact_revision_id,
+            member_path=roster.evidence.relative_path,
+            schema_ref=ROSTER_OBSERVATION_REF,
+            media_type=roster.evidence.media_type,
+            sha256=roster.evidence.sha256,
+        )
+        with self._sessions.begin() as session:
+            self._authorize(session, actor, PermissionKey.KAKAO_ARCHIVE_COLLECT)
+            # A binding write lock serializes the batch with manual admissions'
+            # existing read lock, without taking one lock per observed room.
+            owner, binding = authorize_kakao_binding_scope(
+                session,
+                actor,
+                binding_id,
+                PermissionKey.KAKAO_ARCHIVE_COLLECT,
+                lock=True,
+            )
+            if binding.resource_version != expected_binding_version:
+                raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+            authorize_current()
+            logical, revision = validate_source_pointer_metadata_batch(
+                session, (inventory, observation)
+            )[(inventory.artifact_id, inventory.artifact_revision_id)]
+            if (
+                logical.artifact_type != ROSTER_INVENTORY_ARTIFACT_TYPE
+                or revision.manifest.get("primary_file") != inventory.member_path
+                or revision.content_hash != inventory.sha256
+            ):
+                raise KakaoArchiveError(_INVENTORY_INVALID)
+            rooms = self._by_provider_identity(session, owner, binding_id, digests)
+            if _inventory_ids(binding_id, digests, rooms) != canonical_ids:
+                raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+            now = datetime.now(UTC)
+            _insert_rooms(
+                session,
+                [
+                    _new_room_and_mapping(
+                        owner,
+                        binding_id,
+                        digest,
+                        display_name="목록에서 발견한 방 · " + canonical_ids[digest][-8:],
+                        identity_level="SOURCE_VERIFIED",
+                        evidence=observation,
+                        observed=roster.confirmed_at,
+                        now=now,
+                    )
+                    for digest in digests
+                    if digest not in rooms
+                ],
+            )
+
     @staticmethod
     def _mapped_view(session: Session, room: KakaoRoomRecord, revision_id: str) -> KakaoRoom:
         row = session.execute(
@@ -378,45 +613,17 @@ class KakaoRoomService:
             ).get(observation.source_identity_sha256)
             now = datetime.now(UTC)
             if room is None:
-                room = KakaoRoomRecord(
-                    room_id="kakaoroom_" + uuid4().hex,
-                    owner_operator_id=owner,
-                    source_binding_id=observation.source_binding_id,
+                room, mapping = _new_room_and_mapping(
+                    owner,
+                    observation.source_binding_id,
+                    observation.source_identity_sha256,
                     identity_level=observation.identity_level,
-                    source_identity_sha256=observation.source_identity_sha256,
                     display_name=observation.display_name,
-                    state="ACTIVE",
-                    resource_version=1,
-                    current_mapping_revision_id="kakaomappingrev_" + uuid4().hex,
-                    evidence_artifact_id=evidence.artifact_id,
-                    evidence_artifact_revision_id=evidence.artifact_revision_id,
-                    evidence_sha256=evidence.sha256,
-                    created_at=now,
-                    last_observed_at=observation.observed_at,
+                    evidence=evidence,
+                    observed=observation.observed_at,
+                    now=now,
                 )
-                session.add(room)
-                session.flush([room])
-                initial = KakaoRoomMappingRevisionRecord(
-                    mapping_revision_id=room.current_mapping_revision_id,
-                    room_id=room.room_id,
-                    owner_operator_id=owner,
-                    source_binding_id=room.source_binding_id,
-                    previous_revision_id=None,
-                    revision_number=1,
-                    state="UNMAPPED",
-                    student_id=None,
-                    student_display_revision_id=None,
-                    reason=_INITIAL_REASON,
-                    sha256=room_mapping_sha256(
-                        student_id=None, student_display_revision_id=None, reason=_INITIAL_REASON
-                    ),
-                    idempotency_key=None,
-                    request_sha256=None,
-                    created_by=owner,
-                    created_at=now,
-                )
-                session.add(initial)
-                session.flush([initial])
+                _insert_rooms(session, [(room, mapping)])
             if room.state != "ACTIVE":
                 raise KakaoArchiveError("KAKAO_ARCHIVE_ROOM_RETIRED")
             session.add(

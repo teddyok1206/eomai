@@ -121,6 +121,30 @@ O(1)이다. 별도 파일 index나 실행 queue 없이 기존 run/task의 실제
   방 목록은 파일 I/O 전후에서 검사한다. 발행 뒤 응답이 끊겼다고 재수집하지 않는다. 실제
   checkpoint가 붙기 전에 발행된 포인터 자체는 브라우저나 다음 수집을 열 권한이 아니다.
 
+#### 신규 방 채택과 수동 확인 경합
+
+- 디렉터리 owner만 방을 생성한다. 채택 입력은 검증된 두 회차의 정합 결과와, 그 결과로부터
+  생성된 C1 인벤토리 및 같은 Artifact에 발행된 exact pointers다. 대화/사진은 이 단계에
+  없다. 방 식별자·학생 연결 revision·목록 revision·원본 증거 SHA를 분리한다.
+- 이미 존재하는 방은 기존 ID를 유지한다. 처음 발견된 키는 동일 binding과 검증된 provider
+  identity에서 owner 전용 namespace로 동일한 새 논리 ID를 할당한다. 이 ID 계산은 권한·
+  파일 위치·증거가 아니다. 수동·목록으로 동시에 새 방을 등록하더라도 먼저 성공한 첫
+  증거만 보존되고 ID가 달라지지 않는다. 기존 random ID나 최초 evidence는 바꾸지 않는다.
+- I/O 전에는 정본/예정 ID를 읽기만 한다. 방별 사본 없이 기존 Artifact owner가 목록과
+  원래 관측을 발행한다. 이후 현재 권한·binding 버전·원 실행 권한과 두 member의 승인·
+  상태·schema·SHA·manifest를 다시 확인한다. 짧은 binding write lock 안에서 동일 ID
+  집합을 대조하고 새 방 및 초기 UNMAPPED revision만 batch insert한다. 여기서는 파일을
+  열지 않는다. 늦은 응답 유실은 같은 발행물과 방을 되찾는다.
+- 예상 접근은 binding 안 digest set 조회와 없는 방에 대한 순서 보존 insert다. 최대
+  10,000개 키의 한 indexed lookup과 선형 map 비교를 수행한다. 신규 행은 공통 room/
+  초기 mapping insert를 batch하며 방별 lock·Artifact·receipt를 만들지 않는다. 기존
+  수동 방 내부 잠금은 그대로고 binding transaction이 대량 채택과 수동 채택을 직렬화한다.
+- 목록 최초 근거만으로 수동 재수집 권한을 만들지 않는다. 나중에 실제 수동 확인을 수락하면
+  기존 수동 intake의 불변 receipt를 확인하며 최초 정본 evidence와 학생 연결은 그대로다.
+  미확정/retired/cross-binding/중복 별칭은 새 목록에서 조용히 빼지 않고 거절한다.
+  외부 key나 제목을 화면용 학생 이름으로 쓰지 않는다. 임시 방 테이블, 이름 매칭,
+  방별 원본 복사는 정본 충돌/개인정보 혼입 위험을 늘리므로 추가하지 않는다.
+
 ### 목록으로 확인한 방의 수집 입력
 
 - Catalog가 채택된 완전 목록을 정본 방과 연결한 뒤에만 목록 기반 capability를 발행한다.

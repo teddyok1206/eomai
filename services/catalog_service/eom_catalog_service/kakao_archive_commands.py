@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 
 PERIODIC_ROOM_KEY_PREFIX = "kakao:periodic-room:"
+MANUAL_ROOM_OBSERVATION_KEY_PREFIX = "kakao:room-identity:"
 
 
 def validate_kakao_idempotency_key(value: str) -> str:

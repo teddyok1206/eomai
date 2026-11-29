@@ -47,11 +47,8 @@ from .kakao_archive_authorization import (
 from .kakao_archive_commands import lock_kakao_intent
 from .kakao_capability_models import KakaoCapabilityAcceptanceRecord as Receipt
 from .kakao_room_intake_models import KakaoManualChannelPinRecord
-from .kakao_roster_inventory import ReconciledRoster
-from .kakao_roster_inventory_publication import (
-    ROSTER_INVENTORY_ARTIFACT_TYPE,
-    PublishedRosterInventory,
-)
+from .kakao_roster_inventory import ROSTER_INVENTORY_ARTIFACT_TYPE, ReconciledRoster
+from .kakao_roster_inventory_publication import PublishedRosterInventory
 from .kakao_source_pointers import (
     resolve_pinned_kakao_json_member,
     validate_source_pointer_metadata,

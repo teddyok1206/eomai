@@ -18,7 +18,7 @@ from eom_catalog_contracts.kakao_roster_coverage import (
     KakaoRosterCoverageApproval,
 )
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
-from eom_catalog_service import kakao_roster_inventory_publication
+from eom_catalog_service import kakao_room_service, kakao_roster_inventory_publication
 from eom_catalog_service.artifacts import CatalogArtifactService
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_collection_browser_models import KakaoCollectionBrowserRecord
@@ -251,6 +251,7 @@ def test_exact_fenced_output_survives_recovery_without_new_claim(
     monkeypatch.setattr(
         kakao_roster_inventory_publication, "datetime", SimpleNamespace(now=lambda _: h.now)
     )
+    monkeypatch.setattr(kakao_room_service, "datetime", SimpleNamespace(now=lambda _: h.now))
     staged = []
     started = []
     alive = True
@@ -333,7 +334,7 @@ def test_exact_fenced_output_survives_recovery_without_new_claim(
                     step=timedelta(0),
                     space_key=staged[0].space_key,
                     channel_key=staged[0].channel_key,
-                    rooms=("room-one",),
+                    rooms=("room-one", "new-room"),
                     profile_id=command.profile_id,
                     browser_run_id=command.browser_run_id,
                     run_id=run.run_id,

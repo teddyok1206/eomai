@@ -67,6 +67,7 @@ from .kakao_capability_models import KakaoCapabilityAcceptanceRecord as Receipt
 from .kakao_manual_capture_access import authorize_owned_manual_capture
 from .kakao_room_csv_identity import observed_csv_popup_room_keys
 from .kakao_room_intake_models import KakaoManualChannelPinRecord
+from .kakao_room_service import first_manual_room_observation
 from .kakao_roster_room_capabilities import KakaoRosterRoomCapabilityService, PinnedRosterRoomInput
 from .kakao_source_pointers import (
     resolve_pinned_kakao_json_member,
@@ -232,23 +233,25 @@ class KakaoCapabilityService:
             session, actor, binding, room_id, permission, lock=mutate
         )
         pin = session.get(KakaoManualChannelPinRecord, binding)
-        if (
-            pin is None
-            or pin.owner_operator_id != owner
-            or room.identity_level != "MANUAL_CONFIRMED"
-        ):
+        if pin is None or pin.owner_operator_id != owner:
             raise KakaoArchiveError("KAKAO_ARCHIVE_CAPABILITY_UNVERIFIED")
         current_binding = session.get(KakaoChannelBindingRecord, binding)
         if current_binding is None:
             raise KakaoArchiveError("KAKAO_ARCHIVE_RESOURCE_NOT_FOUND")
-        observation = ArtifactMemberPointer(
-            artifact_id=room.evidence_artifact_id,
-            artifact_revision_id=room.evidence_artifact_revision_id,
-            member_path="observation.json",
-            media_type="application/json",
-            schema_ref=ROOM_OBSERVATION_REF,
-            sha256=room.evidence_sha256,
-        )
+        if room.identity_level == "MANUAL_CONFIRMED":
+            observation = ArtifactMemberPointer(
+                artifact_id=room.evidence_artifact_id,
+                artifact_revision_id=room.evidence_artifact_revision_id,
+                member_path="observation.json",
+                media_type="application/json",
+                schema_ref=ROOM_OBSERVATION_REF,
+                sha256=room.evidence_sha256,
+            )
+        else:
+            manual_observation = first_manual_room_observation(session, room)
+            if manual_observation is None:
+                raise KakaoArchiveError("KAKAO_ARCHIVE_CAPABILITY_UNVERIFIED")
+            observation = manual_observation
         resolve_pinned_kakao_json_member(
             session,
             artifact_id=pin.evidence_artifact_id,

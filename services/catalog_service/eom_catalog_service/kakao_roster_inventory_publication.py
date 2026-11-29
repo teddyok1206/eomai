@@ -26,11 +26,14 @@ from eom_protocol.artifact_members import ArtifactMemberPointer
 
 from .kakao_archive_authorization import KakaoArchiveError
 from .kakao_room_service import KakaoRoomService
-from .kakao_roster_inventory import ReconciledRoster, reconcile_roster_observation
+from .kakao_roster_inventory import (
+    ROSTER_INVENTORY_ARTIFACT_TYPE,
+    ROSTER_INVENTORY_MEMBER,
+    ReconciledRoster,
+    reconcile_roster_observation,
+)
 
 _MEDIA = "application/json"
-_INVENTORY = "inventory.json"
-ROSTER_INVENTORY_ARTIFACT_TYPE = "control_kakao_roster_inventory"
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,24 +111,11 @@ def publish_roster_inventory(
         evidence.sha256,
     ) != (ROSTER_OBSERVATION_FILE, _MEDIA, len(observation), sha256_bytes(observation)):
         raise KakaoArchiveError("KAKAO_ARCHIVE_ROSTER_OBSERVATION_CHANGED")
-    binding = roster.command.source_binding_id
-    digests = tuple(room.identity_sha256 for room in roster.rooms)
-
-    def room_ids() -> dict[str, str]:
-        return directory.resolve_inventory_room_ids(
-            actor,
-            binding,
-            expected_binding_version=expected_binding_version,
-            identity_digests=digests,
-        )
-
-    expected_rooms = room_ids()
-
-    def recheck() -> None:
-        authorize()
-        if room_ids() != expected_rooms:
-            raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
-
+    expected_rooms = directory.plan_inventory_room_ids(
+        actor,
+        roster,
+        expected_binding_version=expected_binding_version,
+    )
     inventory = roster.inventory(expected_rooms)
     raw = canonical_json_bytes(inventory.model_dump(mode="json"))
     digest = sha256_bytes(raw)
@@ -133,15 +123,15 @@ def publish_roster_inventory(
         prefix="kakao-roster-inventory.", dir=publisher.settings.staging_root
     ) as workspace:
         root = Path(workspace)
-        inventory_path = root / _INVENTORY
+        inventory_path = root / ROSTER_INVENTORY_MEMBER
         observation_path = root / Path(ROSTER_OBSERVATION_FILE).name
         inventory_path.write_bytes(raw)
         observation_path.write_bytes(observation)
-        recheck()
+        authorize()
         stored = publisher.publish_first_observation(
             members=(
                 ControlFileSetMember(
-                    _INVENTORY, inventory_path, digest, len(raw), CAPTURE_REF, _MEDIA
+                    ROSTER_INVENTORY_MEMBER, inventory_path, digest, len(raw), CAPTURE_REF, _MEDIA
                 ),
                 ControlFileSetMember(
                     ROSTER_OBSERVATION_FILE,
@@ -152,23 +142,28 @@ def publish_roster_inventory(
                     _MEDIA,
                 ),
             ),
-            primary_file=_INVENTORY,
+            primary_file=ROSTER_INVENTORY_MEMBER,
             artifact_type=ROSTER_INVENTORY_ARTIFACT_TYPE,
             manifest_version="catalog-file-set/1.0",
             idempotency_key="kakao:roster-inventory:" + inventory.inventory_revision_id,
             source_commit=source_commit,
         )
-        recheck()
-    if (stored.primary_file, stored.primary_sha256) != (_INVENTORY, digest):
+    if (stored.primary_file, stored.primary_sha256) != (ROSTER_INVENTORY_MEMBER, digest):
         raise KakaoArchiveError("KAKAO_ARCHIVE_ROSTER_INVENTORY_INVALID")
-    return PublishedRosterInventory(
-        inventory,
-        ArtifactMemberPointer(
-            artifact_id=stored.artifact_id,
-            artifact_revision_id=stored.artifact_revision_id,
-            member_path=stored.primary_file,
-            schema_ref=CAPTURE_REF,
-            media_type=_MEDIA,
-            sha256=stored.primary_sha256,
-        ),
+    pointer = ArtifactMemberPointer(
+        artifact_id=stored.artifact_id,
+        artifact_revision_id=stored.artifact_revision_id,
+        member_path=stored.primary_file,
+        schema_ref=CAPTURE_REF,
+        media_type=_MEDIA,
+        sha256=stored.primary_sha256,
     )
+    directory.accept_inventory_rooms(
+        actor,
+        roster,
+        expected_binding_version=expected_binding_version,
+        canonical_ids=expected_rooms,
+        inventory=pointer,
+        authorize_current=authorize,
+    )
+    return PublishedRosterInventory(inventory, pointer)
