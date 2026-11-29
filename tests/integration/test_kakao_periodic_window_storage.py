@@ -1,6 +1,7 @@
 """Existing room runtime boundary and durable periodic cursors, disposable PostgreSQL only."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from threading import Barrier
 from time import sleep
@@ -11,6 +12,9 @@ import pytest
 from eom_catalog_contracts.kakao_archive_binding import KakaoBindingUpdatePolicy
 from eom_catalog_contracts.kakao_manual import KakaoManualEnd
 from eom_catalog_contracts.kakao_room_intake import manual_room_identity_sha256
+from eom_catalog_contracts.kakao_roster_room_capability import (
+    KakaoScopedRosterRoomCapabilityVerification,
+)
 from eom_catalog_service.artifacts import CatalogArtifactService
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_archive_service import KakaoArchiveService
@@ -32,8 +36,10 @@ from eom_catalog_service.kakao_roster_room_capabilities import roster_room_selec
 from eom_catalog_service.runtime_privileges import catalog_runtime_privileges_ready
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_identity_service.models import ApiSessionRecord, OperatorRecord
+from eom_kakao_archive_contracts.auto_room_command import AutoRosterRoomCommand
 from eom_kakao_archive_contracts.capture import ROSTER_SELECTED_SCOPE, CsvMember, InventoryRoom
 from eom_kakao_archive_contracts.open_room_download import OpenRoomDownloadReceipt
+from eom_kakao_archive_contracts.room_inventory_observation import RoomInventoryObservation
 from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
 from sqlalchemy import select, update
 from sqlalchemy.exc import DBAPIError, ProgrammingError
@@ -350,7 +356,9 @@ def test_window_rejects_a_published_plan_that_omits_a_verified_room(scheduled):
         accept(scheduled, plan=different, pointer=pointer)
 
 
-def test_roster_only_room_can_start_only_through_the_existing_periodic_owner(collection, tmp_path):
+def test_roster_only_room_can_start_only_through_the_existing_periodic_owner(
+    collection, tmp_path, monkeypatch
+):
     engine, actor = collection.engine, collection.actor
     artifacts = collection.cap.intake.artifacts
     original = collection.command
@@ -382,7 +390,14 @@ def test_roster_only_room_can_start_only_through_the_existing_periodic_owner(col
         rooms=(new_key, "room-one"),
         inventory_revision_id="kakaoinventoryrev_" + uuid4().hex,
     )
-    raw = value.encoded()
+    data = value.model_dump(mode="json")
+    # Neither room is visible in the initial/default open view.
+    for pass_name in ("first", "confirmation"):
+        data[pass_name]["pages"] = [
+            dict(filter_id=scope, cursor=None, next_cursor=None, exhausted=True, room_keys=keys)
+            for scope, keys in (("open", []), ("closed", [new_key, "room-one"]))
+        ]
+    raw = RoomInventoryObservation.model_validate(data).encoded()
     roster = reconcile_roster_observation(raw, **pins)
 
     def current():
@@ -417,6 +432,9 @@ def test_roster_only_room_can_start_only_through_the_existing_periodic_owner(col
         issue("kakaoroom_" + uuid4().hex)
     verified = issue(new.room_id)
     assert issue(new.room_id) == verified
+    assert isinstance(verified.verification, KakaoScopedRosterRoomCapabilityVerification)
+    assert verified.verification.scope_ids == ("closed",)
+    assert verified.verification.inventory == accepted.pointer
     assert verified.capability.visible_scope_ids == (ROSTER_SELECTED_SCOPE,)
     assert (
         verified.capability.room_identity,
@@ -459,6 +477,17 @@ def test_roster_only_room_can_start_only_through_the_existing_periodic_owner(col
         pointer=pointer,
     )
     assert (status.state, status.room_count) == ("OPEN", 2)
+    # An accepted proof from a different immutable inventory must not authorize this window.
+    stale_inventory = accepted.pointer.model_copy(update={"sha256": "sha256:" + "e" * 64})
+    stale_room = replace(
+        verified,
+        verification=verified.verification.model_copy(update={"inventory": stale_inventory}),
+    )
+    with monkeypatch.context() as replaced:
+        replaced.setattr(keeper, "read", lambda *_a, **_kw: stale_room)
+        with pytest.raises(KakaoArchiveError, match="PERIODIC_WINDOW_INVALID"):
+            windows.advance(plan.window_key)
+    assert collection.service.next_pending_room() is None
     assert windows.advance(plan.window_key) == "ROOM_QUEUED"
     run = collection.service.next_pending_room()
     assert run is not None and windows.advance(plan.window_key) == "WAITING"
@@ -490,6 +519,14 @@ def test_roster_only_room_can_start_only_through_the_existing_periodic_owner(col
         space_key=prepared.space_key,
         expected_room=prepared.room,
     )
+    assert isinstance(command, AutoRosterRoomCommand)
+    assert command.scope_ids == ("closed",)
+    assert (
+        attempt.service.prepare_auto_room(
+            prepared.attempt.attempt_id, space_key=prepared.space_key, expected_room=prepared.room
+        ).encoded()
+        == command.encoded()
+    )
     assert command.command.requested_scope_ids == (ROSTER_SELECTED_SCOPE,)
     assert command.command.room_id == new.room_id and command.command.inventory is not None
     with pytest.raises(KakaoArchiveError, match="CAPTURE_IDENTITY_MISMATCH"):
@@ -497,6 +534,19 @@ def test_roster_only_room_can_start_only_through_the_existing_periodic_owner(col
             prepared.attempt.attempt_id,
             space_key=prepared.space_key,
             expected_room=("channel-one", "room-one"),
+        )
+    with pytest.raises(KakaoArchiveError, match="CAPTURE_IDENTITY_MISMATCH"):
+        attempt.service.prepare_auto_room(
+            prepared.attempt.attempt_id,
+            space_key="wrong-space",
+            expected_room=prepared.room,
+        )
+    with pytest.raises(KakaoArchiveError, match="CAPTURE_IDENTITY_MISMATCH"):
+        attempt.service.prepare_auto_room(
+            prepared.attempt.attempt_id,
+            space_key=prepared.space_key,
+            expected_room=prepared.room,
+            navigation="VERIFIED_POPUP",
         )
     assert (
         prepare_kakao_registered_room(

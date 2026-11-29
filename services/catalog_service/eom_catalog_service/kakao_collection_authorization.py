@@ -3,7 +3,7 @@
 from typing import Literal, cast
 
 from eom_catalog_contracts.kakao_capability import CAPABILITY_VERIFICATION_REFS
-from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_ROOM_CAPABILITY_REF
+from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_ROOM_CAPABILITY_REFS
 from eom_operator_identity import PermissionKey
 from eom_protocol.artifact_members import ArtifactMemberPointer
 from sqlalchemy import select
@@ -128,7 +128,7 @@ def read_kakao_collection_capability_pin(
         member_path="verification.json",
         sha256=capability.manifest_sha256,
         permitted_schemas=(
-            (*CAPABILITY_VERIFICATION_REFS, ROSTER_ROOM_CAPABILITY_REF)
+            (*CAPABILITY_VERIFICATION_REFS, *ROSTER_ROOM_CAPABILITY_REFS)
             if origin == "PERIODIC"
             else CAPABILITY_VERIFICATION_REFS
         ),
@@ -198,7 +198,7 @@ def authorize_kakao_collection_preparation(
     if row.adapter_release_sha256 != adapter_release_sha256:
         raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_ADAPTER_CHANGED")
     pointer = validate_kakao_collection_pins(session, row)
-    if pointer.schema_ref == ROSTER_ROOM_CAPABILITY_REF:
+    if pointer.schema_ref in ROSTER_ROOM_CAPABILITY_REFS:
         window = session.execute(
             select(KakaoPeriodicWindowRecord.roster_run_id)
             .join(

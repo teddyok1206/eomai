@@ -13,7 +13,11 @@ from eom_kakao_archive_contracts.auto_browser_command import (
     AutoBrowserCommand,
     decode_auto_browser_command,
 )
-from eom_kakao_archive_contracts.auto_room_command import AutoRoomInput, AutoRoomPopupCommand
+from eom_kakao_archive_contracts.auto_room_command import (
+    AutoRoomInput,
+    AutoRoomPopupCommand,
+    AutoRosterRoomCommand,
+)
 from eom_kakao_archive_contracts.capture import (
     ROOM_AUTH_REFUSAL_NAME,
     ROSTER_SELECTED_SCOPE,
@@ -28,7 +32,7 @@ from .manual_capture_files import create_capture_directory, write_capture_receip
 from .manual_observation import download_page_path
 from .open_room_capture import capture_open_room_attempt
 from .profile import BrowserRuntimeError, protected_directory, read_protected
-from .room_list_traversal import locate_roster_room
+from .room_list_traversal import ScopedRosterRoomLookup, VerifiedRosterList, locate_roster_room
 from .room_read_transfer import RoomTransferPage
 from .supervisor import REQUEST
 
@@ -196,12 +200,38 @@ def write_auto_auth_refusal(command: CaptureCommand, outputs: Path) -> None:
 
 
 async def read_registered_room(
-    page: AutoRoomPage, command: AutoRoomInput, *, incoming: Path, outputs: Path
+    page: AutoRoomPage,
+    command: AutoRoomInput,
+    *,
+    incoming: Path,
+    outputs: Path,
+    roster_driver: VerifiedRosterList | None = None,
+    stopping: asyncio.Event | None = None,
 ) -> None:
-    path = f"/space/{command.space_key}/channel/{command.channel_key}/chats"
+    path = command.channel_path
     popup_path = f"{path}/{command.room_key}"
     direct = isinstance(command, AutoRoomPopupCommand)
-    from_roster = not direct and command.command.requested_scope_ids == (ROSTER_SELECTED_SCOPE,)
+    scoped = isinstance(command, AutoRosterRoomCommand)
+    legacy_roster = (
+        not scoped
+        and not direct
+        and command.command.requested_scope_ids == (ROSTER_SELECTED_SCOPE,)
+    )
+
+    def require_scoped_route() -> None:
+        if download_page_path(page) != path:
+            raise BrowserRuntimeError("KAKAO_AUTO_CHANNEL_NOT_CONFIRMED")
+
+    def refuse_scoped_account(candidate: AutoRoomPage) -> None:
+        if kakao_account_origin(candidate.url):
+            write_auto_auth_refusal(command.command, outputs)
+            raise BrowserRuntimeError("KAKAO_AUTO_ROSTER_AUTH_REQUIRED")
+
+    lookup = None
+    if isinstance(command, AutoRosterRoomCommand):
+        if roster_driver is None or stopping is None:
+            raise BrowserRuntimeError("KAKAO_AUTO_ROSTER_ADAPTER_UNVERIFIED")
+        lookup = ScopedRosterRoomLookup(command, roster_driver, stopping, require_scoped_route)
     destination = popup_path if direct else path
     rejection = (
         "KAKAO_AUTO_VERIFIED_POPUP_NOT_CONFIRMED" if direct else "KAKAO_AUTO_CHANNEL_NOT_CONFIRMED"
@@ -211,6 +241,8 @@ async def read_registered_room(
             _ORIGIN + destination, wait_until="domcontentloaded", timeout=ROOM_LOAD_SECONDS * 1000
         )
     except Exception:
+        if scoped:
+            refuse_scoped_account(page)
         raise BrowserRuntimeError("KAKAO_AUTO_CHANNEL_NAVIGATION_FAILED") from None
 
     async def evaluate(candidate: AutoRoomPage, candidate_path: str, phase: str) -> object:
@@ -273,8 +305,24 @@ async def read_registered_room(
         }.get(probe if isinstance(probe, str) else "")
         return message or _dom_failure(probe, "KAKAO_AUTO_POPUP_TO_LIST_TARGET_NOT_OBSERVED")
 
-    state = await observe(destination, "CONFIRM" if direct else "PROBE", ROOM_LOAD_SECONDS)
-    if from_roster and state == "PENDING" and download_page_path(page) == path:
+    if lookup is not None:
+        try:
+            scope = await lookup.find()
+            state = await observe(path, "PROBE", LIST_DIAGNOSTIC_SECONDS)
+            if state != "READY":
+                raise BrowserRuntimeError(
+                    _dom_failure(state, "KAKAO_AUTO_ROSTER_ROOM_NOT_CONFIRMED")
+                )
+            async with asyncio.timeout(LIST_DIAGNOSTIC_SECONDS):
+                await lookup.require_present(scope)
+        except (BrowserRuntimeError, TimeoutError) as error:
+            refuse_scoped_account(page)
+            if isinstance(error, TimeoutError):
+                raise BrowserRuntimeError("KAKAO_AUTO_ROSTER_ROOM_NOT_CONFIRMED") from None
+            raise
+    else:
+        state = await observe(destination, "CONFIRM" if direct else "PROBE", ROOM_LOAD_SECONDS)
+    if legacy_roster and state == "PENDING" and download_page_path(page) == path:
         try:
             found = await locate_roster_room(page, channel_path=path, room_key=command.room_key)
         except BrowserRuntimeError:
@@ -287,7 +335,7 @@ async def read_registered_room(
             state = "PAGE_MOVED"
     if state == "PAGE_MOVED":
         reason = await popup_rejection() if direct else rejection
-        if reason == _ACCOUNT_REQUIRED or (from_roster and kakao_account_origin(page.url)):
+        if reason == _ACCOUNT_REQUIRED or (legacy_roster and kakao_account_origin(page.url)):
             write_auto_auth_refusal(command.command, outputs)
         raise BrowserRuntimeError(reason)
 
@@ -323,9 +371,15 @@ async def read_registered_room(
                         await asyncio.sleep(0.2)
                 if len(popups) > 1:
                     state = "UNAVAILABLE"
+        except Exception:
+            if scoped:
+                refuse_scoped_account(selected)
+            raise
         finally:
             page.remove_listener("popup", opened)
     if state != "OPENED":
+        if scoped:
+            refuse_scoped_account(selected)
         raise BrowserRuntimeError(
             _dom_failure(state, rejection if direct else "KAKAO_AUTO_ROOM_SELECTOR_UNVERIFIED")
         )

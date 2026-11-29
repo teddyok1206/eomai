@@ -19,8 +19,9 @@
   화면 이동은 목록 원본 대신 실패 제안을 남긴다. 운영에서 이 경로를 새로 dispatch한 것은 아니다.
   `room_list_traversal.py`는 설치된 scope driver에서 시작/활성 scope/경계 겹침/명시적 EOF를
   검증하고 두 회차가 끝난 경우에만 고정 파일을 제출한다. 공식 필터 driver는 실방 검증
-  전에는 등록되지 않는다. 같은 모듈의 대상 방 찾기는 이미 인가된 ROSTER_SELECTED_ROOM을
-  현재 채널 목록에서 스크롤로 찾을 뿐이다. 클릭·검색 조건 변경·전체 범위 판단은 하지 않는다.
+  전에는 등록되지 않는다. 새 방 근거의 V3 수집 명령은 목록에서 확인한 scope에 대해 같은
+  순회기를 사용한다. scope와 방 ID를 다시 확인한 뒤 기존 한 방 열기만 사용한다. V1
+  목록 명령은 기존 활성 목록 탐색으로 남아 있고, 수동/popup에는 범위 선택을 추가하지 않는다.
 - `kakao_periodic_plan.py`는 두 독립 순회의 scope별 방 집합 일치를 검사한다. complete
   C1 inventory, exact Artifact pointer와 정책을 UTC 창의 계획에 고정한다.
   `kakao_periodic_publication.py`는 같은 창에 같은 계획만 기존 Artifact owner로 발행한다.
@@ -51,7 +52,8 @@
   목록 기반 private capability를 기존 acceptance owner에 발행·재조회한다. 새 방은 수동
   proof인 것처럼 취급하지 않는다. 실제 방 접근 여부·CSV 범위·사진 판단은 기존 recorder의
   책임으로 남는다. `kakao_collection_authorization.py`가 periodic key와 실제 run link가
-  있는 경우에만 이 근거를 실행에 허용한다.
+  있는 경우에만 이 근거를 실행에 허용한다. V2 방 근거는 정확한 목록 포인터와 확인된 scope IDs를
+  고정하고, 방 명령은 현재 인가된 Artifact에서만 읽어 V3를 만든다. 공개 요청에서 받지 않는다.
 - `kakao_periodic_window_service.py`는 최초 plan 접수에서 완전 목록 bytes의 방 순서 및
   정책의 UTC 창을 대조한다. 실행 중에는 같은 파일을 방마다 읽지 않는다.
 - `kakao_roster_periodic_promotion.py`는 종료 후 채택한 exact 목록으로 원 UTC 창을 복구한다.
@@ -69,6 +71,6 @@
 - 기존 room run의 종료가 증명되면 다음 순번으로 이동하고, 누락이 있으면 PARTIAL이다.
   인정된 provider 인증 거절은 같은 순번에서 멈춘다. 실행기를 다시 열 인증·승인 교체,
   실방 필터·끝 표시 및 실제 전체 범위 검증, 운영 설치와 정책 활성화는 남아 있다.
-  목록 기반 단일 방은 기존 early 확인 후 현재 목록만 추가로 탐색한다.
-  다른 scope까지 확인했다는 보장이 없다.
+  목록 기반 단일 방은 이제 격리에서 기본 목록 밖까지 찾아 CSV 수신을 확인했다. 실제
+  Kakao 필터 adapter를 등록하지 않았으므로 현재 운영 범위를 넓힌 것은 아니다.
   운영 ONE_ROOM을 이 소스만으로 바꾸지 않는다.

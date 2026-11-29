@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Protocol, cast
 
 from eom_kakao_archive_contracts.auto_inventory_command import AutoInventoryCommand
+from eom_kakao_archive_contracts.auto_room_command import AutoRosterRoomCommand
 
 from . import driver_setup as setup
 from .auto_failure_status import encode_auto_failure
@@ -309,7 +310,9 @@ async def run_auto(config: setup.AutoSetup, stopping: asyncio.Event) -> None:
         return
     setup.require_supervisor()
     roster_adapter = (
-        verified_roster_adapter(command) if isinstance(command, AutoInventoryCommand) else None
+        verified_roster_adapter(command)
+        if isinstance(command, (AutoInventoryCommand, AutoRosterRoomCommand))
+        else None
     )
     incoming, outputs = stage_auto_workspace(command)
     try:
@@ -359,6 +362,19 @@ async def run_auto(config: setup.AutoSetup, stopping: asyncio.Event) -> None:
                         stopping=stopping,
                         build_adapter=roster_adapter,
                         outputs=outputs,
+                    )
+                )
+            elif isinstance(command, AutoRosterRoomCommand):
+                if roster_adapter is None:
+                    raise BrowserRuntimeError("KAKAO_AUTO_ROSTER_ADAPTER_UNVERIFIED")
+                work = asyncio.create_task(
+                    read_registered_room(
+                        page,
+                        command,
+                        incoming=incoming,
+                        outputs=outputs,
+                        roster_driver=roster_adapter(page),
+                        stopping=stopping,
                     )
                 )
             else:

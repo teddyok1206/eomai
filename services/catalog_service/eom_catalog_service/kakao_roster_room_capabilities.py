@@ -16,8 +16,11 @@ from eom_catalog_contracts.kakao_room_intake import (
     manual_room_identity_sha256,
 )
 from eom_catalog_contracts.kakao_roster_room_capability import (
-    ROSTER_ROOM_CAPABILITY_REF,
-    KakaoRosterRoomCapabilityVerification,
+    ROSTER_ROOM_CAPABILITY_REFS,
+    SCOPED_ROSTER_ROOM_CAPABILITY_REF,
+    KakaoScopedRosterRoomCapabilityVerification,
+    RosterRoomVerification,
+    roster_verification_type,
 )
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
 from eom_identifiers import canonical_json_bytes, sha256_bytes
@@ -71,6 +74,7 @@ class _RosterRoomSelection:
     observed_at: datetime
     space_key: str = field(repr=False)
     room: tuple[str, str] = field(repr=False)
+    scope_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +96,7 @@ def _reservation(owner: str, selection: _RosterRoomSelection, adapter: str) -> t
             adapter,
             selection.inventory_revision_id,
             selection.inventory.sha256,
+            SCOPED_ROSTER_ROOM_CAPABILITY_REF,
         ]
     )
     key = "kakao:roster-cap:" + sha256_bytes(request)[7:]
@@ -128,6 +133,7 @@ def roster_room_selections(
                     roster.confirmed_at,
                     roster.space_key,
                     (roster.channel_key, seen.provider_key),
+                    room.scope_ids,
                 )
                 for seen, room in pairs
             }
@@ -138,7 +144,7 @@ def roster_room_selections(
 @dataclass(frozen=True, slots=True)
 class PinnedRosterRoomInput:
     capability: CaptureCapability
-    verification: KakaoRosterRoomCapabilityVerification = field(repr=False)
+    verification: RosterRoomVerification = field(repr=False)
 
     @property
     def owner_operator_id(self) -> str:
@@ -198,7 +204,7 @@ def _project(
     return value
 
 
-def _scope(session: Session, verification: KakaoRosterRoomCapabilityVerification) -> None:
+def _scope(session: Session, verification: RosterRoomVerification) -> None:
     owner, binding = verification.owner_operator_id, verification.source_binding_id
     room = read_owned_kakao_room_scope(session, owner, binding, verification.room_id, lock=False)
     pin = session.get(KakaoManualChannelPinRecord, binding)
@@ -374,7 +380,7 @@ class KakaoRosterRoomCapabilityService:
             selection.inventory,
         )
         cap_raw = canonical_json_bytes(capability.model_dump(mode="json"))
-        proof = KakaoRosterRoomCapabilityVerification(
+        proof = KakaoScopedRosterRoomCapabilityVerification(
             source_binding_id=selection.binding_id,
             room_id=selection.room_id,
             owner_operator_id=owner,
@@ -387,6 +393,7 @@ class KakaoRosterRoomCapabilityService:
             channel_key=selection.room[0],
             room_key=selection.room[1],
             capability_sha256=sha256_bytes(cap_raw),
+            scope_ids=selection.scope_ids,
         )
         proof_raw = canonical_json_bytes(proof.model_dump(mode="json"))
         digest = sha256_bytes(proof_raw)
@@ -405,7 +412,7 @@ class KakaoRosterRoomCapabilityService:
                     revision_id=prior.manifest_artifact_revision_id,
                     member_path="verification.json",
                     sha256=digest,
-                    permitted_schemas=(ROSTER_ROOM_CAPABILITY_REF,),
+                    permitted_schemas=(SCOPED_ROSTER_ROOM_CAPABILITY_REF,),
                 )
                 self._verify_receipt(prior, pointer, proof)
                 return PinnedRosterRoomInput(capability, proof)
@@ -415,7 +422,7 @@ class KakaoRosterRoomCapabilityService:
             members = []
             for name, raw, schema, sha in (
                 ("capability.json", cap_raw, CAPTURE_REF, proof.capability_sha256),
-                ("verification.json", proof_raw, ROSTER_ROOM_CAPABILITY_REF, digest),
+                ("verification.json", proof_raw, SCOPED_ROSTER_ROOM_CAPABILITY_REF, digest),
             ):
                 path = Path(folder) / name
                 path.write_bytes(raw)
@@ -437,7 +444,7 @@ class KakaoRosterRoomCapabilityService:
             artifact_revision_id=stored.artifact_revision_id,
             member_path=stored.primary_file,
             sha256=stored.primary_sha256,
-            schema_ref=ROSTER_ROOM_CAPABILITY_REF,
+            schema_ref=SCOPED_ROSTER_ROOM_CAPABILITY_REF,
             media_type=_MEDIA,
         )
         with self._sessions.begin() as session:
@@ -469,7 +476,7 @@ class KakaoRosterRoomCapabilityService:
     def _verify_receipt(
         row: Receipt | None,
         pointer: ArtifactMemberPointer,
-        proof: KakaoRosterRoomCapabilityVerification,
+        proof: RosterRoomVerification,
     ) -> None:
         if row is None or (
             row.owner_operator_id,
@@ -514,13 +521,12 @@ class KakaoRosterRoomCapabilityService:
         self, pointer: ArtifactMemberPointer, *, owner: str, binding: str, room: str, revision: str
     ) -> PinnedRosterRoomInput:
         """For an already reauthorized periodic intent, never for a public manual request."""
-        if (pointer.member_path, pointer.schema_ref, pointer.media_type) != (
+        if (pointer.member_path, pointer.media_type) != (
             "verification.json",
-            ROSTER_ROOM_CAPABILITY_REF,
             _MEDIA,
-        ):
+        ) or pointer.schema_ref not in ROSTER_ROOM_CAPABILITY_REFS:
             raise KakaoArchiveError(_INVALID)
-        proof = self._read(pointer, KakaoRosterRoomCapabilityVerification)
+        proof = self._read(pointer, roster_verification_type(pointer.schema_ref))
         if (
             proof.owner_operator_id,
             proof.source_binding_id,

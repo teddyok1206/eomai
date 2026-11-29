@@ -17,6 +17,10 @@ from eom_catalog_contracts.kakao_capture_review_photos import (
 )
 from eom_catalog_contracts.kakao_collection_attempt import KakaoCollectionAttempt
 from eom_catalog_contracts.kakao_room_intake import manual_room_identity_sha256
+from eom_catalog_contracts.kakao_roster_room_capability import (
+    SCOPED_ROSTER_ROOM_CAPABILITY_REF,
+    KakaoScopedRosterRoomCapabilityVerification,
+)
 from eom_catalog_contracts.kakao_source import (
     CAPTURE_REF,
     SOURCE_RESOLUTION_REF,
@@ -28,6 +32,7 @@ from eom_kakao_archive_contracts.auto_room_command import (
     AutoRoomCommand,
     AutoRoomInput,
     AutoRoomPopupCommand,
+    AutoRosterRoomCommand,
     RoomNavigation,
 )
 from eom_kakao_archive_contracts.capture import (
@@ -158,6 +163,7 @@ class _CommandContext:
     capability: ArtifactMemberPointer
     command: ArtifactMemberPointer | None
     inventory: ArtifactMemberPointer | None
+    verification: ArtifactMemberPointer
 
 
 def _inventory_pointer(row: Attempt) -> ArtifactMemberPointer:
@@ -200,8 +206,8 @@ class KakaoCollectionAttemptService:
         """Reuse this owner's exact accepted-capture authority in trusted composition."""
         return self._sources
 
-    def _authorize(self, session: Session, run: Run) -> None:
-        authorize_kakao_collection_preparation(
+    def _authorize(self, session: Session, run: Run) -> ArtifactMemberPointer:
+        return authorize_kakao_collection_preparation(
             session, run, adapter_release_sha256=self.adapter_sha256
         )
 
@@ -404,7 +410,7 @@ class KakaoCollectionAttemptService:
         run = session.get(Run, row.run_id)
         if run is None:
             raise KakaoArchiveError(_INVALID)
-        self._authorize(session, run)
+        verification = self._authorize(session, run)
         cap = session.get(Capability, run.capability_revision_id)
         if cap is None:
             raise KakaoArchiveError(_INVALID)
@@ -423,6 +429,7 @@ class KakaoCollectionAttemptService:
             pointer,
             None if row.state == "RESERVED" else _command_pointer(row),
             inventory,
+            verification,
         )
 
     def _read[T: BaseModel](
@@ -585,11 +592,42 @@ class KakaoCollectionAttemptService:
             raise KakaoArchiveError(_INVALID)
         command = self._read(context.command, CaptureCommand)
         self._match(command, context.attempt)
+        roster_verification = None
+        if context.verification.schema_ref == SCOPED_ROSTER_ROOM_CAPABILITY_REF:
+            roster_verification = self._read(
+                context.verification,
+                KakaoScopedRosterRoomCapabilityVerification,
+                schema_ref=SCOPED_ROSTER_ROOM_CAPABILITY_REF,
+                limit=32 * 1024,
+            )
+            if navigation != "LIST" or (
+                roster_verification.source_binding_id,
+                roster_verification.room_id,
+                roster_verification.capability_revision_id,
+                roster_verification.adapter_release_sha256,
+                roster_verification.capability_sha256,
+                roster_verification.space_key,
+                roster_verification.channel_key,
+                roster_verification.room_key,
+            ) != (
+                command.source_binding_id,
+                command.room_id,
+                command.capability_revision_id,
+                command.adapter_release_sha256,
+                command.capability.sha256,
+                space_key,
+                *expected_room,
+            ):
+                raise KakaoArchiveError("KAKAO_ARCHIVE_CAPTURE_IDENTITY_MISMATCH")
         with self._sessions.begin() as session:
             browser, profile, run = lock_kakao_collection_browser(
                 session, context.attempt.browser_run_id, profile_id=self.profile_id
             )
-            self._authorize(session, run)
+            if self._authorize(session, run) != context.verification or (
+                roster_verification is not None
+                and roster_verification.owner_operator_id != run.owner_operator_id
+            ):
+                raise KakaoArchiveError("KAKAO_ARCHIVE_CAPTURE_IDENTITY_MISMATCH")
             self._current(browser, profile, run)
             row = session.get(Attempt, attempt_id)
             task = session.get(Task, context.attempt.task_id)
@@ -603,6 +641,14 @@ class KakaoCollectionAttemptService:
             ):
                 raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
             self._require_bound_room(session, context.attempt, expected_room)
+        if roster_verification is not None:
+            return AutoRosterRoomCommand(
+                command=command,
+                space_key=space_key,
+                channel_key=expected_room[0],
+                room_key=expected_room[1],
+                scope_ids=roster_verification.scope_ids,
+            )
         wire = AutoRoomPopupCommand if navigation == "VERIFIED_POPUP" else AutoRoomCommand
         return wire(
             command=command,

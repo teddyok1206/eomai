@@ -46,6 +46,7 @@ from .kakao_periodic_publication import (
     read_periodic_plan,
 )
 from .kakao_room_intake_models import KakaoManualChannelPinRecord as ChannelPin
+from .kakao_roster_room_capabilities import PinnedRosterRoomInput
 from .kakao_roster_run_authorization import (
     CompletedRosterPin,
     read_current_completed_roster,
@@ -523,13 +524,18 @@ class KakaoPeriodicWindowService:
             with self._sessions.begin() as session:
                 self._owner(session, seed, lock=False)
                 pin = self._capability_pin(session, seed, command)
-            self._collections.capabilities.read_pinned_collection_room(
+            resolved = self._collections.capabilities.read_pinned_collection_room(
                 pin,
                 owner=seed.owner_operator_id,
                 binding=seed.source_binding_id,
                 room=command.room_id,
                 revision=command.capability_revision_id,
             )
+            if isinstance(resolved, PinnedRosterRoomInput) and (
+                resolved.verification.inventory,
+                resolved.verification.inventory_revision_id,
+            ) != (plan.spec.inventory, plan.spec.inventory_revision_id):
+                raise KakaoArchiveError(_INVALID)
 
         with self._sessions.begin() as session:
             binding = self._owner(session, seed, lock=True)

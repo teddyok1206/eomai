@@ -1,8 +1,8 @@
 """Bounded read-only traversal; only an installed, verified scope adapter may report an end."""
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
-from contextlib import suppress
+from collections.abc import AsyncGenerator, Callable
+from contextlib import aclosing, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
@@ -11,6 +11,7 @@ from typing import Protocol
 from uuid import uuid4
 
 from eom_kakao_archive_contracts.auto_inventory_command import AutoInventoryCommand
+from eom_kakao_archive_contracts.auto_room_command import AutoRosterRoomCommand
 from eom_kakao_archive_contracts.kakao_remote import ProfileFence
 from eom_kakao_archive_contracts.render import canonical_bytes, sha256
 from eom_kakao_archive_contracts.room_inventory_observation import (
@@ -35,6 +36,7 @@ _MAX_OBSERVATIONS = 50_000
 _MAX_ROOMS = 10_000
 _MAX_POLLS = 20
 _POLL_SECONDS = 0.2
+_ROOM_LOOKUP_SECONDS = 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,29 +146,11 @@ async def locate_roster_room(
     return False
 
 
-@dataclass(slots=True)
-class _Traversal:
-    request: AutoInventoryCommand
-    fence: ProfileFence
+@dataclass(frozen=True, slots=True)
+class _ScopedListReader:
     driver: VerifiedRosterList
     stopping: asyncio.Event
-    clock: Callable[[], datetime]
-    require_live_scope: Callable[[], None]
-
-    def require_current(self) -> None:
-        if self.stopping.is_set():
-            raise BrowserRuntimeError("KAKAO_ROSTER_STOPPED")
-        try:
-            self.request.require_current(self.fence, self.clock())
-        except ValueError as error:
-            raise BrowserRuntimeError(str(error)) from None
-        if (
-            self.driver.channel_path != self.request.channel_path
-            or self.driver.scope_ids != self.request.command.requested_scope_ids
-            or self.driver.adapter_release_sha256 != self.request.command.adapter_release_sha256
-        ):
-            raise BrowserRuntimeError("KAKAO_ROSTER_DRIVER_UNVERIFIED")
-        self.require_live_scope()
+    require_current: Callable[[], None]
 
     async def _pause(self) -> None:
         with suppress(TimeoutError):
@@ -190,7 +174,7 @@ class _Traversal:
                 await self._pause()
         raise BrowserRuntimeError(failure)
 
-    async def _windows(self, scope: str) -> AsyncIterator[tuple[RoomListWindow, bool]]:
+    async def windows(self, scope: str) -> AsyncGenerator[tuple[RoomListWindow, bool]]:
         self.require_current()
         await self.driver.start_scope(scope)
         entry = await self._settled(
@@ -232,15 +216,93 @@ class _Traversal:
                 )
             _require_progress(window, entry.window)
 
+
+@dataclass(frozen=True, slots=True)
+class ScopedRosterRoomLookup:
+    """Repeat the accepted room's scope selection without granting full inventory or capture."""
+
+    request: AutoRosterRoomCommand
+    driver: VerifiedRosterList
+    stopping: asyncio.Event
+    require_live_scope: Callable[[], None]
+
+    def _require_current(self) -> None:
+        if self.stopping.is_set():
+            raise BrowserRuntimeError("KAKAO_ROSTER_STOPPED")
+        if (
+            self.driver.channel_path != self.request.channel_path
+            or self.driver.adapter_release_sha256 != self.request.command.adapter_release_sha256
+            or not set(self.request.scope_ids) <= set(self.driver.scope_ids)
+        ):
+            raise BrowserRuntimeError("KAKAO_ROSTER_DRIVER_UNVERIFIED")
+        self.require_live_scope()
+
+    async def find(self) -> str:
+        scanned = views = 0
+        reader = _ScopedListReader(self.driver, self.stopping, self._require_current)
+        try:
+            async with asyncio.timeout(_ROOM_LOOKUP_SECONDS):
+                for scope in self.request.scope_ids:
+                    async with aclosing(reader.windows(scope)) as windows:
+                        async for window, _ in windows:
+                            scanned += len(window.room_keys)
+                            views += 1
+                            if views > _MAX_PAGES or scanned > _MAX_OBSERVATIONS:
+                                raise BrowserRuntimeError("KAKAO_ROSTER_LIMIT")
+                            if self.request.room_key in window.room_keys:
+                                return scope
+        except TimeoutError:
+            raise BrowserRuntimeError("KAKAO_ROSTER_TIME_LIMIT") from None
+        raise BrowserRuntimeError("KAKAO_AUTO_ROSTER_ROOM_NOT_FOUND")
+
+    async def require_present(self, scope: str) -> None:
+        self._require_current()
+        if scope not in self.request.scope_ids:
+            raise BrowserRuntimeError("KAKAO_ROSTER_SCOPE_CHANGED")
+        frame = await self.driver.viewport()
+        self._require_current()
+        if (
+            frame.scope_id != scope
+            or frame.window.loading_marked
+            or self.request.room_key not in frame.window.room_keys
+        ):
+            raise BrowserRuntimeError("KAKAO_AUTO_ROSTER_ROOM_NOT_CONFIRMED")
+
+
+@dataclass(slots=True)
+class _Traversal:
+    request: AutoInventoryCommand
+    fence: ProfileFence
+    driver: VerifiedRosterList
+    stopping: asyncio.Event
+    clock: Callable[[], datetime]
+    require_live_scope: Callable[[], None]
+
+    def require_current(self) -> None:
+        if self.stopping.is_set():
+            raise BrowserRuntimeError("KAKAO_ROSTER_STOPPED")
+        try:
+            self.request.require_current(self.fence, self.clock())
+        except ValueError as error:
+            raise BrowserRuntimeError(str(error)) from None
+        if (
+            self.driver.channel_path != self.request.channel_path
+            or self.driver.scope_ids != self.request.command.requested_scope_ids
+            or self.driver.adapter_release_sha256 != self.request.command.adapter_release_sha256
+        ):
+            raise BrowserRuntimeError("KAKAO_ROSTER_DRIVER_UNVERIFIED")
+        self.require_live_scope()
+
     async def _one_pass(self) -> ObservedRosterPass:
         self.require_current()
         started = self.clock()
         pages: list[ObservedRosterPage] = []
         observations = 0
         keys: set[str] = set()
+        reader = _ScopedListReader(self.driver, self.stopping, self.require_current)
         for scope in self.request.command.requested_scope_ids:
             cursor = None
-            async for window, exhausted in self._windows(scope):
+            async for window, exhausted in reader.windows(scope):
                 observations += len(window.room_keys)
                 keys.update(window.room_keys)
                 if (

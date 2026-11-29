@@ -33,7 +33,7 @@ from eom_catalog_contracts.kakao_room_intake import (
     observed_manual_room_keys,
 )
 from eom_catalog_contracts.kakao_rooms import ROOM_OBSERVATION_REF, KakaoRoomObservation
-from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_ROOM_CAPABILITY_REF
+from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_ROOM_CAPABILITY_REFS
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_kakao_archive_contracts.auto_room_command import RoomNavigation
@@ -417,7 +417,7 @@ class KakaoCapabilityService:
         self, pointer: ArtifactMemberPointer, *, owner: str, binding: str, room: str, revision: str
     ) -> PinnedManualRoomInput | PinnedRosterRoomInput:
         """Consume only a previously reauthorized stored run/window capability pin."""
-        if pointer.schema_ref == ROSTER_ROOM_CAPABILITY_REF:
+        if pointer.schema_ref in ROSTER_ROOM_CAPABILITY_REFS:
             return self.roster.read(
                 pointer, owner=owner, binding=binding, room=room, revision=revision
             )

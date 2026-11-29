@@ -26,12 +26,14 @@ from eom_kakao_archive_contracts.auto_inventory_command import AutoInventoryComm
 from eom_kakao_archive_contracts.auto_room_command import (
     AutoRoomCommand,
     AutoRoomPopupCommand,
+    AutoRosterRoomCommand,
     decode_auto_room_input,
 )
+from eom_kakao_archive_contracts.capture import ROSTER_SELECTED_SCOPE
 from eom_kakao_archive_contracts.kakao_remote import ProfileFence
 from eom_orchestrator import kakao_browser_runtime as runtime
 
-from tests.unit.test_kakao_capture_contracts import command, execution, inventory
+from tests.unit.test_kakao_capture_contracts import capability, command, execution, inventory
 
 ROOT = Path(__file__).resolve().parents[2]
 OWNER = os.getuid()
@@ -427,16 +429,24 @@ def test_fixed_start_requires_prior_exact_stop_and_fresh_current_claim(gate, mon
     ]
 
 
-@pytest.mark.parametrize("wire", [AutoRoomCommand, AutoRoomPopupCommand])
+@pytest.mark.parametrize("wire", [AutoRoomCommand, AutoRoomPopupCommand, AutoRosterRoomCommand])
 def test_auto_dispatch_keeps_one_exact_room_command(gate, safe_dir, monkeypatch, wire):
     current = handle()
+    scoped = wire == AutoRosterRoomCommand
     source = command(
+        capability(visible_scope_ids=(ROSTER_SELECTED_SCOPE,)) if scoped else None,
         inventory=inventory(),
         profile_id=current.fence.profile_id,
         browser_run_id=current.fence.browser_run_id,
         execution=execution(fence=1),
     )
-    selected = wire(command=source, space_key="scope", channel_key="channel", room_key="room")
+    selected = wire(
+        command=source,
+        space_key="scope",
+        channel_key="channel",
+        room_key="room",
+        **({"scope_ids": ("closed",)} if scoped else {}),
+    )
     monkeypatch.setattr(runtime, "_show", observed)
     monkeypatch.setattr(runtime, "REQUEST", safe_dir / "request.json")
     monkeypatch.setattr(runtime.pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=OWNER))
@@ -456,6 +466,11 @@ def test_auto_dispatch_keeps_one_exact_room_command(gate, safe_dir, monkeypatch,
         gate.stage_auto_room(
             current, selected.model_copy(update={"room_key": "other"}), assert_current=live
         )
+    if scoped:
+        with pytest.raises(runtime.KakaoBrowserRuntimeError, match="AUTO_COMMAND_CONFLICT"):
+            gate.stage_auto_room(
+                current, selected.model_copy(update={"scope_ids": ("open",)}), assert_current=live
+            )
     with pytest.raises(ValueError, match="AUTO_ROOM_FENCE_MISMATCH"):
         gate.stage_auto_room(
             current,
@@ -473,7 +488,7 @@ def test_auto_dispatch_keeps_one_exact_room_command(gate, safe_dir, monkeypatch,
     monkeypatch.setattr(runtime, "_show", new_observation)
     with pytest.raises(runtime.KakaoBrowserRuntimeError, match="FENCE_MISMATCH"):
         gate.stage_auto_room(current, selected, assert_current=live)
-    assert live.call_count == 3
+    assert live.call_count == 3 + int(scoped)
     assert path.read_bytes() == selected.encoded()
 
 

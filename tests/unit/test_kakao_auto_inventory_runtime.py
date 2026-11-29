@@ -20,7 +20,7 @@ from eom_kakao_archive_contracts.room_inventory_observation import RoomInventory
 from tests.unit.test_kakao_capture_contracts import capability, command
 from tests.unit.test_kakao_manual_browser_driver import SHA, fence
 from tests.unit.test_kakao_room_list_observation import BROWSERS, PYTHON, ROOT
-from tests.unit.test_kakao_room_list_traversal import window
+from tests.unit.test_kakao_room_list_traversal import scoped_wire, window
 
 
 @pytest.fixture
@@ -72,6 +72,22 @@ def test_inventory_without_verified_adapter_never_creates_browser_or_staging(
     monkeypatch.setattr(launcher, "stage_auto_workspace", staging)
     monkeypatch.setattr(launcher, "_start_playwright", playwright)
     with pytest.raises(BrowserRuntimeError, match="INVENTORY_ADAPTER_UNVERIFIED"):
+        asyncio.run(launcher.run_auto(config, asyncio.Event()))
+    staging.assert_not_called()
+    playwright.assert_not_awaited()
+
+
+def test_scoped_room_without_verified_adapter_never_creates_browser_or_staging(
+    monkeypatch, accepted_auto
+):
+    config, _ = accepted_auto
+    wire = scoped_wire("closed")
+    monkeypatch.setattr(launcher, "wait_for_auto_command", AsyncMock(return_value=wire))
+    monkeypatch.setattr(launcher.setup, "require_supervisor", Mock())
+    staging, playwright = Mock(), AsyncMock()
+    monkeypatch.setattr(launcher, "stage_auto_workspace", staging)
+    monkeypatch.setattr(launcher, "_start_playwright", playwright)
+    with pytest.raises(BrowserRuntimeError, match="ROSTER_ADAPTER_UNVERIFIED"):
         asyncio.run(launcher.run_auto(config, asyncio.Event()))
     staging.assert_not_called()
     playwright.assert_not_awaited()

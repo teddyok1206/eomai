@@ -11,7 +11,11 @@ from eom_kakao_archive_collector.auto_room_browser import read_registered_room
 from eom_kakao_archive_collector.profile import BrowserRuntimeError
 from eom_kakao_archive_collector.room_list_observation import RoomListWindow
 from eom_kakao_archive_contracts.auto_inventory_command import AutoInventoryCommand
-from eom_kakao_archive_contracts.auto_room_command import AutoRoomCommand
+from eom_kakao_archive_contracts.auto_room_command import (
+    AutoRoomCommand,
+    AutoRosterRoomCommand,
+    decode_auto_room_input,
+)
 from eom_kakao_archive_contracts.capture import (
     ROOM_AUTH_REFUSAL_NAME,
     ROSTER_SELECTED_SCOPE,
@@ -197,6 +201,161 @@ def test_installed_inventory_command_matches_repository_schema():
     name = "auto-room-inventory-command-v1.schema.json"
     resource = root / "packages/kakao_archive_contracts/eom_kakao_archive_contracts/schemas" / name
     assert resource.read_bytes() == (root / "schemas/kakao-archive" / name).read_bytes()
+
+
+def scoped_wire(*scopes, key="closed-room"):
+    return AutoRosterRoomCommand(
+        command=command(capability(visible_scope_ids=(ROSTER_SELECTED_SCOPE,)), inventory()),
+        channel_key="fixture-channel",
+        space_key="fixture-space",
+        room_key=key,
+        scope_ids=scopes,
+    )
+
+
+def test_scoped_room_command_keeps_room_fence_and_disallows_unbounded_scope_inputs():
+    wire = scoped_wire("closed", "open")
+    _, pins = roster_fixture()
+    fence = change(pins["fence"], fence_epoch=wire.command.execution.fence)
+    assert decode_auto_room_input(wire.encoded(), fence) == wire
+    with pytest.raises(ValueError, match="FENCE_MISMATCH"):
+        decode_auto_room_input(wire.encoded(), change(fence, mode="MANUAL"))
+    with pytest.raises(ValueError, match="FENCE_MISMATCH"):
+        decode_auto_room_input(wire.encoded() + b"\n", fence)
+    value = wire.model_dump(mode="json")
+    for update in (
+        {"scope_ids": []},
+        {"scope_ids": ["closed", "closed"]},
+        {"scope_ids": ["MANUAL_SELECTED_ROOM"]},
+        {"scope_ids": [ROSTER_SELECTED_SCOPE]},
+        {"scope_ids": ["#selector"]},
+        {"scope_ids": [f"scope-{i}" for i in range(33)]},
+        {"url": "https://example.invalid"},
+        {"command": value["command"] | {"requested_scope_ids": ["MANUAL_SELECTED_ROOM"]}},
+    ):
+        with pytest.raises(ValueError, match=r"COMMAND_INVALID|validation error"):
+            decode_auto_room_input(canonical_bytes(value | update), fence)
+
+
+class RoomLookupScopes(SyntheticScopes):
+    async def viewport(self):
+        if self.scope == "closed":
+            return traversal.RosterViewport(
+                "open" if self.fault == "wrong-filter" else "closed",
+                window(("closed-room",), 0, height=60, busy=self.fault == "busy"),
+                self.fault != "not-ended",
+            )
+        return await super().viewport()
+
+
+def test_lookup_uses_only_the_room_scopes_and_rechecks_before_opening(monkeypatch):
+    monkeypatch.setattr(traversal, "_POLL_SECONDS", 0.001)
+    wire = scoped_wire("closed")
+    driver = RoomLookupScopes(wire.command.adapter_release_sha256)
+    lookup = traversal.ScopedRosterRoomLookup(wire, driver, asyncio.Event(), lambda: None)
+
+    async def run():
+        assert await lookup.find() == "closed"
+        await lookup.require_present("closed")
+        with pytest.raises(BrowserRuntimeError, match="SCOPE_CHANGED"):
+            await lookup.require_present("open")
+        driver.scope = "open"
+        with pytest.raises(BrowserRuntimeError, match="ROOM_NOT_CONFIRMED"):
+            await lookup.require_present("closed")
+
+    asyncio.run(run())
+    assert driver.started == ["closed"] and not driver.targets
+
+
+@pytest.mark.parametrize(
+    ("scope", "fault", "error", "started"),
+    [
+        ("closed", "wrong-filter", "SCOPE_CHANGED", ["closed"]),
+        ("closed", "busy", "LIST_START_UNCONFIRMED", ["closed"]),
+        ("closed", "not-ended", "TERMINAL_UNCONFIRMED", ["closed"]),
+        ("closed", None, "ROOM_NOT_FOUND", ["closed"]),
+        ("unknown", None, "DRIVER_UNVERIFIED", []),
+        ("closed", "adapter", "DRIVER_UNVERIFIED", []),
+        ("closed", "stop", "STOPPED", []),
+    ],
+)
+def test_no_lookup_outside_proven_scope_or_unconfirmed_end(
+    monkeypatch, scope, fault, error, started
+):
+    monkeypatch.setattr(traversal, "_MAX_POLLS", 2)
+    monkeypatch.setattr(traversal, "_POLL_SECONDS", 0.001)
+    wire = scoped_wire(scope, key="no-longer-listed")
+    release = "sha256:" + "f" * 64 if fault == "adapter" else wire.command.adapter_release_sha256
+    driver = RoomLookupScopes(release, fault=fault)
+    stopping = asyncio.Event()
+    if fault == "stop":
+        stopping.set()
+    lookup = traversal.ScopedRosterRoomLookup(wire, driver, stopping, lambda: None)
+    with pytest.raises(BrowserRuntimeError, match=error):
+        asyncio.run(lookup.find())
+    assert driver.started == started
+
+
+def test_lookup_checks_all_approved_scope_candidates_in_order_without_guessing_absence(
+    monkeypatch,
+):
+    monkeypatch.setattr(traversal, "_POLL_SECONDS", 0.001)
+    wire = scoped_wire("open", "closed")
+    driver = RoomLookupScopes(wire.command.adapter_release_sha256)
+    lookup = traversal.ScopedRosterRoomLookup(wire, driver, asyncio.Event(), lambda: None)
+    assert asyncio.run(lookup.find()) == "closed"
+    assert driver.started == ["open", "closed"] and driver.targets == [30, 60]
+
+
+@pytest.mark.parametrize("when", ["initial", "during-filter", "foreign-during-filter"])
+def test_scoped_room_worker_refusal_preserves_exact_room_and_no_capture(tmp_path, when):
+    selected = scoped_wire("closed")
+
+    class Redirected:
+        url = "about:blank"
+
+        async def goto(self, url, **_):
+            assert url == "https://business.kakao.com" + selected.channel_path
+            self.url = "https://accounts.kakao.com/login" if when == "initial" else url
+
+        async def evaluate(self, *_):
+            pytest.fail("the official account screen must not be evaluated")
+
+    page = Redirected()
+
+    class RedirectingFilter(RoomLookupScopes):
+        async def start_scope(self, scope_id):
+            await super().start_scope(scope_id)
+            origin = "foreign.invalid" if when.startswith("foreign") else "accounts.kakao.com"
+            page.url = "https://" + origin + "/login"
+
+        async def viewport(self):
+            pytest.fail("a scope on a different destination must not be read")
+
+    driver = RedirectingFilter(selected.command.adapter_release_sha256)
+    foreign = when.startswith("foreign")
+    with pytest.raises(
+        BrowserRuntimeError, match="CHANNEL_NOT_CONFIRMED" if foreign else "ROSTER_AUTH_REQUIRED"
+    ):
+        asyncio.run(
+            read_registered_room(
+                page,
+                selected,
+                incoming=tmp_path,
+                outputs=tmp_path,
+                roster_driver=driver,
+                stopping=asyncio.Event(),
+            )
+        )
+    if foreign:
+        assert not tuple(tmp_path.iterdir())
+    else:
+        refusal = CaptureResult.model_validate_json(
+            (tmp_path / ROOM_AUTH_REFUSAL_NAME).read_bytes()
+        )
+        assert (refusal.error_code, refusal.room_id) == ("AUTH_REQUIRED", selected.command.room_id)
+        assert len(tuple(tmp_path.iterdir())) == 1
+    assert driver.started == ([] if when == "initial" else ["closed"])
 
 
 @pytest.mark.parametrize(

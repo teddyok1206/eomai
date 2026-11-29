@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Protocol
 
 from eom_kakao_archive_contracts.auto_inventory_command import AutoInventoryCommand
+from eom_kakao_archive_contracts.auto_room_command import AutoRosterRoomCommand
 from eom_kakao_archive_contracts.kakao_remote import ProfileFence
 
 from .auto_room_browser import kakao_account_origin, write_auto_auth_refusal
@@ -26,11 +27,17 @@ class InventoryBrowserPage(RoomListPage, Protocol):
 type InventoryAdapterFactory = Callable[[InventoryBrowserPage], VerifiedRosterList]
 
 
-def verified_roster_adapter(_command: AutoInventoryCommand) -> InventoryAdapterFactory:
+def verified_roster_adapter(
+    command: AutoInventoryCommand | AutoRosterRoomCommand,
+) -> InventoryAdapterFactory:
     """The installed collector selects the reviewed adapter, never a script from the inbox."""
     # No actual Kakao filter/readback or terminal signal has been verified yet.
     # Synthetic test adapters are not installed through this release selector.
-    raise BrowserRuntimeError("KAKAO_AUTO_INVENTORY_ADAPTER_UNVERIFIED")
+    raise BrowserRuntimeError(
+        "KAKAO_AUTO_INVENTORY_ADAPTER_UNVERIFIED"
+        if isinstance(command, AutoInventoryCommand)
+        else "KAKAO_AUTO_ROSTER_ADAPTER_UNVERIFIED"
+    )
 
 
 async def read_roster_inventory(
