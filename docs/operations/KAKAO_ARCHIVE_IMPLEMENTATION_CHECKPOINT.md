@@ -1,5 +1,34 @@
 # KakaoTalk 구현 체크포인트
 
+## 0105 → 0111 호환 전환 리허설 — 2026-11-29 UTC, 검토 브랜치
+
+- `ba12244a28ed2f8635622c564042b99782822c39`: 고정 context/admission 1.36과
+  `MIGRATION_UPGRADE_0111_FROM_0105` / `MIGRATION_VERIFY_0111`을 기존 보호 배포
+  경계에 추가했다. 운영 API/Catalog의 활성 release는 `588404f2`/설치 호환 head 0105다.
+  남은 실방 검증과 별도로 후보를 따로 빌드했다. 기존 1.35 bytes와 callback은 보존했다.
+- 공식 API 네 wheel과 정확한 Git tar의 RECORD 검증, Studio의 hash-pinned offline
+  closure 생성과 빈 venv 설치 검사에 통과했다. 두 빌드의 Kakao contracts RECORD는
+  같다. 운영본·V7 별도 실행기·후보의 `worker_systemd.py` 바이트가 일치하고, 후보를
+  운영 소스와 비교했을 때 Workflow/worker 설정·Conda 잠금·systemd unit 변경은 없다.
+- 보호 표시자의 임시 PostgreSQL에 실제 후보 wheel로 0105 → 0111을 실행했다.
+  합성 질문 revision 719건, 수락 원본 revision 1,164건, 내보내기 89건을 포함한 기존
+  카카오 테이블 45개의 행 해시가 이행 전후 일치했다(기존 browser에는 새 nullable 필드만
+  추가). 해당 DB의 room run은 0개였므로 한 방 접수/조회 회귀는 별도 임시 DB에서 확인했다.
+  후보는 정확한 구버전에서만 DDL을 실행하고, 이행 후 두 callback 모두 조회만 했다.
+  새 주기 수집이나 사이트 접속은 만들지 않았다.
+- 보호 경계 단위 검사 118건·기존 한 방/보고서 채택/학생 PDF 임시 DB 회귀 41건 및
+  formatter/lint/type/shell 검사를 통과했다. SQL rehearsal에는 disposable 전용 owner
+  설정을 썼으며 운영 root admission 또는 배포를 수행한 것이 아니다.
+- API build 디렉터리: `/tmp/eom-api-build/ba12244a28ed2f8635622c564042b99782822c39.iuf4Lf`.
+  source tar SHA-256 `c2cd03f8f0e36351e1c0d401e5dc4812795369b118e98e7197e02b214e374076`.
+  Studio build: `/tmp/eom-web-gui-build/ba12244a28ed2f8635622c564042b99782822c39.35rNQK`,
+  closure SHA-256 `86c3f68cd1587ab7fadf618f1bb2941368e80ea8cbdcac467fc65673e03904d0`.
+  임시 후보가 없어지면 같은 commit을 공식 스크립트로 다시 빌드하고 해시를 재검증한다.
+- 운영 API/Catalog/Web의 PID와 준비 상태는 그대로였다. 후보의 보호 admission과
+  호환 전환을 하더라도 처음에는 운영 `ONE_ROOM`과 기존 실행 pin을 유지한다. 전체
+  목록을 여는 작업은 실제 관리자 화면의 범위·끝 표시, provider adapter/승인 pin과
+  실방 실행을 별도로 검증한 뒤에만 활성화한다.
+
 ## 대화방 목록 예약의 카카오 로그인 만료 복구 — 2026-11-29 UTC, 검토 브랜치
 
 - `257a97db`: 전체 목록 단계에서 인증 거절이 나면, 승인 Artifact가 교체돼도 마지막
