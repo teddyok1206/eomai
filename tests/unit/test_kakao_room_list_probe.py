@@ -10,7 +10,11 @@ from eom_kakao_archive_collector import room_list_probe as probe
 from eom_kakao_archive_contracts.kakao_remote import ProfileFence
 from eom_kakao_archive_contracts.render import canonical_bytes
 
-from tests.unit.test_kakao_room_list_observation import CHANNEL, ORIGIN, WINDOW, FixturePage
+from tests.unit.test_kakao_room_list_observation import CHANNEL, CLUES, ORIGIN, WINDOW, FixturePage
+
+
+def probe_page():
+    return FixturePage(result={"window": WINDOW, "clues": CLUES})
 
 
 def arm_and_fence(now=None):
@@ -56,7 +60,7 @@ def test_probe_wont_inspect_any_page_if_not_armed(tmp_path, monkeypatch, variati
     if variation == "different-profile":
         fence = fence.model_copy(update={"profile_id": "kakaoprofile_" + "f" * 32})
     monkeypatch.setattr(probe, "_read_arm", lambda _: None if variation == "disabled" else arm)
-    page = FixturePage()
+    page = probe_page()
     stopping = asyncio.Event()
     if variation == "stopping":
         stopping.set()
@@ -84,13 +88,22 @@ def test_same_counts_changed_membership_appears_only_as_overlap_and_withdrawal_s
     monkeypatch.setattr(probe, "_read_arm", lambda _: available)
     monkeypatch.setattr(probe, "_SAMPLE_SECONDS", 0.001)
     real_write = probe.write_capture_receipt
-    page = FixturePage()
+    page = probe_page()
 
     def write(path, raw):
         nonlocal available
         real_write(path, raw)
         if path.name.endswith("-01.json"):
-            page.result = WINDOW | {"room_keys": ["synthetic-b", "synthetic-c"]}
+            page.result = {
+                "window": WINDOW | {"room_keys": ["synthetic-b", "synthetic-c"]},
+                "clues": CLUES,
+            }
+        elif path.name.endswith("-02.json"):
+            page.result = {
+                "window": page.result["window"],
+                "clues": CLUES
+                | {"visible_controls": ["COMPLETED"], "marked_controls": ["COMPLETED"]},
+            }
         else:
             available = None
 
@@ -101,10 +114,14 @@ def test_same_counts_changed_membership_appears_only_as_overlap_and_withdrawal_s
         )
     )
     results = [path.read_bytes() for path in sorted(tmp_path.iterdir())]
-    assert len(results) == 2
+    assert len(results) == 3
     assert all(b"synthetic" not in raw and b"fixture" not in raw for raw in results)
-    assert [json.loads(raw)["view"]["loaded"] for raw in results] == [2, 2]
-    assert [json.loads(raw)["view"]["previous_overlap"] for raw in results] == [0, 1]
+    documents = [json.loads(raw) for raw in results]
+    assert {doc["schema_version"] for doc in documents} == {"kakao-room-list-probe-sample/2.0"}
+    assert [doc["view"]["loaded"] for doc in documents] == [2, 2, 2]
+    assert [doc["view"]["previous_overlap"] for doc in documents] == [0, 1, 2]
+    assert [doc["view"]["clues"]["marked_controls"] for doc in documents] == [[], [], ["COMPLETED"]]
+    assert all("complete" not in doc["view"] for doc in documents)
 
 
 def test_probe_emits_no_view_on_file_failure_and_does_not_raise(tmp_path, monkeypatch):
@@ -117,7 +134,7 @@ def test_probe_emits_no_view_on_file_failure_and_does_not_raise(tmp_path, monkey
     monkeypatch.setattr(probe, "write_capture_receipt", fail)
     asyncio.run(
         probe.probe_room_list(
-            fence, SimpleNamespace(pages=[FixturePage()]), asyncio.Event(), output=tmp_path
+            fence, SimpleNamespace(pages=[probe_page()]), asyncio.Event(), output=tmp_path
         )
     )
     assert not tuple(tmp_path.iterdir())

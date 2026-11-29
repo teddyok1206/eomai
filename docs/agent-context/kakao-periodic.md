@@ -8,7 +8,9 @@
   같은 목록 상태가 재확인됐을 때 화면 절반 이내의 스크롤을 지원한다. 로딩 표시가 없거나
   물리적으로 바닥에 도착한 사실 자체로 범위를 완료하지 않는다.
   `room_list_probe.py`는 root의 프로필·채널·시간 pin이 있을 때만 최대 24개 aggregate를
-  관측한다. 제목·대화·URL·방 key는 기록하지 않는다. 실방 목록 채택이나 수집 인가가 아니다.
+  관측한다. V1 arm은 유지하며 V2 샘플은 고정 UI 문구에 해당하는 필터·접근성 선택/알림·
+  연속 행 위치 표시를 단서로 기록한다. 제목·대화·URL·방 key는 기록하지 않는다. 표시 부재나
+  물리적 바닥은 범위 근거로 채택하지 않는다. 실방 목록 채택이나 수집 인가가 아니다.
 - `auto_inventory_command.py`는 만료가 있는 private AUTO INVENTORY command다.
   `auto_browser_command.py`와 `kakao_browser_runtime.py`가 기존 room V1/V2와 같은
   fence별 단일 명령 파일을 사용한다. `auto_inventory_browser.py`는 검증된 설치 adapter를

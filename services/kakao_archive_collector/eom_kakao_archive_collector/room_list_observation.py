@@ -21,9 +21,23 @@ _REFUSALS = frozenset({"CONTEXT", "LOADING", "DOM_LIMIT", "LAYOUT", "IDENTITY", 
 _OBSERVE_SECONDS = 1.5
 _ScrollPixel = Annotated[int, Field(strict=True, ge=0, le=33554432)]
 _ScrollHeight = Annotated[int, Field(strict=True, ge=1, le=33554432)]
+_RowPosition = Annotated[int, Field(strict=True, ge=1, le=50000)]
+type _ControlClue = Literal[
+    "IN_PROGRESS",
+    "UNREAD",
+    "UNANSWERED",
+    "ANSWERED",
+    "COMPLETED",
+    "LABEL",
+    "ASSIGNEE",
+    "PERIOD",
+    "PREVIOUS_PAGE",
+    "NEXT_PAGE",
+]
 
 # Only the row shape used by the exact single-room navigator is supported.
-# No labels, link addresses, message text, click, keyboard or form operations.
+# No link addresses, message text, click, keyboard or form operations.
+# Diagnostics compare fixed UI labels locally and return only the enum, never the text.
 _LIST_WINDOW = r"""async (request) => {
   const path = typeof request === 'string' ? request : request.path;
   if (window.top !== window || location.origin !== 'https://business.kakao.com' ||
@@ -39,6 +53,7 @@ _LIST_WINDOW = r"""async (request) => {
   const lists = Array.from(document.querySelectorAll('.list_chat')).filter(rendered);
   if (lists.length !== 1) return 'LAYOUT';
   const list = lists[0];
+  const diagnosticRows = typeof request !== 'string' && request.mode === 'diagnostic' ? [] : null;
   const keys = new Set();
   for (const row of list.querySelectorAll('li[data-chat-id]')) {
     if (!rendered(row)) continue;
@@ -52,6 +67,7 @@ _LIST_WINDOW = r"""async (request) => {
         buttons[0].getAttribute('aria-disabled') === 'true')
       return 'IDENTITY';
     keys.add(key);
+    diagnosticRows?.push(row);
   }
   let scroller = document.scrollingElement;
   for (let node = list; node && node !== document.body; node = node.parentElement) {
@@ -67,6 +83,62 @@ _LIST_WINDOW = r"""async (request) => {
     loading_marked: Boolean(list.closest('[aria-busy="true"]') ||
       list.querySelector('[aria-busy="true"]'))};
   if (typeof request === 'string') return view;
+  if (diagnosticRows !== null) {
+    const controlLabels = new Map([
+      ['진행 중 상담','IN_PROGRESS'], ['읽지 않은 상담','UNREAD'],
+      ['답변하지 않은 상담','UNANSWERED'], ['답변한 상담','ANSWERED'],
+      ['완료된 상담','COMPLETED'], ['채팅방 라벨','LABEL'],
+      ['채팅 담당자','ASSIGNEE'], ['담당자','ASSIGNEE'], ['기간','PERIOD'],
+      ['이전 페이지','PREVIOUS_PAGE'], ['다음 페이지','NEXT_PAGE'],
+    ]);
+    const knownLabel = node => {
+      let label = node.getAttribute('aria-label');
+      if (label === null) {
+        label = '';
+        for (const part of node.childNodes) {
+          const text = part.nodeType === Node.TEXT_NODE ? part.data :
+            (part instanceof HTMLElement && part.matches('span,strong') &&
+              part.childNodes.length === 1 && part.firstChild.nodeType === Node.TEXT_NODE ?
+                part.firstChild.data : '');
+          if (label.length + text.length > 48) return undefined;
+          label += text;
+        }
+      }
+      return label.length <= 48 ? controlLabels.get(label.trim().replace(/\s+/g,' ')) : undefined;
+    };
+    const visible = new Set(), marked = new Set();
+    const controls = 'button,[role="combobox"],[role="option"],[role="tab"],[role="radio"],' +
+      '[role="menuitemradio"],[role="menuitemcheckbox"],[role="menuitem"],a[aria-label]';
+    const outsideScope = '.list_chat,.chat_popup,li[data-chat-id],dialog,' +
+      '[role="dialog"],[role="alertdialog"]';
+    for (const node of document.querySelectorAll(controls)) {
+      if (node.closest(outsideScope) || !rendered(node)) continue;
+      const label = knownLabel(node);
+      if (label === undefined) continue;
+      visible.add(label);
+      const state = ['aria-checked','aria-selected','aria-pressed'];
+      if (state.some(x => node.getAttribute(x) === 'true')) marked.add(label);
+    }
+    const list_announcement_marked = Array.from(list.querySelectorAll(
+      '[role="status"],[aria-live="polite"],[aria-live="assertive"]'
+    )).some(node => !node.closest('li[data-chat-id]') && rendered(node));
+    const positive = value => /^[1-9][0-9]{0,4}$/.test(value) ? Number(value) : 0;
+    let advertised_rows = null;
+    for (const row of diagnosticRows) {
+      const position = positive(row.getAttribute('aria-posinset'));
+      const size = positive(row.getAttribute('aria-setsize'));
+      if (!position || position > size || size > 50000 ||
+          (advertised_rows && (size !== advertised_rows.size ||
+            position !== advertised_rows.last + 1))) {
+        advertised_rows = null;
+        break;
+      }
+      if (advertised_rows) advertised_rows.last = position;
+      else advertised_rows = {first:position,last:position,size};
+    }
+    return {window:view, clues:{visible_controls:[...visible].sort(),
+      marked_controls:[...marked].sort(), list_announcement_marked, advertised_rows}};
+  }
   const {top, viewport_height, content_height} = view.scroll;
   const forward_limit = top + Math.max(1, Math.floor(viewport_height/2));
   const observed = request.before;
@@ -118,6 +190,50 @@ class RoomListWindow(FrozenModel):
         return self
 
 
+class _AdvertisedRows(FrozenModel):
+    first: _RowPosition
+    last: _RowPosition
+    size: _RowPosition
+
+    @model_validator(mode="after")
+    def ordered(self) -> Self:
+        if not self.first <= self.last <= self.size:
+            raise ValueError("KAKAO_ROSTER_WINDOW_INVALID")
+        return self
+
+
+class RoomListClues(FrozenModel):
+    visible_controls: tuple[_ControlClue, ...] = Field(max_length=10)
+    marked_controls: tuple[_ControlClue, ...] = Field(max_length=10)
+    list_announcement_marked: bool = Field(strict=True)
+    advertised_rows: _AdvertisedRows | None
+
+    @model_validator(mode="after")
+    def consistent_controls(self) -> Self:
+        visible, marked = set(self.visible_controls), set(self.marked_controls)
+        if (
+            len(visible) != len(self.visible_controls)
+            or len(marked) != len(self.marked_controls)
+            or not marked <= visible
+        ):
+            raise ValueError("KAKAO_ROSTER_WINDOW_INVALID")
+        return self
+
+
+class RoomListProbeView(FrozenModel):
+    window: RoomListWindow
+    clues: RoomListClues
+
+    @model_validator(mode="after")
+    def covers_window(self) -> Self:
+        advertised = self.clues.advertised_rows
+        if advertised is not None and advertised.last - advertised.first + 1 != len(
+            self.window.room_keys
+        ):
+            raise ValueError("KAKAO_ROSTER_WINDOW_INVALID")
+        return self
+
+
 async def _evaluate(
     page: RoomListPage, channel_path: str, request: str | dict[str, object]
 ) -> object:
@@ -140,6 +256,16 @@ async def observe_room_list(page: RoomListPage, *, channel_path: str) -> RoomLis
     result = await _evaluate(page, channel_path, channel_path)
     try:
         return RoomListWindow.model_validate(result)
+    except (ValidationError, ValueError):
+        raise BrowserRuntimeError("KAKAO_ROSTER_WINDOW_INVALID") from None
+
+
+async def observe_room_list_for_probe(
+    page: RoomListPage, *, channel_path: str
+) -> RoomListProbeView:
+    result = await _evaluate(page, channel_path, {"path": channel_path, "mode": "diagnostic"})
+    try:
+        return RoomListProbeView.model_validate(result)
     except (ValidationError, ValueError):
         raise BrowserRuntimeError("KAKAO_ROSTER_WINDOW_INVALID") from None
 

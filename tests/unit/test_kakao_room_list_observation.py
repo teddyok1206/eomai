@@ -6,7 +6,10 @@ from pathlib import Path
 
 import pytest
 from eom_kakao_archive_collector.profile import BrowserRuntimeError
-from eom_kakao_archive_collector.room_list_observation import observe_room_list
+from eom_kakao_archive_collector.room_list_observation import (
+    observe_room_list,
+    observe_room_list_for_probe,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 PYTHON = Path("/opt/eom/conda/envs/eom-kakao-browser/bin/python")
@@ -18,6 +21,12 @@ WINDOW = {
     "room_keys": ["synthetic-a", "synthetic-b"],
     "scroll": {"top": 0, "viewport_height": 500, "content_height": 500},
     "loading_marked": False,
+}
+CLUES = {
+    "visible_controls": [],
+    "marked_controls": [],
+    "list_announcement_marked": False,
+    "advertised_rows": None,
 }
 
 
@@ -84,6 +93,39 @@ def test_window_is_not_an_assertion_of_terminal_or_complete_scope():
     assert set(window.model_dump()) == set(WINDOW)
 
 
+@pytest.mark.parametrize(
+    "clues",
+    [
+        CLUES | {"raw_label": "student name"},
+        CLUES | {"visible_controls": ["student name"]},
+        CLUES | {"visible_controls": ["COMPLETED", "COMPLETED"]},
+        CLUES | {"marked_controls": ["COMPLETED"]},
+        CLUES | {"advertised_rows": {"first": 2, "last": 3, "size": 2}},
+        CLUES | {"advertised_rows": {"first": 2, "last": 4, "size": 4}},
+        CLUES | {"advertised_rows": {"first": 49999, "last": 50000, "size": 50001}},
+        CLUES | {"list_announcement_marked": "student data"},
+    ],
+)
+def test_diagnostic_only_accepts_known_controls_and_consistent_numeric_clues(clues):
+    page = FixturePage(result={"window": WINDOW, "clues": clues})
+    with pytest.raises(BrowserRuntimeError, match=r"^KAKAO_ROSTER_WINDOW_INVALID$"):
+        asyncio.run(observe_room_list_for_probe(page, channel_path=CHANNEL))
+
+
+def test_diagnostic_uses_exact_route_and_rejects_navigation_race():
+    page = FixturePage(ORIGIN + CHANNEL + "/room-a")
+    with pytest.raises(BrowserRuntimeError, match="KAKAO_ROSTER_WINDOW_CONTEXT"):
+        asyncio.run(observe_room_list_for_probe(page, channel_path=CHANNEL))
+    assert page.reads == 0
+
+    moved = FixturePage(
+        result={"window": WINDOW, "clues": CLUES}, move_to=ORIGIN + CHANNEL + "?x=1"
+    )
+    with pytest.raises(BrowserRuntimeError, match=r"^KAKAO_ROSTER_WINDOW_CONTEXT$"):
+        asyncio.run(observe_room_list_for_probe(moved, channel_path=CHANNEL))
+    assert moved.reads == 1
+
+
 def test_collects_visible_virtual_list_keys_in_real_isolated_chromium():
     if not PYTHON.is_file() or not BROWSERS.is_dir():
         pytest.skip("optional isolated Kakao Chromium test environment is unavailable")
@@ -91,7 +133,9 @@ def test_collects_visible_virtual_list_keys_in_real_isolated_chromium():
 import asyncio
 from playwright.async_api import async_playwright
 from eom_kakao_archive_collector.profile import BrowserRuntimeError
-from eom_kakao_archive_collector.room_list_observation import observe_room_list, scroll_room_list
+from eom_kakao_archive_collector.room_list_observation import (
+    observe_room_list, observe_room_list_for_probe, scroll_room_list,
+)
 from eom_kakao_archive_collector.room_list_traversal import locate_roster_room
 
 async def run():
@@ -101,16 +145,27 @@ async def run():
         url = 'https://business.kakao.com/space/fixture/channel/fixture/chats'
         async def fixture(route):
             if route.request.url == url:
-                await route.fulfill(content_type='text/html', body="""
-                  <form><button>send test</button><input value=NEVER_READ></form>
-                  <div class=chat_popup hidden>unrelated chat test</div>
+                await route.fulfill(content_type='text/html; charset=utf-8', body="""
+                  <form><button>답변한 상담</button><input value=NEVER_READ></form>
+                  <div class=chat_popup hidden><button>읽지 않은 상담</button></div>
+                  <div role=dialog><button>답변하지 않은 상담</button></div>
+                  <button type=button id=in-progress aria-pressed=true>
+                    <span>진행 중 상담</span>
+                  </button>
+                  <div role=option id=completed aria-selected=false>완료된 상담</div>
+                  <button type=button aria-label=담당자>PRIVATE_ASSIGNEE</button>
+                  <button type=button aria-label='다음 페이지'>next</button>
+                  <button type=button>완료된 상담 PRIVATE_STUDENT</button>
                   <div id=viewport style='height:60px;overflow:auto;overflow-anchor:none'>
                     <ul class=list_chat style='height:120px'>
-                      <li data-chat-id=alpha>
-                        <button type=button data-chat-id=alpha>Same name</button>
-                      <li data-chat-id=beta><button type=button data-chat-id=beta>Same name</button>
+                      <li data-chat-id=alpha aria-posinset=1 aria-setsize=3>
+                        <button type=button data-chat-id=alpha>채팅방 라벨</button>
+                      <li data-chat-id=beta aria-posinset=2 aria-setsize=3>
+                        <button type=button data-chat-id=beta>Same name</button>
                       <li data-chat-id=hidden hidden>
                         <button type=button data-chat-id=hidden>Hide</button>
+                      </li>
+                      <li id=announcement role=status>PRIVATE_ANNOUNCEMENT</li>
                     </ul>
                   </div>
                   <script>
@@ -121,7 +176,8 @@ async def run():
                     const list = viewport.querySelector('.list_chat');
                     viewport.addEventListener('scroll', () => {
                       list.firstElementChild.remove();
-                      list.insertAdjacentHTML('beforeend', '<li data-chat-id=gamma>' +
+                      list.insertAdjacentHTML('beforeend', '<li data-chat-id=gamma ' +
+                        'aria-posinset=3 aria-setsize=3>' +
                         '<button type=button data-chat-id=gamma>Same name</button>');
                     }, {once:true});
                   </script>""")
@@ -133,6 +189,23 @@ async def run():
         initial = await observe_room_list(page, channel_path=path)
         assert initial.room_keys == ('alpha', 'beta')
         assert initial.scroll.top == 0 and initial.scroll.viewport_height == 60
+        diagnostic = await observe_room_list_for_probe(page, channel_path=path)
+        assert diagnostic.window == initial
+        clues = diagnostic.clues.model_dump(mode='json')
+        assert clues == {
+            'visible_controls': ['ASSIGNEE', 'COMPLETED', 'IN_PROGRESS', 'NEXT_PAGE'],
+            'marked_controls': ['IN_PROGRESS'],
+            'list_announcement_marked': True,
+            'advertised_rows': {'first': 1, 'last': 2, 'size': 3},
+        }, clues
+        assert 'PRIVATE_' not in diagnostic.model_dump_json()
+        assert await page.locator('#viewport').evaluate('node => node.scrollTop') == 0
+        await page.locator('#in-progress').evaluate('node => node.removeAttribute("aria-pressed")')
+        await page.locator('#completed').evaluate(
+            'node => node.setAttribute("aria-selected","true")')
+        changed = await observe_room_list_for_probe(page, channel_path=path)
+        assert changed.window == initial and changed.clues.marked_controls == ('COMPLETED',)
+        assert await page.evaluate('window.actions') == 0
         try:
             await scroll_room_list(page, channel_path=path, before=initial, top=60)
         except BrowserRuntimeError as error:
@@ -142,6 +215,12 @@ async def run():
         assert await locate_roster_room(page, channel_path=path, room_key='gamma')
         second = await observe_room_list(page, channel_path=path)
         assert second.room_keys == ('beta', 'gamma') and second.scroll.top == 30
+        moved = await observe_room_list_for_probe(page, channel_path=path)
+        assert moved.clues.advertised_rows.model_dump() == {'first': 2, 'last': 3, 'size': 3}
+        await page.locator('li[data-chat-id=gamma]').evaluate(
+            'node => node.setAttribute("aria-setsize","4")')
+        conflict = await observe_room_list_for_probe(page, channel_path=path)
+        assert conflict.clues.advertised_rows is None
         try:
             await scroll_room_list(page, channel_path=path, before=initial, top=30)
         except BrowserRuntimeError as error:
@@ -150,6 +229,9 @@ async def run():
             raise AssertionError('a stale viewport was allowed to move the list')
         await page.locator('.list_chat').evaluate('node => node.setAttribute("aria-busy", "true")')
         assert (await observe_room_list(page, channel_path=path)).loading_marked
+        await page.locator('#announcement').evaluate('node => node.hidden = true')
+        hidden_announcement = await observe_room_list_for_probe(page, channel_path=path)
+        assert not hidden_announcement.clues.list_announcement_marked
         await page.locator('li[data-chat-id=gamma] button').evaluate('node => node.disabled = true')
         try:
             await observe_room_list(page, channel_path=path)

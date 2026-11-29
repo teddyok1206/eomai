@@ -18,7 +18,7 @@ from pydantic import Field, model_validator
 from .manual_capture_files import write_capture_receipt
 from .manual_observation import download_page_path
 from .profile import BrowserRuntimeError, read_protected
-from .room_list_observation import RoomListPage, RoomListWindow, observe_room_list
+from .room_list_observation import RoomListPage, RoomListProbeView, observe_room_list_for_probe
 from .supervisor import PRIVATE
 
 ARM_PATH = Path("/etc/eom/kakao-room-list-probe.json")
@@ -26,7 +26,16 @@ MAX_PROBE_AGE = timedelta(minutes=5)
 MAX_PROBE_SAMPLES = 24
 _MAX_TABS = 16
 _SAMPLE_SECONDS = 3.0
-_SCHEMA_SHA256 = "sha256:c46ddcd6d9e27dcba95ea6c5277b72f3d13f0d94a12359bc4e9198df5a8c7353"
+_SCHEMAS = {
+    "arm": (
+        "room-list-probe-v1.schema.json",
+        "sha256:c46ddcd6d9e27dcba95ea6c5277b72f3d13f0d94a12359bc4e9198df5a8c7353",
+    ),
+    "sample": (
+        "room-list-probe-sample-v2.schema.json",
+        "sha256:777b6e1430039eb71e6db6c437121fa1e3be63cc9d1f8c5c23b91c98f4471937",
+    ),
+}
 _ProbeId = Annotated[str, Field(pattern=r"^kakaorosterprobe_[0-9a-f]{32}$")]
 type _ProbeStatus = Literal["VIEW", "MULTIPLE_TABS", "NOT_READY", "LAYOUT", "IDENTITY", "LIMIT"]
 _OUTCOMES: dict[str, _ProbeStatus] = {
@@ -36,10 +45,11 @@ _OUTCOMES: dict[str, _ProbeStatus] = {
 }
 
 
-@lru_cache(maxsize=1)
-def _validator() -> Draft202012Validator:
-    raw = files(__package__).joinpath("schemas", "room-list-probe-v1.schema.json").read_bytes()
-    if sha256(raw) != _SCHEMA_SHA256:
+@lru_cache(maxsize=2)
+def _validator(kind: Literal["arm", "sample"]) -> Draft202012Validator:
+    filename, expected_hash = _SCHEMAS[kind]
+    raw = files(__package__).joinpath("schemas", filename).read_bytes()
+    if sha256(raw) != expected_hash:
         raise ValueError("KAKAO_ROSTER_PROBE_SCHEMA_MISMATCH")
     schema = json.loads(raw)
     Draft202012Validator.check_schema(schema)
@@ -64,7 +74,7 @@ class RoomListProbeArm(FrozenModel):
     @classmethod
     def decode(cls, raw: bytes) -> Self:
         document = json.loads(raw)
-        _validator().validate(document)
+        _validator("arm").validate(document)
         if canonical_bytes(document) != raw:
             raise ValueError("KAKAO_ROSTER_PROBE_INVALID")
         return cls.model_validate(document)
@@ -96,7 +106,7 @@ class RoomListTabs(Protocol):
     def pages(self) -> Sequence[RoomListPage]: ...
 
 
-async def _observe(tabs: RoomListTabs, path: str) -> tuple[_ProbeStatus, RoomListWindow | None]:
+async def _observe(tabs: RoomListTabs, path: str) -> tuple[_ProbeStatus, RoomListProbeView | None]:
     pages = tabs.pages
     if len(pages) > _MAX_TABS:
         return "LIMIT", None
@@ -104,7 +114,7 @@ async def _observe(tabs: RoomListTabs, path: str) -> tuple[_ProbeStatus, RoomLis
     if len(candidates) != 1:
         return ("MULTIPLE_TABS" if candidates else "NOT_READY"), None
     try:
-        return "VIEW", await observe_room_list(candidates[0], channel_path=path)
+        return "VIEW", await observe_room_list_for_probe(candidates[0], channel_path=path)
     except BrowserRuntimeError as error:
         return _OUTCOMES.get(error.code, "NOT_READY"), None
 
@@ -114,29 +124,33 @@ def _sample(
     ordinal: int,
     at: datetime,
     status: _ProbeStatus,
-    window: RoomListWindow | None,
-    previous: RoomListWindow | None,
+    observation: RoomListProbeView | None,
+    previous: RoomListProbeView | None,
 ) -> bytes:
     view = None
-    if window is not None:
+    if observation is not None:
+        window = observation.window
         overlap = (
-            0 if previous is None else len(set(previous.room_keys).intersection(window.room_keys))
+            0
+            if previous is None
+            else len(set(previous.window.room_keys).intersection(window.room_keys))
         )
         view = dict(
             **window.scroll.model_dump(),
             loaded=len(window.room_keys),
             previous_overlap=overlap,
             loading_marked=window.loading_marked,
+            clues=observation.clues.model_dump(mode="json"),
         )
     document = dict(
-        schema_version="kakao-room-list-probe-sample/1.0",
+        schema_version="kakao-room-list-probe-sample/2.0",
         probe_id=arm.probe_id,
         ordinal=ordinal,
         observed_at=at.isoformat().replace("+00:00", "Z"),
         status=status,
         view=view,
     )
-    _validator().validate(document)
+    _validator("sample").validate(document)
     return canonical_bytes(document)
 
 
@@ -153,7 +167,7 @@ async def probe_room_list(
     if arm is None or not arm.allows(fence, datetime.now(UTC)):
         return
     ordinal = 0
-    latest: tuple[_ProbeStatus, RoomListWindow | None] | None = None
+    latest: tuple[_ProbeStatus, RoomListProbeView | None] | None = None
     loop = asyncio.get_running_loop()
     deadline = loop.time() + MAX_PROBE_AGE.total_seconds()
     while (
