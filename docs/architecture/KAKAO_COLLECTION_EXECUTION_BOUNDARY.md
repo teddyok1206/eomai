@@ -186,6 +186,17 @@ arm을 상시 설정하지 않는다.
   스크롤만으로 기존 방을 다시 찾는 경우에도 클릭을 추가하지 않는다(찾은 뒤 기존 방 확인을
   재사용한다). 찾기 실패는 전체 목록이나 권한의 판정이 아니다.
 
+브라우저 수명주기는 기존 설치된 systemd unit·profile lock·control.lock의 정본을 그대로
+쓴다. epoch별 기존 single-link 명령 위치에서 ROOM V1/V2와 inventory DTO version을
+구분한다. 두 위치나 두 큐를 두지 않는다. 현재 systemd invocation과 DB 인가를 control
+lock 안에서 재확인한 뒤 권한 제한 파일을 한 번 rename한다. 같은 바이트의 재전송은 원본을
+유지하지만 같은 epoch의 다른 mode/명령 또는 불확실한 .next는 실행하지 않는다. worker는
+역할을 고정된 release의 코어에서 정하며 상위 API가 URL/selector를 전달하지 않는다.
+검증된 scope driver가 없으면 다운로드 workspace나 Chromium 생성 전에 고정 사유로 거절한다.
+inventory 모드는 동일 headless 프로필을 사용하되 다운로드 자체를 허용하지 않는다. 목록
+결과가 나왔더라도 현재 인가와 실제 종료는 Catalog가 따로 증명한다. 룸 V1/V2의 바이트,
+기존 파일·timeout·실패 이력은 변경하지 않는다.
+
 ## 대화 CSV의 방 식별 — successor 설계
 
 최근 운영의 대화 CSV는 채널·방 suffix가 있는 단일 대화 popup에서 수신됐고 서로 다른

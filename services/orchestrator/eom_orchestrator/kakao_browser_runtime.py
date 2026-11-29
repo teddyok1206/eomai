@@ -18,8 +18,9 @@ from pathlib import Path
 from typing import Literal
 
 from eom_kakao_archive_contracts import canonical_bytes
+from eom_kakao_archive_contracts.auto_browser_command import AUTO_BROWSER_COMMAND_BYTES
+from eom_kakao_archive_contracts.auto_inventory_command import AutoInventoryCommand
 from eom_kakao_archive_contracts.auto_room_command import (
-    MAX_AUTO_ROOM_COMMAND_BYTES,
     AutoRoomInput,
     decode_auto_room_input,
 )
@@ -370,6 +371,29 @@ class FixedKakaoBrowserRuntime:
         """Publish one immutable command to the already-running exact AUTO fence."""
         raw = command.encoded()
         decode_auto_room_input(raw, run.fence)
+        self._stage_auto_command(run, raw, assert_current)
+
+    def stage_auto_inventory(
+        self,
+        run: BrowserRunHandle,
+        command: AutoInventoryCommand,
+        *,
+        assert_current: Callable[[], None],
+    ) -> None:
+        """Only the current verified inventory owner can use the same AUTO inbox."""
+        raw = command.encoded()
+        bound = AutoInventoryCommand.decode(raw, run.fence, datetime.now(UTC))
+
+        def authorize() -> None:
+            assert_current()
+            # The command may have expired while acquiring the exact runtime and DB locks.
+            bound.require_current(run.fence, datetime.now(UTC))
+
+        self._stage_auto_command(run, raw, authorize)
+
+    def _stage_auto_command(
+        self, run: BrowserRunHandle, raw: bytes, assert_current: Callable[[], None]
+    ) -> None:
         with _control_lock():
             self._installed()
             current = self._running(run.fence, self._request(run.fence), _show())
@@ -380,7 +404,7 @@ class FixedKakaoBrowserRuntime:
             owners = frozenset({0, owner})
             path = REQUEST.with_name(f"{run.fence.browser_run_id}.capture.json")
             try:
-                prior = _read(path, uid=owner, maximum=MAX_AUTO_ROOM_COMMAND_BYTES, owners=owners)
+                prior = _read(path, uid=owner, maximum=AUTO_BROWSER_COMMAND_BYTES, owners=owners)
             except FileNotFoundError:
                 pass
             else:

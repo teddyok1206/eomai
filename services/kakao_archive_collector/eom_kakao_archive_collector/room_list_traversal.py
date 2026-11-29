@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
@@ -67,6 +68,18 @@ class VerifiedRosterList(Protocol):
 def _bottom(window: RoomListWindow) -> int:
     metrics = window.scroll
     return max(0, metrics.content_height - metrics.viewport_height)
+
+
+def _changed_position(before: RoomListWindow, frame: RosterViewport) -> bool:
+    return frame.window.scroll.top != before.scroll.top
+
+
+def _extended_or_ended(before: RoomListWindow, frame: RosterViewport) -> bool:
+    return (
+        frame.provider_end
+        or frame.window.scroll.content_height > before.scroll.content_height
+        or _changed_position(before, frame)
+    )
 
 
 def _require_progress(before: RoomListWindow, after: RoomListWindow) -> None:
@@ -138,6 +151,7 @@ class _Traversal:
     driver: VerifiedRosterList
     stopping: asyncio.Event
     clock: Callable[[], datetime]
+    require_live_scope: Callable[[], None]
 
     def require_current(self) -> None:
         if self.stopping.is_set():
@@ -152,6 +166,7 @@ class _Traversal:
             or self.driver.adapter_release_sha256 != self.request.command.adapter_release_sha256
         ):
             raise BrowserRuntimeError("KAKAO_ROSTER_DRIVER_UNVERIFIED")
+        self.require_live_scope()
 
     async def _pause(self) -> None:
         with suppress(TimeoutError):
@@ -205,20 +220,14 @@ class _Traversal:
                 await self.driver.scroll_forward(window, destination)
                 entry = await self._settled(
                     scope,
-                    accept=lambda frame, before=window: (
-                        frame.window.scroll.top != before.scroll.top
-                    ),
+                    accept=partial(_changed_position, window),
                     failure="KAKAO_ROSTER_SCROLL_STALLED",
                 )
             else:
                 # Lazy loading may extend the list; physical bottom is not an observation of EOF.
                 entry = await self._settled(
                     scope,
-                    accept=lambda frame, before=window: (
-                        frame.provider_end
-                        or frame.window.scroll.content_height > before.scroll.content_height
-                        or frame.window.scroll.top != before.scroll.top
-                    ),
+                    accept=partial(_extended_or_ended, window),
                     failure="KAKAO_ROSTER_TERMINAL_UNCONFIRMED",
                 )
             _require_progress(window, entry.window)
@@ -281,10 +290,11 @@ async def collect_roster_observation(
     driver: VerifiedRosterList,
     stopping: asyncio.Event,
     outputs: Path,
+    require_live_scope: Callable[[], None],
     clock: Callable[[], datetime] = _utcnow,
 ) -> RoomInventoryObservation:
     """Publish only a complete traversal to the fixed local workspace, never a NAS/DB write."""
-    traversal = _Traversal(request, fence, driver, stopping, clock)
+    traversal = _Traversal(request, fence, driver, stopping, clock, require_live_scope)
     traversal.require_current()
     path = outputs / Path(ROSTER_OBSERVATION_FILE).name
     try:

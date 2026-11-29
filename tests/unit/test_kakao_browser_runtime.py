@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import os
 import signal
@@ -12,12 +13,16 @@ import tempfile
 import threading
 import time
 from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from eom_kakao_archive_collector import auto_room_browser as inbox
 from eom_kakao_archive_collector import profile, supervisor
+from eom_kakao_archive_contracts.auto_browser_command import decode_auto_browser_command
+from eom_kakao_archive_contracts.auto_inventory_command import AutoInventoryCommand
 from eom_kakao_archive_contracts.auto_room_command import (
     AutoRoomCommand,
     AutoRoomPopupCommand,
@@ -470,6 +475,120 @@ def test_auto_dispatch_keeps_one_exact_room_command(gate, safe_dir, monkeypatch,
         gate.stage_auto_room(current, selected, assert_current=live)
     assert live.call_count == 3
     assert path.read_bytes() == selected.encoded()
+
+
+@pytest.mark.parametrize("first", ["room", "inventory"])
+def test_auto_dispatch_cannot_replace_a_room_or_inventory_in_the_same_epoch(
+    gate,
+    safe_dir,
+    monkeypatch,
+    first,
+):
+    current = handle()
+    now = datetime.now(UTC)
+    pins = dict(
+        profile_id=current.fence.profile_id,
+        browser_run_id=current.fence.browser_run_id,
+        execution=execution(fence=1),
+        issued_at=now,
+    )
+    read = AutoInventoryCommand(
+        command=command(**pins),
+        space_key="scope",
+        channel_key="channel",
+        expires_at=now + timedelta(minutes=1),
+    )
+    capture = AutoRoomCommand(
+        command=command(inventory=inventory(), **pins),
+        space_key="scope",
+        channel_key="channel",
+        room_key="room",
+    )
+    monkeypatch.setattr(runtime, "_show", observed)
+    monkeypatch.setattr(runtime, "REQUEST", safe_dir / "request.json")
+    monkeypatch.setattr(runtime.pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=OWNER))
+    auth = Mock()
+    commands = {
+        "room": (gate.stage_auto_room, capture),
+        "inventory": (gate.stage_auto_inventory, read),
+    }
+    use, valid = commands[first]
+    other, incompatible = commands["room" if first == "inventory" else "inventory"]
+    use(current, valid, assert_current=auth)
+    location = safe_dir / f"{current.fence.browser_run_id}.capture.json"
+    original = location.stat()
+    assert decode_auto_browser_command(location.read_bytes(), current.fence, now) == valid
+    monkeypatch.setattr(inbox, "REQUEST", safe_dir / "request.json")
+    assert asyncio.run(inbox.wait_for_auto_command(current.fence, asyncio.Event())) == valid
+    use(current, valid, assert_current=auth)
+    with pytest.raises(runtime.KakaoBrowserRuntimeError, match="AUTO_COMMAND_CONFLICT"):
+        other(current, incompatible, assert_current=auth)
+    assert location.stat().st_ino == original.st_ino and location.stat().st_nlink == 1
+    assert location.read_bytes() == valid.encoded()
+    assert auth.call_count == 3
+
+
+def test_no_command_file_is_published_after_owner_refusal(gate, safe_dir, monkeypatch):
+    current = handle()
+    now = datetime.now(UTC)
+    source = command(
+        profile_id=current.fence.profile_id,
+        browser_run_id=current.fence.browser_run_id,
+        execution=execution(fence=1),
+        issued_at=now,
+    )
+    read = AutoInventoryCommand(
+        command=source,
+        space_key="scope",
+        channel_key="channel",
+        expires_at=now + timedelta(minutes=1),
+    )
+    monkeypatch.setattr(runtime, "_show", observed)
+    monkeypatch.setattr(runtime, "REQUEST", safe_dir / "request.json")
+    with pytest.raises(PermissionError, match="synthetic role revoked"):
+        gate.stage_auto_inventory(
+            current,
+            read,
+            assert_current=Mock(side_effect=PermissionError("synthetic role revoked")),
+        )
+    assert not list(safe_dir.iterdir())
+
+
+def test_inventory_expires_during_authorization_without_writing_input(gate, safe_dir, monkeypatch):
+    current = handle()
+    start = datetime.now(UTC)
+    source = command(
+        profile_id=current.fence.profile_id,
+        browser_run_id=current.fence.browser_run_id,
+        execution=execution(fence=1),
+        issued_at=start,
+    )
+    read = AutoInventoryCommand(
+        command=source,
+        space_key="scope",
+        channel_key="channel",
+        expires_at=start + timedelta(seconds=2),
+    )
+    monkeypatch.setattr(runtime, "_show", observed)
+    monkeypatch.setattr(runtime, "REQUEST", safe_dir / "request.json")
+    monkeypatch.setattr(runtime.pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=OWNER))
+    monkeypatch.setattr(
+        runtime,
+        "datetime",
+        SimpleNamespace(
+            now=Mock(
+                side_effect=[
+                    start,
+                    read.expires_at,
+                ]
+            )
+        ),
+    )
+    auth = Mock()
+    with pytest.raises(ValueError, match="KAKAO_AUTO_INVENTORY_EXPIRED"):
+        gate.stage_auto_inventory(current, read, assert_current=auth)
+    auth.assert_called_once()
+    assert not (safe_dir / f"{current.fence.browser_run_id}.capture.json").exists()
 
 
 @pytest.mark.parametrize(

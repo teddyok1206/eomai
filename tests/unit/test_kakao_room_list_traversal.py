@@ -125,6 +125,7 @@ def run(owner_command, driver, tmp_path, *, stopping=None):
             driver=driver,
             stopping=stopping or asyncio.Event(),
             outputs=tmp_path,
+            require_live_scope=lambda: None,
             clock=lambda: NOW,
         )
     )

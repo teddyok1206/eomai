@@ -10,6 +10,11 @@
   `room_list_probe.py`는 root의 프로필·채널·시간 pin이 있을 때만 최대 24개 aggregate를
   관측한다. 제목·대화·URL·방 key는 기록하지 않는다. 실방 목록 채택이나 수집 인가가 아니다.
 - `auto_inventory_command.py`는 만료가 있는 private AUTO INVENTORY command다.
+  `auto_browser_command.py`와 `kakao_browser_runtime.py`가 기존 room V1/V2와 같은
+  fence별 단일 명령 파일을 사용한다. `auto_inventory_browser.py`는 검증된 설치 adapter를
+  선택하지 못하면 Chromium과 workspace 생성 전에 거절한다. 검증된 테스트 분기는 현재
+  목록만 읽고 다운로드를 끈다. scope 작업 전후 exact 채널을 재검사하며, 공식 계정
+  화면 이동은 목록 원본 대신 실패 제안을 남긴다. 운영에서 이 경로를 새로 dispatch한 것은 아니다.
   `room_list_traversal.py`는 설치된 scope driver에서 시작/활성 scope/경계 겹침/명시적 EOF를
   검증하고 두 회차가 끝난 경우에만 고정 파일을 제출한다. 공식 필터 driver는 실방 검증
   전에는 등록되지 않는다. 같은 모듈의 대상 방 찾기는 이미 인가된 ROSTER_SELECTED_ROOM을
@@ -40,6 +45,6 @@
   확인한다. NAS 읽기, 브라우저 시작, 결과 채택은 window 잠금 안에서 실행하지 않는다.
 - 기존 room run의 종료가 증명되면 다음 순번으로 이동하고, 누락이 있으면 PARTIAL이다.
   인정된 provider 인증 거절은 같은 순번에서 멈춘다. 현재 slice에는 새 카카오 인증 후
-  재개, 실제 필터·가상 목록과 roster worker 접수, 새 방의 자동 등록, 주기 신호·승인의
+  재개, 실제 필터·가상 목록과 Catalog의 inventory run 승인·dispatch, 새 방의 자동 등록, 주기 신호·승인의
   운영 연결이 포함되지 않는다. 목록 기반 단일 방은 기존 early 확인 후 현재 목록만 추가로
   탐색한다. 다른 scope까지 확인했다는 보장이 없다. 운영 ONE_ROOM을 이 소스만으로 바꾸지 않는다.

@@ -108,10 +108,10 @@ def test_auto_uses_bound_command_and_closes_without_remote_display(monkeypatch, 
         AsyncMock(),
     )
     incoming, outputs = Path("/private/incoming"), Path("/private/outputs")
-    monkeypatch.setattr(driver, "wait_for_room_command", prepare)
+    monkeypatch.setattr(driver, "wait_for_auto_command", prepare)
     monkeypatch.setattr(driver.setup, "require_supervisor", Mock())
     monkeypatch.setattr(driver.setup, "require_chromium", validate)
-    monkeypatch.setattr(driver, "stage_room_workspace", Mock(return_value=(incoming, outputs)))
+    monkeypatch.setattr(driver, "stage_auto_workspace", Mock(return_value=(incoming, outputs)))
     monkeypatch.setattr(driver, "_start_playwright", AsyncMock(return_value=playwright))
     monkeypatch.setattr(driver, "_start_xvnc", display)
     monkeypatch.setattr(driver, "read_registered_room", collect)

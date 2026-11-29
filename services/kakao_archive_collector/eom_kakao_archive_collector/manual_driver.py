@@ -16,13 +16,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol, cast
 
+from eom_kakao_archive_contracts.auto_inventory_command import AutoInventoryCommand
+
 from . import driver_setup as setup
 from .auto_failure_status import encode_auto_failure
+from .auto_inventory_browser import read_roster_inventory, verified_roster_adapter
 from .auto_room_browser import (
     AutoRoomPage,
     read_registered_room,
-    stage_room_workspace,
-    wait_for_room_command,
+    stage_auto_workspace,
+    wait_for_auto_command,
 )
 from .manual_download import ManualDownloads, Page
 from .profile import BrowserRuntimeError
@@ -301,11 +304,14 @@ async def run_manual(config: setup.ManualSetup, stopping: asyncio.Event) -> None
 
 async def run_auto(config: setup.AutoSetup, stopping: asyncio.Event) -> None:
     setup.require_supervisor()
-    command = await wait_for_room_command(config.fence, stopping)
+    command = await wait_for_auto_command(config.fence, stopping)
     if command is None or stopping.is_set():
         return
     setup.require_supervisor()
-    incoming, outputs = stage_room_workspace(command)
+    roster_adapter = (
+        verified_roster_adapter(command) if isinstance(command, AutoInventoryCommand) else None
+    )
+    incoming, outputs = stage_auto_workspace(command)
     try:
         playwright = await _start_playwright()
     except Exception:
@@ -321,7 +327,7 @@ async def run_auto(config: setup.AutoSetup, stopping: asyncio.Event) -> None:
                     str(setup.PROFILE),
                     headless=True,
                     chromium_sandbox=True,
-                    accept_downloads=True,
+                    accept_downloads=not isinstance(command, AutoInventoryCommand),
                     executable_path=chromium.executable_path,  # Same pinned binary as MANUAL.
                     downloads_path=str(incoming),
                     timeout=START_SECONDS * 1000,
@@ -342,9 +348,23 @@ async def run_auto(config: setup.AutoSetup, stopping: asyncio.Event) -> None:
                 page = await asyncio.wait_for(context.new_page(), timeout=START_SECONDS)
             except Exception:
                 raise BrowserRuntimeError("KAKAO_AUTO_PAGE_OPEN_FAILED") from None
-            work = asyncio.create_task(
-                read_registered_room(page, command, incoming=incoming, outputs=outputs)
-            )
+            if isinstance(command, AutoInventoryCommand):
+                if roster_adapter is None:
+                    raise BrowserRuntimeError("KAKAO_AUTO_INVENTORY_ADAPTER_UNVERIFIED")
+                work = asyncio.create_task(
+                    read_roster_inventory(
+                        page,
+                        command,
+                        fence=config.fence,
+                        stopping=stopping,
+                        build_adapter=roster_adapter,
+                        outputs=outputs,
+                    )
+                )
+            else:
+                work = asyncio.create_task(
+                    read_registered_room(page, command, incoming=incoming, outputs=outputs)
+                )
             stop = asyncio.create_task(stopping.wait())
             try:
                 done, _ = await asyncio.wait({work, stop}, return_when=asyncio.FIRST_COMPLETED)

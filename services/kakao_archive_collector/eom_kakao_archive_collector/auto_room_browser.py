@@ -3,19 +3,21 @@
 import asyncio
 import os
 import pwd
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
-from eom_kakao_archive_contracts.auto_room_command import (
-    MAX_AUTO_ROOM_COMMAND_BYTES,
-    AutoRoomInput,
-    AutoRoomPopupCommand,
-    decode_auto_room_input,
+from eom_kakao_archive_contracts.auto_browser_command import (
+    AUTO_BROWSER_COMMAND_BYTES,
+    AutoBrowserCommand,
+    decode_auto_browser_command,
 )
+from eom_kakao_archive_contracts.auto_room_command import AutoRoomInput, AutoRoomPopupCommand
 from eom_kakao_archive_contracts.capture import (
     ROOM_AUTH_REFUSAL_NAME,
     ROSTER_SELECTED_SCOPE,
+    CaptureCommand,
     CaptureResult,
     validate_capture_contract,
 )
@@ -102,15 +104,15 @@ class AutoRoomPage(RoomTransferPage, Protocol):
     async def goto(self, url: str, *, wait_until: str, timeout: float) -> object: ...
 
 
-def _account_origin(page: AutoRoomPage) -> bool:
+def kakao_account_origin(url: str) -> bool:
     try:
-        url = urlsplit(page.url)
+        value = urlsplit(url)
         return (
-            url.scheme == "https"
-            and url.hostname == "accounts.kakao.com"
-            and url.port in {None, 443}
-            and url.username is None
-            and url.password is None
+            value.scheme == "https"
+            and value.hostname == "accounts.kakao.com"
+            and value.port in {None, 443}
+            and value.username is None
+            and value.password is None
         )
     except (TypeError, ValueError):
         return False
@@ -120,9 +122,9 @@ def _dom_failure(result: object, fallback: str) -> str:
     return result if isinstance(result, str) and result in _DOM_FAILURES else fallback
 
 
-async def wait_for_room_command(
+async def wait_for_auto_command(
     fence: ProfileFence, stopping: asyncio.Event
-) -> AutoRoomInput | None:
+) -> AutoBrowserCommand | None:
     """Only the trusted installed owner may create this per-epoch input."""
     owner = pwd.getpwnam("eom-catalog-manager").pw_uid
     path = REQUEST.with_name(f"{fence.browser_run_id}.capture.json")
@@ -133,7 +135,7 @@ async def wait_for_room_command(
             raw = read_protected(
                 path,
                 uid=owner,
-                limit=MAX_AUTO_ROOM_COMMAND_BYTES,
+                limit=AUTO_BROWSER_COMMAND_BYTES,
                 allowed_uids=frozenset({0, owner}),
                 required_mode=0o640,
             )
@@ -144,7 +146,7 @@ async def wait_for_room_command(
                 continue
             break
         try:
-            return decode_auto_room_input(raw, fence)
+            return decode_auto_browser_command(raw, fence, datetime.now(UTC))
         except ValueError:
             raise BrowserRuntimeError("KAKAO_AUTO_ROOM_COMMAND_INVALID") from None
     if stopping.is_set():
@@ -152,7 +154,9 @@ async def wait_for_room_command(
     raise BrowserRuntimeError("KAKAO_AUTO_ROOM_COMMAND_UNAVAILABLE")
 
 
-def stage_room_workspace(command: AutoRoomInput, *, root: Path = DOWNLOADS) -> tuple[Path, Path]:
+def stage_auto_workspace(
+    command: AutoBrowserCommand, *, root: Path = DOWNLOADS
+) -> tuple[Path, Path]:
     """Fixed worker-only filesystem materialization, not a new work claim."""
     attempt = root / command.command.execution.attempt_id
     try:
@@ -172,6 +176,23 @@ def stage_room_workspace(command: AutoRoomInput, *, root: Path = DOWNLOADS) -> t
     except OSError:
         raise BrowserRuntimeError("KAKAO_AUTO_ROOM_WORKSPACE_UNAVAILABLE") from None
     return incoming, outputs
+
+
+def write_auto_auth_refusal(command: CaptureCommand, outputs: Path) -> None:
+    result = CaptureResult(
+        execution=command.execution,
+        run_id=command.run_id,
+        source_binding_id=command.source_binding_id,
+        room_id=command.room_id,
+        command_sha256=sha256(canonical_bytes(command.model_dump(mode="json"))),
+        adapter_release_sha256=command.adapter_release_sha256,
+        capability_revision_id=command.capability_revision_id,
+        status="FAILED",
+        error_code="AUTH_REQUIRED",
+        report=None,
+    ).model_dump(mode="json")
+    validate_capture_contract("result", result)
+    write_capture_receipt(outputs / ROOM_AUTH_REFUSAL_NAME, canonical_bytes(result))
 
 
 async def read_registered_room(
@@ -224,7 +245,7 @@ async def read_registered_room(
         if observed == popup_path:
             return rejection
         if observed != path:
-            if not _account_origin(page):
+            if not kakao_account_origin(page.url):
                 return "KAKAO_AUTO_POPUP_TO_OTHER_DESTINATION"
             # After an account redirect, a read-only visit to the known list can
             # distinguish a room-only block from account gating on both routes.
@@ -241,7 +262,7 @@ async def read_registered_room(
                 return "KAKAO_AUTO_POPUP_TO_ACCOUNT_ORIGIN"
             if probe in ("READY", "OPENED") and download_page_path(page) == path:
                 return "KAKAO_AUTO_POPUP_ACCOUNT_REDIRECT_WITH_VERIFIED_LIST"
-            if _account_origin(page):
+            if kakao_account_origin(page.url):
                 return _ACCOUNT_REQUIRED
             return "KAKAO_AUTO_POPUP_TO_ACCOUNT_ORIGIN"
         # A return to the exact known list is useful evidence, never fallback authority.
@@ -266,22 +287,8 @@ async def read_registered_room(
             state = "PAGE_MOVED"
     if state == "PAGE_MOVED":
         reason = await popup_rejection() if direct else rejection
-        if reason == _ACCOUNT_REQUIRED or (from_roster and _account_origin(page)):
-            bound = command.command
-            refusal = CaptureResult(
-                execution=bound.execution,
-                run_id=bound.run_id,
-                source_binding_id=bound.source_binding_id,
-                room_id=bound.room_id,
-                command_sha256=sha256(canonical_bytes(bound.model_dump(mode="json"))),
-                adapter_release_sha256=bound.adapter_release_sha256,
-                capability_revision_id=bound.capability_revision_id,
-                status="FAILED",
-                error_code="AUTH_REQUIRED",
-                report=None,
-            ).model_dump(mode="json")
-            validate_capture_contract("result", refusal)
-            write_capture_receipt(outputs / ROOM_AUTH_REFUSAL_NAME, canonical_bytes(refusal))
+        if reason == _ACCOUNT_REQUIRED or (from_roster and kakao_account_origin(page.url)):
+            write_auto_auth_refusal(command.command, outputs)
         raise BrowserRuntimeError(reason)
 
     selected = page

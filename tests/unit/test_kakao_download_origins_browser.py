@@ -1027,8 +1027,8 @@ async def persistent_auto(command, root, incoming, outputs):
   assert not stopping.is_set() and fence==command.execution.fence
   return request
  with patch.object(manual_driver,'_start_playwright',with_loopback_proxy), \
-      patch.object(manual_driver,'wait_for_room_command',fixed_command), \
-      patch.object(manual_driver,'stage_room_workspace',lambda _: (incoming,outputs)), \
+      patch.object(manual_driver,'wait_for_auto_command',fixed_command), \
+      patch.object(manual_driver,'stage_auto_workspace',lambda _: (incoming,outputs)), \
       patch.object(manual_driver.setup,'require_supervisor'), \
       patch.object(manual_driver.setup,'PROFILE',profile):
   sdk=await start()
