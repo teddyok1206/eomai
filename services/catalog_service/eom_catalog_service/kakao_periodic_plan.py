@@ -9,6 +9,7 @@ from typing import Literal
 from eom_catalog_contracts.kakao_archive_binding import KakaoCollectionPolicyRevision
 from eom_catalog_contracts.kakao_collection import KakaoRoomCollectionCreate
 from eom_catalog_contracts.kakao_periodic import KakaoPeriodicPlan
+from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_SELECTED_SCOPE
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_kakao_archive_contracts.capture import (
@@ -163,6 +164,17 @@ class PeriodicCollectionPlan:
         return PERIODIC_ROOM_KEY_PREFIX + sha256_bytes(canonical_json_bytes(key))[7:]
 
 
+def periodic_window_key(
+    binding: str, policy_revision: str, interval_minutes: int, inventory_started_at: datetime
+) -> str:
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    if inventory_started_at.utcoffset() != timedelta(0) or inventory_started_at < epoch:
+        raise ValueError("KAKAO_PERIODIC_SCHEDULE_INVALID")
+    interval = interval_minutes * 60
+    window = (inventory_started_at - epoch) // timedelta(seconds=interval)
+    return sha256_bytes(canonical_json_bytes([binding, policy_revision, interval, window]))
+
+
 def plan_periodic_collection(
     *,
     inventory: CaptureInventory,
@@ -185,7 +197,7 @@ def plan_periodic_collection(
         or inventory.source_binding_id != coverage.source_binding_id
         or not coverage.channel_verified
         or coverage.room_identity != "stable_source_id"
-        or "MANUAL_SELECTED_ROOM" in coverage.visible_scope_ids
+        or {"MANUAL_SELECTED_ROOM", ROSTER_SELECTED_SCOPE}.intersection(coverage.visible_scope_ids)
         or set(coverage.visible_scope_ids) != {scope.scope_id for scope in inventory.scopes}
         or any(room.identity_level != "stable_source_id" for room in inventory.rooms)
     ):
@@ -200,13 +212,11 @@ def plan_periodic_collection(
     binding = inventory.source_binding_id
     if binding != policy.source_binding_id or policy.created_at > inventory.inventory_started_at:
         raise ValueError("KAKAO_PERIODIC_POLICY_MISMATCH")
-    interval = policy.policy.interval_minutes * 60
-    epoch = datetime(1970, 1, 1, tzinfo=UTC)
-    if inventory.inventory_started_at < epoch:
-        raise ValueError("KAKAO_PERIODIC_SCHEDULE_INVALID")
-    window = (inventory.inventory_started_at - epoch) // timedelta(seconds=interval)
-    window_key = sha256_bytes(
-        canonical_json_bytes([binding, policy.policy_revision_id, interval, window])
+    window_key = periodic_window_key(
+        binding,
+        policy.policy_revision_id,
+        policy.policy.interval_minutes,
+        inventory.inventory_started_at,
     )
     rooms = []
     for room in inventory.rooms:

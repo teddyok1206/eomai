@@ -121,6 +121,29 @@ O(1)이다. 별도 파일 index나 실행 queue 없이 기존 run/task의 실제
   방 목록은 파일 I/O 전후에서 검사한다. 발행 뒤 응답이 끊겼다고 재수집하지 않는다. 실제
   checkpoint가 붙기 전에 발행된 포인터 자체는 브라우저나 다음 수집을 열 권한이 아니다.
 
+### 목록으로 확인한 방의 수집 입력
+
+- Catalog가 채택된 완전 목록을 정본 방과 연결한 뒤에만 목록 기반 capability를 발행한다.
+  별도 schema에 최초 inventory revision/Artifact pointer, provider 채널·공간·방 식별자,
+  정본 room ID, 검증 코드 버전과 owner를 pin한다. 이름, 학생 mapping, 본문·사진·인증
+  정보를 넣지 않고 수동 관측을 만들어 내지 않는다. 이미 저장된 수동 capability는 변경하지
+  않는다. 승인 원본으로 계속 쓰이는 것은 실제 수신물과 기존 source owner이다.
+- 한 방의 capability는 목록으로 같은 방을 고를 수 있다는 것만 보장한다. 채팅·사진·
+  발신자·파일 범위·전체 수집 여부는 승격하지 않는다. 실제 프로필 lock과 C1 방 명령,
+  내려받기/원본 수락은 기존 room runner를 재사용한다. 목록 근거로 popup URL을 만들거나
+  검색 결과의 다른 방을 대신 열지 않는다.
+- 확정한 roster를 한 번 읽어 provider digest→정본 room 관계를 만든다. 그 방의 작은
+  verification/capability만 기존 immutable acceptance PK에 연결한다. 변경 없는 방/adapter
+  조합은 재사용할 수 있고, 다음 수집 창은 새 완전 목록의 membership으로 별도 검증한다.
+  원본 roster bytes를 방마다 복사/해석하지 않는다. 실행은 기존 PK 및 binding/owner/room
+  검사로 O(1) 크기의 증거만 읽는다(대규모 목록 최초 발행은 O(방 수)).
+- owner가 실제 권한·검증된 채널·provider digest와 원 source artifact schema/SHA/lifecycle을
+  검증한다. 외부 파일 발행은 transaction 밖에서 하고 결과 채택 전에 현재 scope를 재검사한다.
+  같은 논리 검증 요청은 원 revision을 재사용한다. 다른 방/채널, stale pin 또는 증거 부재는
+  중단하며 닫힌 기록을 바꾸지 않는다. 목록용 capability는 내부 주기 run에만 허용한다.
+  공개 수동 요청이 이 증거로 수동 절차를 생략할 수 없다. 단순한 새 queue, 임의 주소 입력,
+  또는 manual schema에 가짜 근거를 채우는 대안은 권한·복구 경계를 깨뜨린다.
+
 ### 실제 목록의 제한된 관측
 
 초기 실방 검증에서만 승인된 MANUAL 프로필·정확한 채널 목록·UTC 종료 시각을 pin한

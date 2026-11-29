@@ -1,13 +1,16 @@
 """Shared current-owner and exact-pin checks for accepted collection preparation."""
 
+from typing import Literal
+
 from eom_catalog_contracts.kakao_capability import CAPABILITY_VERIFICATION_REFS
+from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_ROOM_CAPABILITY_REF
 from eom_operator_identity import PermissionKey
 from eom_protocol.artifact_members import ArtifactMemberPointer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .kakao_archive_authorization import KakaoArchiveError, authorize_kakao_current_operator
-from .kakao_archive_commands import lock_kakao_intent
+from .kakao_archive_commands import PERIODIC_ROOM_KEY_PREFIX, lock_kakao_intent
 from .kakao_archive_models import KakaoChannelBindingRecord, KakaoCollectionPolicyRevisionRecord
 from .kakao_capability_models import KakaoCapabilityAcceptanceRecord
 from .kakao_collection_attempt_models import KakaoCollectionAttemptRecord as Attempt
@@ -15,6 +18,7 @@ from .kakao_collection_browser_models import KakaoCollectionBrowserRecord
 from .kakao_collection_models import KakaoCollectionRunRecord
 from .kakao_collection_models import KakaoCollectionTaskRecord as Task
 from .kakao_manual_models import KakaoProfileRuntimeRecord
+from .kakao_periodic_models import KakaoPeriodicRoomRunRecord
 from .kakao_room_models import KakaoRoomRecord
 from .kakao_source_pointers import resolve_pinned_kakao_json_member
 
@@ -74,6 +78,7 @@ def read_kakao_collection_capability_pin(
     room_id: str,
     capability_revision_id: str,
     adapter_sha256: str,
+    origin: Literal["MANUAL", "PERIODIC"] = "MANUAL",
 ) -> ArtifactMemberPointer:
     capability = session.get(KakaoCapabilityAcceptanceRecord, capability_revision_id)
     if (
@@ -90,7 +95,11 @@ def read_kakao_collection_capability_pin(
         revision_id=capability.manifest_artifact_revision_id,
         member_path="verification.json",
         sha256=capability.manifest_sha256,
-        permitted_schemas=CAPABILITY_VERIFICATION_REFS,
+        permitted_schemas=(
+            (*CAPABILITY_VERIFICATION_REFS, ROSTER_ROOM_CAPABILITY_REF)
+            if origin == "PERIODIC"
+            else CAPABILITY_VERIFICATION_REFS
+        ),
     )
 
 
@@ -110,6 +119,7 @@ def validate_kakao_collection_pins(
         room_id=row.anchor_room_id,
         capability_revision_id=row.capability_revision_id,
         adapter_sha256=row.adapter_release_sha256,
+        origin="PERIODIC" if row.idempotency_key.startswith(PERIODIC_ROOM_KEY_PREFIX) else "MANUAL",
     )
 
 
@@ -156,6 +166,18 @@ def authorize_kakao_collection_preparation(
     if row.adapter_release_sha256 != adapter_release_sha256:
         raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_ADAPTER_CHANGED")
     pointer = validate_kakao_collection_pins(session, row)
+    if (
+        pointer.schema_ref == ROSTER_ROOM_CAPABILITY_REF
+        and session.scalar(
+            select(KakaoPeriodicRoomRunRecord.window_key).where(
+                KakaoPeriodicRoomRunRecord.run_id == row.run_id,
+                KakaoPeriodicRoomRunRecord.source_binding_id == row.source_binding_id,
+                KakaoPeriodicRoomRunRecord.owner_operator_id == row.owner_operator_id,
+            )
+        )
+        is None
+    ):
+        raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_PIN_INVALID")
     room = session.get(KakaoRoomRecord, row.anchor_room_id)
     if (
         room is None

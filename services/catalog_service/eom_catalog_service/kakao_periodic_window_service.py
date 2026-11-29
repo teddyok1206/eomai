@@ -7,6 +7,10 @@ from typing import Literal, cast
 from eom_catalog_contracts.kakao_collection import KakaoRoomCollectionCreate
 from eom_catalog_contracts.kakao_periodic import PERIODIC_PLAN_REF
 from eom_catalog_contracts.kakao_room_intake import MANUAL_ROOM_EVIDENCE_REFS
+from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_SELECTED_SCOPE
+from eom_catalog_contracts.kakao_source import CAPTURE_REF
+from eom_identifiers import canonical_json_bytes, sha256_bytes
+from eom_kakao_archive_contracts.capture import CaptureInventory, validate_capture_contract
 from eom_operator_identity import ActorContext, PermissionKey
 from eom_orchestrator.database import build_session_factory
 from eom_protocol.artifact_members import ArtifactMemberPointer
@@ -31,7 +35,7 @@ from .kakao_collection_service import KakaoCollectionService
 from .kakao_manual_models import KakaoProfileRuntimeRecord as Profile
 from .kakao_periodic_models import KakaoPeriodicRoomRunRecord as Link
 from .kakao_periodic_models import KakaoPeriodicWindowRecord as Window
-from .kakao_periodic_plan import PeriodicCheckpoint, PeriodicCollectionPlan
+from .kakao_periodic_plan import PeriodicCheckpoint, PeriodicCollectionPlan, periodic_window_key
 from .kakao_periodic_publication import (
     PERIODIC_PLAN_ARTIFACT_TYPE,
     PERIODIC_PLAN_MEMBER_NAME,
@@ -101,7 +105,7 @@ def _validate_pins(
     binding: Binding,
     plan: PeriodicCollectionPlan,
     pointer: ArtifactMemberPointer,
-) -> None:
+) -> Policy:
     policy = session.get(Policy, plan.spec.policy_revision_id)
     if (
         (binding.source_binding_id, binding.current_policy_revision_id)
@@ -128,6 +132,7 @@ def _validate_pins(
     logical, _ = verified[(pointer.artifact_id, pointer.artifact_revision_id)]
     if logical.artifact_type != PERIODIC_PLAN_ARTIFACT_TYPE:
         raise KakaoArchiveError(_INVALID)
+    return policy
 
 
 def _current_run(session: Session, row: Window) -> Run | None:
@@ -194,6 +199,7 @@ class KakaoPeriodicWindowService:
             artifacts=self._artifacts,
             authorize=authorize,
         )
+        inventory_started = self._validate_membership(plan)
         with self._sessions.begin() as session:
             binding = self._operator(session, actor, binding_id, lock=True)
             current = session.get(Window, window_key)
@@ -205,7 +211,18 @@ class KakaoPeriodicWindowService:
                 ):
                     raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
                 return _status(current)
-            _validate_pins(session, binding, plan, pointer)
+            policy = _validate_pins(session, binding, plan, pointer)
+            if (
+                inventory_started < policy.created_at
+                or periodic_window_key(
+                    binding_id,
+                    policy.policy_revision_id,
+                    policy.interval_minutes,
+                    inventory_started,
+                )
+                != plan.window_key
+            ):
+                raise KakaoArchiveError(_INVALID)
             if (
                 session.scalar(
                     select(Window.window_key)
@@ -238,6 +255,46 @@ class KakaoPeriodicWindowService:
             session.add(row)
             session.flush()
             return _status(row)
+
+    def _validate_membership(self, plan: PeriodicCollectionPlan) -> datetime:
+        # Validate once at admission/replay, not once per room in the loop.
+        pointer = plan.spec.inventory
+        if (pointer.member_path, pointer.schema_ref, pointer.media_type) != (
+            "inventory.json",
+            CAPTURE_REF,
+            "application/json",
+        ):
+            raise KakaoArchiveError(_INVALID)
+        try:
+            raw = self._artifacts.read_member(
+                artifact_id=pointer.artifact_id,
+                revision_id=pointer.artifact_revision_id,
+                member_path=pointer.member_path,
+                sha256=pointer.sha256,
+                schema_ref=pointer.schema_ref,
+                media_type=pointer.media_type,
+                max_bytes=8 * 1024 * 1024,
+            )
+            doc = CaptureInventory.model_validate_json(raw)
+            payload = doc.model_dump(mode="json")
+            validate_capture_contract("inventory", payload)
+            if (
+                sha256_bytes(canonical_json_bytes(payload)) != pointer.sha256
+                or not doc.inventory_complete
+                or (doc.source_binding_id, doc.inventory_revision_id)
+                != (plan.spec.source_binding_id, plan.spec.inventory_revision_id)
+                or any(
+                    scope.scope_id in {"MANUAL_SELECTED_ROOM", ROSTER_SELECTED_SCOPE}
+                    for scope in doc.scopes
+                )
+                or any(room.identity_level != "stable_source_id" for room in doc.rooms)
+                or tuple(room.room_id for room in doc.rooms)
+                != tuple(cmd.room_id for cmd in plan.rooms)
+            ):
+                raise ValueError(_INVALID)
+        except (OSError, ValueError):
+            raise KakaoArchiveError(_INVALID) from None
+        return doc.inventory_started_at
 
     def get_status(
         self, actor: ActorContext, *, binding_id: str, window_key: str
@@ -320,6 +377,7 @@ class KakaoPeriodicWindowService:
             room_id=command.room_id,
             capability_revision_id=command.capability_revision_id,
             adapter_sha256=self._adapter,
+            origin="PERIODIC",
         )
 
     def advance(self, window_key: str) -> WindowProgress:
@@ -342,17 +400,13 @@ class KakaoPeriodicWindowService:
             with self._sessions.begin() as session:
                 self._owner(session, seed, lock=False)
                 pin = self._capability_pin(session, seed, command)
-            evidence = self._collections.capabilities.read_pinned_manual_room(
+            self._collections.capabilities.read_pinned_collection_room(
                 pin,
+                owner=seed.owner_operator_id,
                 binding=seed.source_binding_id,
                 room=command.room_id,
                 revision=command.capability_revision_id,
             )
-            if (
-                evidence.proof.owner_operator_id != seed.owner_operator_id
-                or evidence.capability.visible_scope_ids != ("MANUAL_SELECTED_ROOM",)
-            ):
-                raise KakaoArchiveError(_INVALID)
 
         with self._sessions.begin() as session:
             binding = self._owner(session, seed, lock=True)

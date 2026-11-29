@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from eom_catalog_contracts.kakao_room_intake import manual_room_identity_sha256
+from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_SELECTED_SCOPE
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_kakao_archive_contracts.capture import (
     CaptureCapability,
@@ -30,6 +31,7 @@ from .kakao_periodic_plan import RosterPage, RosterTraversal, reconcile_room_inv
 class ReconciledRoom:
     identity_sha256: str
     scope_ids: tuple[str, ...]
+    provider_key: str = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +42,8 @@ class ReconciledRoster:
     confirmed_at: datetime
     evidence: LocalMember
     rooms: tuple[ReconciledRoom, ...] = field(repr=False)
+    space_key: str = field(repr=False)
+    channel_key: str = field(repr=False)
 
     def inventory(self, canonical_room_ids: Mapping[str, str]) -> CaptureInventory:
         """Use exact authorized directory resolutions; never invent a logical Room ID."""
@@ -113,7 +117,7 @@ def reconcile_roster_observation(
     if (
         command.operation != "INVENTORY"
         or capability.room_identity != "stable_source_id"
-        or "MANUAL_SELECTED_ROOM" in command.requested_scope_ids
+        or {"MANUAL_SELECTED_ROOM", ROSTER_SELECTED_SCOPE}.intersection(command.requested_scope_ids)
     ):
         raise ValueError("KAKAO_ROSTER_CAPABILITY_UNVERIFIED")
     if (fence.mode, fence.profile_id, fence.browser_run_id, fence.fence_epoch) != (
@@ -156,7 +160,13 @@ def reconcile_roster_observation(
             media_type="application/json",
         ),
         rooms=tuple(
-            ReconciledRoom(manual_room_identity_sha256(channel_key, room.room_key), room.scope_ids)
+            ReconciledRoom(
+                manual_room_identity_sha256(channel_key, room.room_key),
+                room.scope_ids,
+                room.room_key,
+            )
             for room in rooms
         ),
+        space_key=space_key,
+        channel_key=channel_key,
     )

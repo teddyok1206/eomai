@@ -10,22 +10,31 @@ from uuid import uuid4
 import pytest
 from eom_catalog_contracts.kakao_archive_binding import KakaoBindingUpdatePolicy
 from eom_catalog_contracts.kakao_manual import KakaoManualEnd
+from eom_catalog_contracts.kakao_room_intake import manual_room_identity_sha256
+from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_SELECTED_SCOPE
 from eom_catalog_service.artifacts import CatalogArtifactService
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_archive_service import KakaoArchiveService
 from eom_catalog_service.kakao_capability_service import KakaoCapabilityService
 from eom_catalog_service.kakao_collection_attempt_service import KakaoCollectionAttemptService
 from eom_catalog_service.kakao_collection_browser_service import KakaoCollectionBrowserService
+from eom_catalog_service.kakao_collection_input_publication import prepare_kakao_registered_room
 from eom_catalog_service.kakao_collection_models import KakaoCollectionRunRecord as Run
 from eom_catalog_service.kakao_collection_service import KakaoCollectionService
 from eom_catalog_service.kakao_periodic_models import KakaoPeriodicRoomRunRecord as Link
 from eom_catalog_service.kakao_periodic_models import KakaoPeriodicWindowRecord as Window
-from eom_catalog_service.kakao_periodic_plan import plan_periodic_collection
+from eom_catalog_service.kakao_periodic_plan import PeriodicCollectionPlan, plan_periodic_collection
 from eom_catalog_service.kakao_periodic_publication import publish_periodic_plan
 from eom_catalog_service.kakao_periodic_window_service import KakaoPeriodicWindowService
+from eom_catalog_service.kakao_room_service import KakaoRoomService
+from eom_catalog_service.kakao_roster_inventory import reconcile_roster_observation
+from eom_catalog_service.kakao_roster_inventory_publication import publish_roster_inventory
+from eom_catalog_service.kakao_roster_room_capabilities import roster_room_selections
 from eom_catalog_service.runtime_privileges import catalog_runtime_privileges_ready
+from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_identity_service.models import ApiSessionRecord, OperatorRecord
-from eom_kakao_archive_contracts.capture import InventoryRoom
+from eom_kakao_archive_contracts.capture import CsvMember, InventoryRoom
+from eom_kakao_archive_contracts.open_room_download import OpenRoomDownloadReceipt
 from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
 from sqlalchemy import select, update
 from sqlalchemy.exc import DBAPIError, ProgrammingError
@@ -43,7 +52,10 @@ from tests.integration.test_kakao_collection_browser_storage import closed, runn
 from tests.integration.test_kakao_collection_storage import collection as collection
 from tests.integration.test_kakao_room_intake import h as h
 from tests.integration.test_kakao_room_intake import intake as intake
+from tests.integration.test_kakao_room_storage import admit, observed
+from tests.unit.test_kakao_archive_rules import csv_bytes
 from tests.unit.test_kakao_capture_contracts import capability, inventory, member
+from tests.unit.test_kakao_roster_inventory import roster_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.api_integration]
 
@@ -317,6 +329,242 @@ def start_simulated_browser(scheduled, run_id, ordinal):
             adapter_release_sha256=collection.cap.service.adapter_sha256,
         ),
     )
+
+
+def test_window_rejects_a_published_plan_that_omits_a_verified_room(scheduled):
+    # A fresh test key simulates a wrongly constructed plan rather than a conflicting replay.
+    different = PeriodicCollectionPlan(
+        scheduled.plan.spec.model_copy(
+            update={
+                "rooms": scheduled.plan.rooms[:1],
+                "window_key": "sha256:" + uuid4().hex + uuid4().hex,
+            }
+        )
+    )
+    pointer = publish_periodic_plan(
+        different,
+        publisher=ControlFileSetPublisher(scheduled.engine, scheduled.artifacts.settings),
+        source_commit="b" * 40,
+        authorize=lambda: None,
+    )
+    with pytest.raises(KakaoArchiveError, match="PERIODIC_WINDOW_INVALID"):
+        accept(scheduled, plan=different, pointer=pointer)
+
+
+def test_roster_only_room_can_start_only_through_the_existing_periodic_owner(collection, tmp_path):
+    engine, actor = collection.engine, collection.actor
+    artifacts = collection.cap.intake.artifacts
+    original = collection.command
+    binding_id = original.source_binding_id
+    namespace = KakaoArchiveService(engine)
+    binding = namespace.get_binding(actor, binding_id)
+    policy = binding.policy_revision
+    active_binding = binding
+    directory = KakaoRoomService(engine)
+    new_key = "roster-only-room"
+    new = admit(
+        engine,
+        (actor, active_binding, directory),
+        values=observed(
+            engine,
+            binding_id,
+            identity_level="SOURCE_VERIFIED",
+            source_identity_sha256=manual_room_identity_sha256("channel-one", new_key),
+        ),
+    )[0].room
+    assert new.mapping.state == "UNMAPPED"
+    publisher = ControlFileSetPublisher(engine, artifacts.settings)
+    value, pins = roster_fixture(
+        binding_id,
+        at=policy.created_at,
+        step=timedelta(0),
+        channel_key="channel-one",
+        space_key="space-one",
+        rooms=(new_key, "room-one"),
+        inventory_revision_id="kakaoinventoryrev_" + uuid4().hex,
+    )
+    raw = value.encoded()
+    roster = reconcile_roster_observation(raw, **pins)
+
+    def current():
+        return namespace.get_binding(actor, binding_id)
+
+    accepted = publish_roster_inventory(
+        roster,
+        raw,
+        actor=actor,
+        expected_binding_version=active_binding.resource_version,
+        directory=directory,
+        publisher=publisher,
+        source_commit="b" * 40,
+        authorize=current,
+    )
+    selections = roster_room_selections(roster, accepted)
+    keeper = collection.cap.service.roster
+
+    def issue(room_id):
+        return keeper.accept(
+            actor,
+            selections,
+            room_id,
+            expected_binding_version=active_binding.resource_version,
+            publisher=publisher,
+            source_commit="b" * 40,
+            authorize_roster=current,
+        )
+
+    assert selections.select(new.room_id).room == ("channel-one", new_key)
+    with pytest.raises(KakaoArchiveError, match="ROSTER_CAPABILITY_INVALID"):
+        issue("kakaoroom_" + uuid4().hex)
+    verified = issue(new.room_id)
+    assert issue(new.room_id) == verified
+    assert verified.capability.visible_scope_ids == (ROSTER_SELECTED_SCOPE,)
+    assert (
+        verified.capability.room_identity,
+        verified.capability.csv_scope,
+        verified.capability.album_enumeration,
+        verified.capability.direction_evidence,
+    ) == ("stable_source_id", "unknown", "unknown", "unknown")
+    new_command = original.model_copy(
+        update=dict(
+            room_id=new.room_id,
+            capability_revision_id=verified.capability.capability_revision_id,
+        )
+    )
+    with pytest.raises(KakaoArchiveError, match=r"EVIDENCE_INVALID|CAPABILITY_UNVERIFIED"):
+        collection.service.create_room_collection(
+            actor,
+            new_command,
+            idempotency_key="manual-attest-bypass-" + uuid4().hex,
+        )
+    assert collection.service.next_pending_room() is None
+    plan = plan_periodic_collection(
+        inventory=accepted.inventory,
+        inventory_pointer=accepted.pointer,
+        coverage=pins["capability"],
+        policy=policy,
+        now=datetime.now(UTC),
+        room_commands={original.room_id: original, new.room_id: new_command},
+    )
+    pointer = publish_periodic_plan(
+        plan,
+        publisher=publisher,
+        source_commit="b" * 40,
+        authorize=current,
+    )
+    windows = KakaoPeriodicWindowService(engine, collections=collection.service)
+    status = windows.accept_published_plan(
+        actor,
+        binding_id=binding_id,
+        window_key=plan.window_key,
+        pointer=pointer,
+    )
+    assert (status.state, status.room_count) == ("OPEN", 2)
+    assert windows.advance(plan.window_key) == "ROOM_QUEUED"
+    run = collection.service.next_pending_room()
+    assert run is not None and windows.advance(plan.window_key) == "WAITING"
+    scheduled = SimpleNamespace(
+        collection=collection,
+        commands=(new_command, original),
+        artifacts=artifacts,
+        tmp=tmp_path,
+    )
+    attempt = start_simulated_browser(scheduled, run.run_id, 0)
+    reservation = attempt.service.reserve_attempt(
+        attempt.browser.accepted.task_id,
+        browser_run_id=attempt.active.browser_run_id,
+    )
+    prepared = prepare_kakao_registered_room(
+        collection.service,
+        attempt.service,
+        reservation,
+        publisher=publisher,
+        source_commit="b" * 40,
+    )
+    assert (prepared.room, prepared.space_key, prepared.navigation) == (
+        ("channel-one", new_key),
+        "space-one",
+        "LIST",
+    )
+    command = attempt.service.prepare_auto_room(
+        prepared.attempt.attempt_id,
+        space_key=prepared.space_key,
+        expected_room=prepared.room,
+    )
+    assert command.command.requested_scope_ids == (ROSTER_SELECTED_SCOPE,)
+    assert command.command.room_id == new.room_id and command.command.inventory is not None
+    with pytest.raises(KakaoArchiveError, match="CAPTURE_IDENTITY_MISMATCH"):
+        attempt.service.prepare_auto_room(
+            prepared.attempt.attempt_id,
+            space_key=prepared.space_key,
+            expected_room=("channel-one", "room-one"),
+        )
+    assert (
+        prepare_kakao_registered_room(
+            collection.service,
+            attempt.service,
+            reservation,
+            publisher=publisher,
+            source_commit="b" * 40,
+        )
+        == prepared
+    )
+    assert windows.advance(plan.window_key) == "WAITING"
+    content = csv_bytes(
+        [
+            ["2026-11-16 12:00:00", "synthetic", "질문"],
+            ["2026-11-16 12:00:01", "synthetic", "사진"],
+        ]
+    )
+    receipt = OpenRoomDownloadReceipt(
+        command_sha256=sha256_bytes(canonical_json_bytes(command.command.model_dump(mode="json"))),
+        started_at=command.command.issued_at,
+        ended_at=datetime.now(UTC),
+        raw_csv=CsvMember(
+            relative_path="outputs/source.csv",
+            sha256=sha256_bytes(content),
+            size_bytes=len(content),
+        ),
+        csv_document=None,
+        photos=(),
+        unresolved_visible_bubbles=1,
+    )
+    proposed = attempt.service.open_room_documents(
+        prepared.attempt.attempt_id,
+        expected_room=prepared.room,
+        read_receipt=lambda: receipt,
+        read_csv=lambda _member: content,
+        read_photo=lambda _: pytest.fail("unresolved photo cannot be read as an attachment"),
+    )
+    assert (
+        proposed.result.status == "PARTIAL" and proposed.report.unresolved_attachment_bubbles == 1
+    )
+    result = publish(
+        attempt,
+        {"result.json": proposed.result, "room-report.json": proposed.report},
+        "result.json",
+    )
+    attempt.service.accept_result(prepared.attempt.attempt_id, result)
+    captured = SimpleNamespace(
+        reserved=prepared.attempt,
+        members={
+            "outputs/source.csv": content,
+            "outputs/normalization.json": proposed.normalization_bytes,
+        },
+    )
+    source = publish_and_admit(attempt, captured, key="roster-source-" + uuid4().hex)
+    assert source.resolution.admission.room_id == new.room_id
+    assert not source.resolution.admission.attachments
+    assert directory.get_room(actor, binding_id, new.room_id).mapping.state == "UNMAPPED"
+    browser = attempt.browser
+    browser.h.now = max(browser.h.now, datetime.now(UTC))
+    browser.service.request_stop(attempt.active.browser_run_id)
+    browser.service.accept_closed(
+        attempt.active.browser_run_id, observe_stopped=lambda i: closed(browser, i)
+    )
+    attempt.service.finalize_one_room(prepared.attempt.attempt_id)
+    assert windows.advance(plan.window_key) == "ADVANCED"
+    assert windows.advance(plan.window_key) == "ROOM_QUEUED"
 
 
 @pytest.mark.parametrize("auth_required", [True, False])

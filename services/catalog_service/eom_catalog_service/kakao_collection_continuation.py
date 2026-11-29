@@ -61,14 +61,10 @@ class KakaoCollectionContinuation:
                 return "DISPATCHED"
             if self._scope is None or self._scope[0] != pending.run_id:
                 _, verified = read_registered_collection_room(owner.collections, pending.run_id)
-                confirmation = verified.proof.confirmation
                 self._scope = (
                     pending.run_id,
                     verified.space_key,
-                    (
-                        confirmation.expected_channel_key,
-                        confirmation.expected_room_key,
-                    ),
+                    verified.room,
                     verified.navigation,
                 )
             _, space, room, navigation = self._scope

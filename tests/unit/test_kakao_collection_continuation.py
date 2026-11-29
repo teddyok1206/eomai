@@ -46,12 +46,7 @@ def test_restart_restores_same_pending_attempt_and_does_not_relaunch(monkeypatch
     proof = SimpleNamespace(
         space_key="space",
         navigation="VERIFIED_POPUP",
-        proof=SimpleNamespace(
-            confirmation=SimpleNamespace(
-                expected_channel_key="channel",
-                expected_room_key="room",
-            )
-        ),
+        room=("channel", "room"),
     )
     read = Mock(return_value=(None, proof))
     monkeypatch.setattr(module, "read_registered_collection_room", read)

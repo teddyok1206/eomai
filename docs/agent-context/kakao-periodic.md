@@ -18,13 +18,19 @@
   `kakao_roster_inventory_publication.py`는 모든 방이 resolve됐을 때 순회 원본 한 파일과
   논리 room ID로 된 C1 inventory 한 파일을 기존 Artifact owner로 발행한다. 같은 revision의
   재조회는 같은 Artifacts를 사용하며 대화·파일명·학생 이름을 관측 증거에 담지 않는다.
+- `kakao_roster_room_capabilities.py`는 채택 inventory를 한 번 대조한 뒤 room ID별로
+  목록 기반 private capability를 기존 acceptance owner에 발행·재조회한다. 새 방은 수동
+  proof인 것처럼 취급하지 않는다. 실제 방 접근 여부·CSV 범위·사진 판단은 기존 recorder의
+  책임으로 남는다. `kakao_collection_authorization.py`가 periodic key와 실제 run link가
+  있는 경우에만 이 근거를 실행에 허용한다.
+- `kakao_periodic_window_service.py`는 최초 plan 접수에서 완전 목록 bytes의 방 순서 및
+  정책의 UTC 창을 대조한다. 실행 중에는 같은 파일을 방마다 읽지 않는다.
 - `kakao_periodic_window_service.py`는 0106의 window cursor와 방별 기존 run link를 소유한다.
   profile STOPPED 및 기존 queue idle일 때만 `PERIODIC` 조립이 창을 고른다. 방별 실행과
   링크는 같은 transaction으로 접수한다. 매 효과 전 현재 권한·채널·정책·adapter·계획 pin을
   확인한다. NAS 읽기, 브라우저 시작, 결과 채택은 window 잠금 안에서 실행하지 않는다.
 - 기존 room run의 종료가 증명되면 다음 순번으로 이동하고, 누락이 있으면 PARTIAL이다.
   인정된 provider 인증 거절은 같은 순번에서 멈춘다. 현재 slice에는 새 카카오 인증 후
-  재개, 실방 roster worker 접수 및 새 방의 자동 등록→실행 capability, 주기 신호·승인의
-  운영 연결이 포함되지 않는다. 특히 legacy manual capability는 최초 수동 확인 증거를
-  사용하므로 새 `SOURCE_VERIFIED` 방을 현재 수동 수집기로 인가하지 않는다. 운영
-  ONE_ROOM을 이 소스만으로 바꾸지 않는다.
+  재개, 실제 필터·가상 목록과 roster worker 접수, 새 방의 자동 등록, 주기 신호·승인의
+  운영 연결이 포함되지 않는다. 단일 방 접근은 기존 exact 키 LIST 동작을 사용하며 가상
+  목록 전체를 탐색한다는 보장이 없다. 운영 ONE_ROOM을 이 소스만으로 바꾸지 않는다.

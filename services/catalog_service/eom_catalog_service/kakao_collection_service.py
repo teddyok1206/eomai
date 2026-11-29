@@ -64,6 +64,7 @@ class StoredKakaoCollectionIntent:
     accepted: AcceptedKakaoRoomCollection
     capability_manifest: ArtifactMemberPointer
     status: KakaoCollectionStatus
+    owner_operator_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -404,5 +405,8 @@ class KakaoCollectionService:
                 session, row, adapter_release_sha256=self.capabilities.adapter_sha256
             )
             return StoredKakaoCollectionIntent(
-                self._receipt(session, row, replayed=True), pointer, self._status(row)
+                self._receipt(session, row, replayed=True),
+                pointer,
+                self._status(row),
+                row.owner_operator_id,
             )

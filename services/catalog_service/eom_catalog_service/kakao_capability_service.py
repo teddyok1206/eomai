@@ -33,6 +33,7 @@ from eom_catalog_contracts.kakao_room_intake import (
     observed_manual_room_keys,
 )
 from eom_catalog_contracts.kakao_rooms import ROOM_OBSERVATION_REF, KakaoRoomObservation
+from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_ROOM_CAPABILITY_REF
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_kakao_archive_contracts.auto_room_command import RoomNavigation
@@ -66,6 +67,7 @@ from .kakao_capability_models import KakaoCapabilityAcceptanceRecord as Receipt
 from .kakao_manual_capture_access import authorize_owned_manual_capture
 from .kakao_room_csv_identity import observed_csv_popup_room_keys
 from .kakao_room_intake_models import KakaoManualChannelPinRecord
+from .kakao_roster_room_capabilities import KakaoRosterRoomCapabilityService, PinnedRosterRoomInput
 from .kakao_source_pointers import (
     resolve_pinned_kakao_json_member,
     validate_source_pointer_metadata_batch,
@@ -122,6 +124,19 @@ class PinnedManualRoomInput:
     capability: CaptureCapability
     proof: ManualRoomEvidence = field(repr=False)
     space_key: str = field(repr=False)
+
+    @property
+    def owner_operator_id(self) -> str:
+        return self.proof.owner_operator_id
+
+    @property
+    def observed_at(self) -> datetime:
+        return self.proof.observed_at
+
+    @property
+    def room(self) -> tuple[str, str]:
+        confirmation = self.proof.confirmation
+        return confirmation.expected_channel_key, confirmation.expected_room_key
 
     @property
     def navigation(self) -> RoomNavigation:
@@ -200,6 +215,9 @@ class KakaoCapabilityService:
             raise ValueError("KAKAO_ARCHIVE_CAPABILITY_ADAPTER_INVALID")
         self._sessions = build_session_factory(engine)
         self.artifacts, self.adapter_sha256 = artifacts, adapter_release_sha256
+        self.roster = KakaoRosterRoomCapabilityService(
+            engine, artifacts=artifacts, adapter_release_sha256=adapter_release_sha256
+        )
 
     def _scope(
         self, session: Session, actor: ActorContext, binding: str, room_id: str, *, mutate: bool
@@ -391,6 +409,21 @@ class KakaoCapabilityService:
         if page.document is None:
             raise KakaoArchiveError(_INVALID)
         return SupervisedRoomSelection(page.document.path.split("/")[2], channel, room_key, scope)
+
+    def read_pinned_collection_room(
+        self, pointer: ArtifactMemberPointer, *, owner: str, binding: str, room: str, revision: str
+    ) -> PinnedManualRoomInput | PinnedRosterRoomInput:
+        """Consume only a previously reauthorized stored run/window capability pin."""
+        if pointer.schema_ref == ROSTER_ROOM_CAPABILITY_REF:
+            return self.roster.read(
+                pointer, owner=owner, binding=binding, room=room, revision=revision
+            )
+        resolved = self.read_pinned_manual_room(
+            pointer, binding=binding, room=room, revision=revision
+        )
+        if resolved.owner_operator_id != owner:
+            raise KakaoArchiveError(_INVALID)
+        return resolved
 
     def read_pinned_manual_room(
         self, pointer: ArtifactMemberPointer, *, binding: str, room: str, revision: str

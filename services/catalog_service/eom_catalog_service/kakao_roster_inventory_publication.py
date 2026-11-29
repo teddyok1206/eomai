@@ -26,6 +26,7 @@ from .kakao_roster_inventory import ReconciledRoster
 
 _MEDIA = "application/json"
 _INVENTORY = "inventory.json"
+ROSTER_INVENTORY_ARTIFACT_TYPE = "control_kakao_roster_inventory"
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,7 +101,7 @@ def publish_roster_inventory(
                 ),
             ),
             primary_file=_INVENTORY,
-            artifact_type="control_kakao_roster_inventory",
+            artifact_type=ROSTER_INVENTORY_ARTIFACT_TYPE,
             manifest_version="catalog-file-set/1.0",
             idempotency_key="kakao:roster-inventory:" + inventory.inventory_revision_id,
             source_commit=source_commit,

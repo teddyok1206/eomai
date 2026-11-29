@@ -1,11 +1,13 @@
-"""Publish the existing C1 inputs for a manually verified, already accepted room."""
+"""Publish the existing C1 inputs for one already authorized room."""
 
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 from uuid import UUID, uuid5
 
 from eom_catalog_contracts.kakao_collection_attempt import KakaoCollectionAttempt
+from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_SELECTED_SCOPE
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_kakao_archive_contracts.auto_room_command import RoomNavigation
@@ -28,6 +30,7 @@ from .kakao_archive_authorization import KakaoArchiveError
 from .kakao_capability_service import PinnedManualRoomInput
 from .kakao_collection_attempt_service import KakaoCollectionAttemptService
 from .kakao_collection_service import KakaoCollectionService, StoredKakaoCollectionIntent
+from .kakao_roster_room_capabilities import PinnedRosterRoomInput
 
 _SCOPE = "MANUAL_SELECTED_ROOM"
 _EVIDENCE = "outputs/selected-room.json"
@@ -55,18 +58,24 @@ def _member(name: str, raw: bytes) -> LocalMember:
 
 def read_registered_collection_room(
     collections: KakaoCollectionService, run_id: str
-) -> tuple[StoredKakaoCollectionIntent, PinnedManualRoomInput]:
+) -> tuple[StoredKakaoCollectionIntent, PinnedManualRoomInput | PinnedRosterRoomInput]:
     stored = collections.read_background_intent(run_id)
     request = stored.accepted.request
-    resolved = collections.capabilities.read_pinned_manual_room(
+    resolved = collections.capabilities.read_pinned_collection_room(
         stored.capability_manifest,
+        owner=stored.owner_operator_id,
         binding=request.source_binding_id,
         room=request.room_id,
         revision=request.capability_revision_id,
     )
-    if (
-        resolved.capability.visible_scope_ids != (_SCOPE,)
-        or resolved.capability.room_identity != "manual_binding"
+    expected = (
+        (ROSTER_SELECTED_SCOPE, "stable_source_id")
+        if isinstance(resolved, PinnedRosterRoomInput)
+        else (_SCOPE, "manual_binding")
+    )
+    if (resolved.capability.visible_scope_ids, resolved.capability.room_identity) != (
+        (expected[0],),
+        expected[1],
     ):
         raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_CAPABILITY_MISMATCH")
     return stored, resolved
@@ -93,7 +102,10 @@ def prepare_kakao_registered_room(
         raise KakaoArchiveError("KAKAO_ARCHIVE_CAPTURE_IDENTITY_MISMATCH")
 
     capability = resolved.capability
-    proof = resolved.proof
+    (scope,) = capability.visible_scope_ids
+    identity: Literal["stable_source_id", "manual_binding"] = (
+        "stable_source_id" if isinstance(resolved, PinnedRosterRoomInput) else "manual_binding"
+    )
     selection = canonical_json_bytes(stored.capability_manifest.model_dump(mode="json"))
     evidence = _member(_EVIDENCE, selection)
     execution = WorkerExecution(
@@ -104,12 +116,12 @@ def prepare_kakao_registered_room(
         run_id=attempt.run_id,
         source_binding_id=attempt.source_binding_id,
         inventory_revision_id="kakaoinventoryrev_" + uuid5(_NAMESPACE, attempt.attempt_id).hex,
-        inventory_started_at=proof.observed_at,
-        inventory_finished_at=proof.observed_at,
+        inventory_started_at=resolved.observed_at,
+        inventory_finished_at=resolved.observed_at,
         reconciliation_pass_at=None,
         scopes=(
             InventoryScope(
-                scope_id=_SCOPE,
+                scope_id=scope,
                 filters_cleared=False,
                 end_reached=False,
                 pending_loading=False,
@@ -121,8 +133,8 @@ def prepare_kakao_registered_room(
         rooms=(
             InventoryRoom(
                 room_id=attempt.room_id,
-                scope_ids=(_SCOPE,),
-                identity_level="manual_binding",
+                scope_ids=(scope,),
+                identity_level=identity,
                 evidence=evidence,
             ),
         ),
@@ -142,7 +154,7 @@ def prepare_kakao_registered_room(
         capability=_member("inputs/capability.json", cap_raw),
         issued_at=attempt.created_at,
         operation="CAPTURE_ROOM",
-        requested_scope_ids=(_SCOPE,),
+        requested_scope_ids=(scope,),
         inventory_revision_id=inventory.inventory_revision_id,
         inventory=_member("inputs/inventory.json", inv_raw),
         room_id=attempt.room_id,
@@ -207,7 +219,7 @@ def prepare_kakao_registered_room(
     pinned = attempts.pin_command(attempt.attempt_id, pointer, inventory_pointer=inventory_pointer)
     return PreparedKakaoRoom(
         pinned,
-        (proof.confirmation.expected_channel_key, proof.confirmation.expected_room_key),
+        resolved.room,
         resolved.space_key,
         resolved.navigation,
     )

@@ -382,6 +382,12 @@ CATALOG_SCHEMA_RESOURCES: Mapping[str, CatalogSchemaResource] = MappingProxyType
             "1.0",
             "sha256:41af0786f103cbf0735ca808df3448d5b5743959272a7902e1bf1d57c0b42dda",
         ),
+        "kakao-roster-room-capability-v1": CatalogSchemaResource(
+            "schemas/kakao-archive/roster-room-capability-v1.schema.json",
+            "resources/kakao-archive/roster-room-capability-v1.schema.json",
+            "1.0",
+            "sha256:6590569a1c80175acb6bf716f123474210d9b98cd03b1f22d4b5e03f15195484",
+        ),
         "kakao-room-directory-v1": CatalogSchemaResource(
             "schemas/kakao-archive/room-directory-v1.schema.json",
             "resources/kakao-archive/room-directory-v1.schema.json",

@@ -22,12 +22,21 @@ from tests.unit.test_kakao_capture_contracts import (
 )
 
 
-def roster_fixture(source_binding_id=None, **command_updates):
+def roster_fixture(
+    source_binding_id=None,
+    *,
+    at=NOW,
+    step=timedelta(seconds=1),
+    channel_key="fixture-channel",
+    space_key="fixture-space",
+    rooms=("old-room", "new-room"),
+    **command_updates,
+):
     cap = capability(
         **({"source_binding_id": source_binding_id} if source_binding_id is not None else {}),
         room_identity="stable_source_id",
     )
-    cmd = command(cap, **command_updates)
+    cmd = command(cap, issued_at=at, **command_updates)
     fence = ProfileFence(
         schema_version="kakao-profile-fence/1.0",
         profile_id=cmd.profile_id,
@@ -48,25 +57,25 @@ def roster_fixture(source_binding_id=None, **command_updates):
     value = RoomInventoryObservation.model_validate(
         dict(
             command_sha256=sha256(canonical_bytes(cmd.model_dump(mode="json"))),
-            space_key="fixture-space",
-            channel_key="fixture-channel",
+            space_key=space_key,
+            channel_key=channel_key,
             first=dict(
                 snapshot="first",
-                started_at=NOW,
-                finished_at=NOW + timedelta(seconds=1),
+                started_at=at,
+                finished_at=at + step,
                 pages=(
-                    page("open", ("old-room",), next_cursor="scroll-1"),
-                    page("open", ("old-room", "new-room"), cursor="scroll-1"),
-                    page("closed", ("old-room",)),
+                    page("open", rooms[:1], next_cursor="scroll-1"),
+                    page("open", rooms, cursor="scroll-1"),
+                    page("closed", rooms[:1]),
                 ),
             ),
             confirmation=dict(
                 snapshot="second",
-                started_at=NOW + timedelta(seconds=2),
-                finished_at=NOW + timedelta(seconds=3),
+                started_at=at + 2 * step,
+                finished_at=at + 3 * step,
                 pages=(
-                    page("open", ("new-room", "old-room")),
-                    page("closed", ("old-room",)),
+                    page("open", rooms[::-1]),
+                    page("closed", rooms[:1]),
                 ),
             ),
         )
@@ -75,9 +84,9 @@ def roster_fixture(source_binding_id=None, **command_updates):
         command=cmd,
         capability=cap,
         fence=fence,
-        space_key="fixture-space",
-        channel_key="fixture-channel",
-        now=NOW + timedelta(minutes=1),
+        space_key=space_key,
+        channel_key=channel_key,
+        now=max(at + 3 * step, NOW) + timedelta(minutes=1),
     )
 
 
