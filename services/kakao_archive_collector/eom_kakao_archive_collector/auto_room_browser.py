@@ -315,11 +315,12 @@ async def read_registered_room(
                 )
             async with asyncio.timeout(LIST_DIAGNOSTIC_SECONDS):
                 await lookup.require_present(scope)
-        except (BrowserRuntimeError, TimeoutError) as error:
+        except Exception as error:
+            # A provider navigation can destroy the old document's SDK context first.
             refuse_scoped_account(page)
-            if isinstance(error, TimeoutError):
-                raise BrowserRuntimeError("KAKAO_AUTO_ROSTER_ROOM_NOT_CONFIRMED") from None
-            raise
+            if isinstance(error, BrowserRuntimeError):
+                raise
+            raise BrowserRuntimeError("KAKAO_AUTO_ROSTER_ROOM_NOT_CONFIRMED") from None
     else:
         state = await observe(destination, "CONFIRM" if direct else "PROBE", ROOM_LOAD_SECONDS)
     if legacy_roster and state == "PENDING" and download_page_path(page) == path:

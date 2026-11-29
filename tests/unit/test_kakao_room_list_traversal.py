@@ -307,7 +307,7 @@ def test_lookup_checks_all_approved_scope_candidates_in_order_without_guessing_a
     assert driver.started == ["open", "closed"] and driver.targets == [30, 60]
 
 
-@pytest.mark.parametrize("when", ["initial", "during-filter", "foreign-during-filter"])
+@pytest.mark.parametrize("when", ["initial", "during-filter", "sdk-error", "foreign-during-filter"])
 def test_scoped_room_worker_refusal_preserves_exact_room_and_no_capture(tmp_path, when):
     selected = scoped_wire("closed")
 
@@ -328,6 +328,8 @@ def test_scoped_room_worker_refusal_preserves_exact_room_and_no_capture(tmp_path
             await super().start_scope(scope_id)
             origin = "foreign.invalid" if when.startswith("foreign") else "accounts.kakao.com"
             page.url = "https://" + origin + "/login"
+            if when == "sdk-error":
+                raise RuntimeError("test transport's old page context disappeared")
 
         async def viewport(self):
             pytest.fail("a scope on a different destination must not be read")
