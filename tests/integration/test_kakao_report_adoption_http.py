@@ -1,13 +1,20 @@
 """Actual disposable owners, transports and PDF renderer; no live account or model call."""
 
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from pathlib import Path
 from threading import Barrier
 from uuid import uuid4
 
 import pymupdf
 import pytest
-from eom_catalog_service.kakao_question_models import KakaoQuestionRecord
+from eom_catalog_service.artifacts import CatalogArtifactService, normalize_catalog_idempotency_key
+from eom_catalog_service.kakao_question_models import (
+    KakaoQuestionCommandRecord,
+    KakaoQuestionRecord,
+    KakaoQuestionRevisionRecord,
+)
 from eom_catalog_service.kakao_question_service import KakaoQuestionService
 from eom_catalog_service.kakao_report_batch_execution import (
     KakaoReportBatchExecution,
@@ -17,11 +24,14 @@ from eom_catalog_service.kakao_report_batch_service import KakaoReportBatchServi
 from eom_catalog_service.kakao_report_input_store import KakaoReportInputStore
 from eom_catalog_service.kakao_report_sources import KakaoReportSources
 from eom_catalog_service.kakao_report_workspace import KakaoReportWorkspace
+from eom_catalog_service.kakao_source_service import KakaoSourceService
 from eom_identity_service.models import ApiSessionRecord
 from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
-from sqlalchemy import select, update
+from eom_orchestrator.models import JobRecord
+from sqlalchemy import event, select, text, update
 from sqlalchemy.orm import Session
 
+from tests.integration.test_content_planning_runtime_role import catalog_role as catalog_role
 from tests.integration.test_kakao_capture_intake import adopt_supervised, png_photo
 from tests.integration.test_kakao_capture_intake import capture_intake as capture_intake
 from tests.integration.test_kakao_capture_intake import (
@@ -39,19 +49,35 @@ BASE = "/studio/api/v1/kakao-archive"
 
 
 @pytest.mark.parametrize("layout_policy", LAYOUTS)
+@pytest.mark.parametrize("restricted", [False, True], ids=["owner", "catalog-role"])
 def test_confirmed_photo_from_supervised_report_survives_edit_and_studio_pdf(
     supervised_archive_setup,
     tmp_path,
     layout_policy,
+    restricted,
+    request,
 ):
     setup = supervised_archive_setup
-    actor, engine, artifacts, sources = (
-        setup.h.actor,
-        setup.h.engine,
-        setup.h.artifacts,
-        setup.sources,
-    )
+    actor, owner_engine = setup.h.actor, setup.h.engine
     source = adopt_supervised(setup)
+    state = Path(os.environ["EOM_EXTERNAL_ITEM_TEST_STATE"])
+    if restricted and not (state / "runtime.env").is_file():
+        pytest.skip("restricted cases need a reconciled guarded disposable runtime role")
+    engine = request.getfixturevalue("catalog_role") if restricted else owner_engine
+    artifacts = CatalogArtifactService(engine, setup.h.artifacts.settings)
+    sources = KakaoSourceService(
+        engine,
+        artifacts=artifacts,
+        authorize_capture=lambda *_: pytest.fail("report adoption must not collect a source"),
+    )
+    database_errors: list[str] = []
+
+    @event.listens_for(engine, "handle_error")
+    def record_sqlstate(context):
+        code = getattr(context.original_exception, "sqlstate", None)
+        if code:
+            database_errors.append(code)
+
     binding, room = setup.start.source_binding_id, setup.start.room_id
     scopes = KakaoReportSources(engine)
     batches = KakaoReportBatchService(scopes)
@@ -62,7 +88,7 @@ def test_confirmed_photo_from_supervised_report_survives_edit_and_studio_pdf(
         ControlFileSetPublisher(engine, artifacts.settings),
         source_commit="b" * 40,
     )
-    runtime = SyntheticWorkflow(engine)
+    runtime = SyntheticWorkflow(owner_engine)
     execution = KakaoReportBatchExecution(batches, inputs, artifacts, runtime)
     questions = KakaoQuestionService(engine, artifacts=artifacts, sources=sources)
     store = engine, actor, questions, None, sources, artifacts, None
@@ -157,12 +183,51 @@ def test_confirmed_photo_from_supervised_report_survives_edit_and_studio_pdf(
             == 422
         )
 
+        pre_published = None
+        if restricted and layout_policy == LAYOUTS[1]:
+            # Reproduce the operating incident: the file is committed, while the deferred
+            # database trigger rejects adopting the question under the incomplete role.
+            with engine.connect() as connection:
+                name = connection.scalar(text("SELECT current_user"))
+            assert name.startswith("eom_api_test_runtime_")
+            role = owner_engine.dialect.identifier_preparer.quote(name)
+            with owner_engine.begin() as connection:
+                connection.exec_driver_sql(
+                    f"REVOKE SELECT ON app.kakao_question_compositions FROM {role}"
+                )
+            try:
+                denied = post("/reports/adopt", body, key)
+                assert denied.status_code == 503 and database_errors[-1] == "42501"
+                with Session(owner_engine) as session:
+                    reserved = session.scalars(
+                        select(KakaoQuestionCommandRecord).where(
+                            KakaoQuestionCommandRecord.idempotency_scope
+                            == "report-candidate/" + room,
+                            KakaoQuestionCommandRecord.idempotency_key == key,
+                        )
+                    ).one()
+                    assert reserved.state == "RESERVED"
+                    artifact_key = normalize_catalog_idempotency_key(
+                        f"kakao:question:{binding}:{reserved.question_revision_id}"
+                    )
+                    job = session.scalars(
+                        select(JobRecord).where(JobRecord.idempotency_key == artifact_key)
+                    ).one()
+                    assert job.status == "SUCCEEDED"
+                    pre_published = reserved.question_revision_id, job.job_id
+                    assert session.get(KakaoQuestionRecord, reserved.question_id) is None
+            finally:
+                with owner_engine.begin() as connection:
+                    connection.exec_driver_sql(
+                        f"GRANT SELECT ON app.kakao_question_compositions TO {role}"
+                    )
+
         barrier = Barrier(2)
 
         def adopt():
             barrier.wait(timeout=15)
             result = post("/reports/adopt", body, key)
-            assert result.status_code == 201, result.text
+            assert result.status_code == 201, (result.text, database_errors)
             assert result.headers["cache-control"] == "no-store"
             assert "sha256" not in result.text and "artifact" not in result.text
             return result.json()
@@ -186,6 +251,12 @@ def test_confirmed_photo_from_supervised_report_survives_edit_and_studio_pdf(
 
         question_id = first["question_id"]
         original = first["question_revision_id"]
+        if pre_published is not None:
+            with Session(owner_engine) as session:
+                assert pre_published == (
+                    original,
+                    session.get(KakaoQuestionRevisionRecord, original).publication_job_id,
+                )
         base = f"/questions/{question_id}"
         room_scope = {**scope, "room_id": room}
 
@@ -271,7 +342,7 @@ def test_confirmed_photo_from_supervised_report_survives_edit_and_studio_pdf(
         assert coordinator.advance_once() == "IDLE" and renderer.calls == 1
         assert len(runtime.submissions) == 1
         # A successful export and replay never confer ongoing access to original photos.
-        with Session(engine) as session, session.begin():
+        with Session(owner_engine) as session, session.begin():
             session.execute(
                 update(ApiSessionRecord)
                 .where(ApiSessionRecord.api_session_id == actor.session_id)

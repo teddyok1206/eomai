@@ -1,7 +1,9 @@
 """Actual atomic split/merge, replay and interruption in the guarded disposable DB."""
 
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
+from pathlib import Path
 from threading import Barrier
 from uuid import uuid4
 
@@ -15,6 +17,7 @@ from eom_catalog_contracts.kakao_question_composition import (
     KakaoQuestionSplit,
     KakaoWholeBlockSelection,
 )
+from eom_catalog_service.artifacts import CatalogArtifactService
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_archive_service import KakaoArchiveService
 from eom_catalog_service.kakao_packet_service import KakaoPacketService
@@ -32,12 +35,15 @@ from eom_catalog_service.kakao_question_models import (
     KakaoQuestionRecord,
     KakaoQuestionRevisionRecord,
 )
+from eom_catalog_service.kakao_question_service import KakaoQuestionService
 from eom_catalog_service.kakao_room_service import KakaoRoomService
+from eom_catalog_service.kakao_source_service import KakaoSourceService
 from eom_identity_service.models import ApiSessionRecord
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
+from tests.integration.test_content_planning_runtime_role import catalog_role as catalog_role
 from tests.integration.test_kakao_question_storage import change_command, create_question
 from tests.integration.test_kakao_question_storage import question_store as question_store
 from tests.integration.test_kakao_room_storage import student_and_map
@@ -80,7 +86,24 @@ def setup_case(store):
     return composer, command, initial.question
 
 
-def test_split_merge_exact_history_list_replay_and_origin_dedup(question_store):
+@pytest.mark.parametrize("restricted", [False, True], ids=["owner", "catalog-role"])
+def test_split_merge_exact_history_list_replay_and_origin_dedup(
+    question_store, restricted, request
+):
+    if restricted:
+        state = Path(os.environ["EOM_EXTERNAL_ITEM_TEST_STATE"])
+        if not (state / "runtime.env").is_file():
+            pytest.skip("restricted cases need a reconciled guarded disposable runtime role")
+        _engine, actor, _questions, creation, _sources, artifacts, binding = question_store
+        engine = request.getfixturevalue("catalog_role")
+        artifacts = CatalogArtifactService(engine, artifacts.settings)
+        sources = KakaoSourceService(
+            engine,
+            artifacts=artifacts,
+            authorize_capture=lambda *_: pytest.fail("composition must not collect a source"),
+        )
+        questions = KakaoQuestionService(engine, artifacts=artifacts, sources=sources)
+        question_store = engine, actor, questions, creation, sources, artifacts, binding
     engine, actor, questions, creation, *_ = question_store
     composer, command, original = setup_case(question_store)
     key = "compose-" + uuid4().hex
@@ -129,6 +152,16 @@ def test_split_merge_exact_history_list_replay_and_origin_dedup(question_store):
             assert head.origin_composition_id == split.composition_id
             assert head.origin_source_revision_id is None and head.origin_occurrence_id is None
             assert head.superseded_by_composition_id == merged.composition_id
+    if restricted:
+        for sql in (
+            "DELETE FROM app.kakao_question_compositions WHERE false",
+            "UPDATE app.kakao_question_composition_inputs SET question_id=question_id WHERE false",
+            "UPDATE app.kakao_question_composition_outputs SET question_id=question_id WHERE false",
+            "UPDATE app.kakao_question_compositions SET room_id=room_id WHERE false",
+        ):
+            with engine.connect() as connection, pytest.raises(DBAPIError) as denied:
+                connection.exec_driver_sql(sql)
+            assert denied.value.orig.sqlstate == "42501"
 
 
 def test_same_request_concurrency_adopts_one_result(question_store):

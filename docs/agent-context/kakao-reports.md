@@ -65,3 +65,7 @@ Studio의 '검토하고 질문으로 저장'은 기존 API에서 `ADOPT`를 호�
 제거하지 않는다. 기존 packet/export/renderer로만 PDF를 발행한다.
 격리 증거: `test_kakao_report_adoption_http.py`의 CSV와 사진 수락, 동시 저장,
 읽기·편집, 검토용 PDF 다운로드 및 재전송. 이 테스트는 운영 학생 PDF 성공 증거가 아니다.
+일반 질문 저장도 DB의 분할·병합 무결성 검사를 거친다. Artifact 발행이 완료됐지만
+질문이 여전히 RESERVED라면 `runtime_privileges.py`의 Catalog 역할과 deferred
+trigger가 읽는 composition 이력을 대조한다. 권한을 복구해도 동일 요청·Artifact를
+재사용하며, 실패/보류가 확인되지 않은 입력을 임의로 다시 등록하지 않는다.
