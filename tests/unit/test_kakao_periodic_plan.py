@@ -11,8 +11,11 @@ from eom_catalog_contracts.kakao_collection import KakaoRoomCollectionCreate
 from eom_catalog_service.kakao_periodic_plan import (
     PeriodicCheckpoint,
     RosterPage,
+    RosterRoom,
+    RosterTraversal,
     plan_periodic_collection,
     plan_room_inventory,
+    reconcile_room_inventory,
 )
 
 BINDING = "kakaobinding_" + "a" * 32
@@ -81,6 +84,67 @@ def test_coverage_overlap_and_verified_empty_filter():
 def test_no_false_complete_for_incomplete_or_changing_roster(pages, error):
     with pytest.raises(ValueError, match=error):
         plan_room_inventory("fixture", FILTERS, pages)
+
+
+def confirm_roster(*pages, filters=FILTERS):
+    second = (replace(page, snapshot="reconciliation") for page in pages)
+    return reconcile_room_inventory(
+        filters, RosterTraversal("fixture", iter(PAGES)), RosterTraversal("reconciliation", second)
+    )
+
+
+def test_reconciliation_uses_same_membership_not_page_and_row_order():
+    assert confirm_roster(
+        replace(PAGES[0], room_keys=("room-c", "room-b")),
+        replace(PAGES[1], room_keys=("room-a", "room-b")),
+        PAGES[2],
+        PAGES[3],
+    ) == (
+        RosterRoom("room-a", ("filter-a", "filter-b")),
+        RosterRoom("room-b", ("filter-a",)),
+        RosterRoom("room-c", ("filter-a",)),
+        RosterRoom("room-d", ("filter-b",)),
+    )
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        (*PAGES[:3], replace(PAGES[3], room_keys=("room-e",))),
+        (*PAGES[:2], replace(PAGES[2], room_keys=("room-c",)), PAGES[3]),
+    ],
+)
+def test_reconciliation_rejects_same_counts_when_rooms_change_or_move_between_scopes(second):
+    with pytest.raises(ValueError, match="RECONCILIATION_CHANGED"):
+        confirm_roster(*second)
+
+
+def test_reconciliation_rejects_a_reused_pass_and_any_incomplete_pass():
+    first = RosterTraversal("fixture", iter(PAGES))
+    with pytest.raises(ValueError, match="RECONCILIATION_REUSED"):
+        reconcile_room_inventory(FILTERS, first, first)
+    with pytest.raises(ValueError, match="COVERAGE_UNCONFIRMED"):
+        confirm_roster(*PAGES[:-1])
+
+
+def test_reconciliation_preserves_a_verified_empty_roster():
+    empty = RosterPage("first", "scope", None, None, True, ())
+    assert (
+        reconcile_room_inventory(
+            {"scope": 0},
+            RosterTraversal("first", (empty,)),
+            RosterTraversal("second", (replace(empty, snapshot="second"),)),
+        )
+        == ()
+    )
+
+
+@pytest.mark.parametrize("room", ["", "display name", "channel/path", "a" * 129])
+def test_roster_requires_provider_room_keys(room):
+    with pytest.raises(ValueError, match="ROOM_KEY_INVALID"):
+        plan_room_inventory(
+            "fixture", {"scope": 1}, (RosterPage("fixture", "scope", None, None, True, (room,)),)
+        )
 
 
 def test_idempotent_window_room_keys_and_resume_through_auth_and_partial_result():

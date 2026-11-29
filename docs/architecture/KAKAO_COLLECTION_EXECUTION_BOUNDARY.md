@@ -3,6 +3,43 @@
 기준: `KAKAO_CHANNEL_ARCHIVE_STUDIO_IMPLEMENTATION_SPEC.md` §§4–6.
 이 문서는 source 계약이며 실제 카카오 capability·로그인·운영 활성화 증거가 아니다.
 
+## 전체 방 인벤토리와 주기 실행
+
+1. Collector는 허용된 채널 목록만 관측하고, Catalog는 범위의 완전성·방 등록·실행 계획을
+   소유한다. 전체 방 찾기와 방별 자료 받기는 별도 단계다. 브라우저 입력 또는 모델에는
+   메시지 전송·답장, 계정 수정, 범용 selector/URL 실행 권한을 주지 않는다.
+2. 정본은 현재 권한으로 확인한 채널 및 기존 mapping, 채택된 C1 `CaptureInventory`,
+   실제 수신물과 기존 수집 run/task다. 목록에 보이는 학생 이름은 방 ID나 학생 연결이 아니다.
+3. 먼저 두 번의 전체 목록 traversal을 검증한다. 동일한 검증된 scope 집합에서 각 scope의
+   고유 방 keys가 일치해야 한다. 순서가 바뀌어도 같은 집합이면 허용하며, 표시 순서만으로
+   방을 식별하거나 다른 scope 사이의 이동을 전체 집합이 같다는 이유로 통과시키지 않는다.
+4. Catalog가 완전한 인벤토리를 채택할 때 원래 channel/profile/fence/capability와 정확한
+   Artifact revision·schema·SHA 및 현재 접근을 확인한다. C1의 scope/room 근거 및
+   reconciliation 필드를 그대로 사용한다. 작업자는 전용 local workspace만 쓴다.
+5. 주 접근은 scope별 커서 순회, 반복 등장한 안정 ID membership, room key→정본 mapping,
+   binding/정책/UTC window 단일 키 조회와 순서가 있는 room task 탐색이다.
+6. 순서를 보존하는 map과 scope별 set을 쓴다. 다음 cursor가 재등장하거나 마지막 지점이
+   확인되지 않으면 채택하지 않는다. 주기 작업에서는 기존 binding 단일 활성 실행과
+   immutable 계획 SHA 및 room retry key를 사용한다. 인덱스와 DB 상태는 그 owner에 둔다.
+7. 검증은 두 pass의 관측 행·스코프 수에 선형이다. hash/정본 materialization은 명시적 채택
+   경계에서만 한다. 인벤토리 한 회는 C1 상한 32 scopes/10,000 방 및 관측 상한 1,000
+   나누어 읽기/50,000 관측 행 내로 제한한다. 상한 초과는 누락 없는 목록이 아니다.
+8. 브라우저 관측/파일 검증 중 DB 잠금을 잡지 않는다. 채택·중복 방지·claim은 Catalog의
+   binding/run 경계 안에서 한다. 기존 profile lock/실제 종료 확인을 사용한다. 대기 창은
+   중첩시키지 않으며 같은 방의 성공은 재실행하지 않는다.
+9. Collector DOM adapter → capture 계약 ← Catalog 순수 검증 → 기존 수집/수락 owner다.
+   현재 권한이 외부에서 주입되거나 worker가 PostgreSQL/NAS에 직접 쓰지 않는다.
+10. 필터를 전부 해제/순회했는지, 최종 지점·로딩 완료·재검사를 확인하지 못하면 전체 수집을
+    시작하지 않는다. 인증 만료 시 완료한 방을 유지하고 해당 checkpoint를 남긴다. 이미
+    접수된 요청은 결과를 재조회하고, 새 실제 시도는 이전 시도가 안전하게 닫힌 뒤에만 받는다.
+11. 보이는 방 수만 세거나 이미 등록된 방을 전부라고 부르는 방식은 필터·가상 스크롤·신규 방을
+    놓친다. 저장된 예상 방 수가 같더라도 카운트만 확인하면 같은 수의 방 교체를 놓친다.
+
+출시 검증: 모의 목록으로 필터·페이지·가상 스크롤·빈 목록·중간 교체·재조회를 확인하고,
+실방에서는 허용된 채널에서 확인한 필터와 실제 끝 표시를 각각 검증한다. 확인하지 않은
+카카오 목록 마크업을 운영 탐색 규칙에 추가하거나 기존 `ONE_ROOM`을 전체 수집으로
+바꾸지 않는다. 실제 범위 확인, 전용 계획 저장, 재시도/스케줄 연결은 각각 별도 증거를 남긴다.
+
 ## 대화 CSV의 방 식별 — successor 설계
 
 최근 운영의 대화 CSV는 채널·방 suffix가 있는 단일 대화 popup에서 수신됐고 서로 다른

@@ -111,9 +111,12 @@ DOCUMENT_EXPRESSION = r"""() => {
 }"""
 
 
-class ReadOnlyPage(Protocol):
+class PageLocation(Protocol):
     @property
     def url(self) -> str: ...
+
+
+class ReadOnlyPage(PageLocation, Protocol):
     async def evaluate(self, expression: str) -> object: ...
 
 
@@ -145,7 +148,7 @@ def download_target(url: str) -> ManualDownloadTarget:
     return ManualDownloadTarget(kind="UNAVAILABLE", path=None)
 
 
-def download_page_path(page: ReadOnlyPage) -> str | None:
+def download_page_path(page: PageLocation) -> str | None:
     """Capture the sanitized page location synchronously in the download callback."""
     try:
         return _same_origin_path(page.url)

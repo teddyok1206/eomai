@@ -1,5 +1,6 @@
-"""Pure, unconnected all-room planning; only the existing Catalog owner can collect."""
+"""Pure all-room coverage and window planning; only the Catalog owner can collect."""
 
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -10,6 +11,10 @@ from eom_identifiers import canonical_json_bytes, sha256_bytes
 
 _MAX_OBSERVATIONS = 50_000
 _MAX_PAGES = 1_000
+_MAX_ROOMS = 10_000  # C1 CaptureInventory.rooms
+_MAX_SCOPES = 32  # C1 CaptureInventory.scopes
+_ROOM_KEY = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_SCOPE_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,21 +27,30 @@ class RosterPage:
     room_keys: tuple[str, ...]
 
 
-def plan_room_inventory(
+@dataclass(frozen=True, slots=True)
+class RosterTraversal:
+    snapshot: str
+    pages: Iterable[RosterPage]
+
+
+@dataclass(frozen=True, slots=True)
+class RosterRoom:
+    room_key: str
+    scope_ids: tuple[str, ...]
+
+
+def _scan_room_inventory(
     snapshot: str,
     filters: Mapping[str, int | None],
     pages: Iterable[RosterPage],
-) -> tuple[str, ...]:
-    """Validated observation inputs, not a selector or evidence of live Kakao coverage."""
+) -> dict[str, list[str]]:
     if (
         not snapshot
         or not filters
+        or len(filters) > _MAX_SCOPES
         or any(
-            not key
-            or (
-                limit is not None
-                and (type(limit) is not int or not 0 <= limit <= _MAX_OBSERVATIONS)
-            )
+            not _SCOPE_ID.fullmatch(key)
+            or (limit is not None and (type(limit) is not int or not 0 <= limit <= _MAX_ROOMS))
             for key, limit in filters.items()
         )
     ):
@@ -45,7 +59,7 @@ def plan_room_inventory(
     current = next(target)
     expected_cursor = None
     cursors: set[str | None] = set()
-    rooms: dict[str, None] = {}
+    rooms: dict[str, list[str]] = {}
     filter_rooms: set[str] = set()
     observations = 0
     for count, page in enumerate(pages, 1):
@@ -54,14 +68,24 @@ def plan_room_inventory(
             raise ValueError("KAKAO_ROSTER_LIMIT")
         if (page.snapshot, page.filter_id, page.cursor) != (snapshot, current, expected_cursor):
             raise ValueError("KAKAO_ROSTER_CONTINUATION_MISMATCH")
-        if page.cursor in cursors or (page.next_cursor is not None and not page.next_cursor):
+        if page.cursor in cursors or (
+            page.next_cursor is not None
+            and (
+                not page.next_cursor
+                or page.next_cursor == page.cursor
+                or page.next_cursor in cursors
+            )
+        ):
             raise ValueError("KAKAO_ROSTER_CURSOR_REPEATED")
         cursors.add(page.cursor)
         for room in page.room_keys:
-            if not room or len(room) > 256:
+            if not _ROOM_KEY.fullmatch(room):
                 raise ValueError("KAKAO_ROSTER_ROOM_KEY_INVALID")
-            rooms.setdefault(room, None)
-            filter_rooms.add(room)
+            if room not in filter_rooms:
+                rooms.setdefault(room, []).append(current)
+                if len(rooms) > _MAX_ROOMS:
+                    raise ValueError("KAKAO_ROSTER_LIMIT")
+                filter_rooms.add(room)
         if page.exhausted != (page.next_cursor is None):
             raise ValueError("KAKAO_ROSTER_COVERAGE_UNCONFIRMED")
         expected_cursor = page.next_cursor
@@ -73,7 +97,31 @@ def plan_room_inventory(
             filter_rooms.clear()
     if current:
         raise ValueError("KAKAO_ROSTER_COVERAGE_UNCONFIRMED")
-    return tuple(rooms)
+    return rooms
+
+
+def plan_room_inventory(
+    snapshot: str, filters: Mapping[str, int | None], pages: Iterable[RosterPage]
+) -> tuple[str, ...]:
+    """One traversal's union. A Catalog inventory requires a separate reconciliation pass."""
+    return tuple(_scan_room_inventory(snapshot, filters, pages))
+
+
+def reconcile_room_inventory(
+    filters: Mapping[str, int | None], first: RosterTraversal, confirmation: RosterTraversal
+) -> tuple[RosterRoom, ...]:
+    """Confirm per-scope membership, independently of a provider's changing display order.
+
+    The owner supplies the exact allowed scope list and two independently observed
+    traversals. This is completeness validation, not live capability or authority.
+    """
+    if first.snapshot == confirmation.snapshot:
+        raise ValueError("KAKAO_ROSTER_RECONCILIATION_REUSED")
+    found = _scan_room_inventory(first.snapshot, filters, first.pages)
+    confirmed = _scan_room_inventory(confirmation.snapshot, filters, confirmation.pages)
+    if found != confirmed:
+        raise ValueError("KAKAO_ROSTER_RECONCILIATION_CHANGED")
+    return tuple(RosterRoom(key, tuple(scopes)) for key, scopes in found.items())
 
 
 @dataclass(frozen=True, slots=True)
