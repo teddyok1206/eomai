@@ -22,6 +22,17 @@ class KakaoPeriodicWindowRecord(Base):
         UniqueConstraint(
             "owner_operator_id", "source_binding_id", "window_key", name="uq_kakao_periodic_owner"
         ),
+        UniqueConstraint("roster_run_id", name="uq_kakao_periodic_roster"),
+        ForeignKeyConstraint(
+            ["owner_operator_id", "source_binding_id", "roster_run_id"],
+            [
+                "kakao_roster_runs.owner_operator_id",
+                "kakao_roster_runs.source_binding_id",
+                "kakao_roster_runs.run_id",
+            ],
+            name="fk_kakao_periodic_roster",
+            ondelete="RESTRICT",
+        ),
         ForeignKeyConstraint(
             ["owner_operator_id", "source_binding_id"],
             [
@@ -77,6 +88,7 @@ class KakaoPeriodicWindowRecord(Base):
     window_key: Mapped[str] = mapped_column(String(71), primary_key=True)
     owner_operator_id: Mapped[str] = mapped_column(String(41), nullable=False)
     source_binding_id: Mapped[str] = mapped_column(String(45), nullable=False)
+    roster_run_id: Mapped[str | None] = mapped_column(String(41))
     policy_revision_id: Mapped[str] = mapped_column(String(47), nullable=False)
     policy_sha256: Mapped[str] = mapped_column(String(71), nullable=False)
     adapter_release_sha256: Mapped[str] = mapped_column(String(71), nullable=False)

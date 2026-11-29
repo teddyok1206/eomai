@@ -35,6 +35,27 @@ def test_existing_owner_only_enqueues_from_periodic_when_the_room_queue_is_idle(
     owner.start_registered_room.assert_called_once_with("child")
 
 
+def test_roster_recovery_runs_only_in_periodic_idle_path():
+    owner, periodic, promotion = Mock(), Mock(), Mock()
+    owner.browsers.profile_id = "installed-profile"
+    owner.collections.next_pending_room.return_value = None
+    periodic.pending_for_stopped_profile.side_effect = [None, "open-window"]
+    periodic.advance.return_value = "WAITING"
+    promotion.advance_pending.return_value = "RECONCILED"
+    one_room = module.KakaoCollectionContinuation(owner)
+    assert one_room.advance_once() == "IDLE"
+    continued = module.KakaoCollectionContinuation(
+        owner,
+        periodic=periodic,
+        roster_promotion=promotion,
+    )
+    assert continued.advance_once() == "RECONCILED"
+    assert continued.advance_once() == "WAITING"
+    promotion.advance_pending.assert_called_once_with()
+    periodic.advance.assert_called_once_with("open-window")
+    owner.start_registered_room.assert_not_called()
+
+
 def test_restart_restores_same_pending_attempt_and_does_not_relaunch(monkeypatch):
     owner = Mock()
     owner.collections.next_pending_room.return_value = PendingKakaoRoomRun(

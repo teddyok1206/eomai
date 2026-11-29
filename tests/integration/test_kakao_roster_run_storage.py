@@ -22,6 +22,7 @@ from eom_catalog_service import (
     kakao_room_service,
     kakao_roster_inventory_publication,
     kakao_roster_room_capabilities,
+    kakao_roster_run_authorization,
 )
 from eom_catalog_service.artifacts import CatalogArtifactService
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
@@ -29,9 +30,13 @@ from eom_catalog_service.kakao_capability_models import KakaoCapabilityAcceptanc
 from eom_catalog_service.kakao_capability_service import KakaoCapabilityService
 from eom_catalog_service.kakao_collection_browser_models import KakaoCollectionBrowserRecord
 from eom_catalog_service.kakao_collection_browser_service import KakaoCollectionBrowserService
+from eom_catalog_service.kakao_collection_continuation import KakaoCollectionContinuation
 from eom_catalog_service.kakao_collection_service import KakaoCollectionService
 from eom_catalog_service.kakao_one_roster_collection import KakaoOneRosterCollection
-from eom_catalog_service.kakao_periodic_models import KakaoPeriodicRoomRunRecord
+from eom_catalog_service.kakao_periodic_models import (
+    KakaoPeriodicRoomRunRecord,
+    KakaoPeriodicWindowRecord,
+)
 from eom_catalog_service.kakao_periodic_plan import periodic_window_key
 from eom_catalog_service.kakao_periodic_window_service import KakaoPeriodicWindowService
 from eom_catalog_service.kakao_room_service import KakaoRoomService
@@ -469,7 +474,8 @@ def _check_periodic_promotion_after_restart(f, run_id, inventory, monkeypatch):
         loaded.policy.policy.interval_minutes,
         loaded.published.inventory.inventory_started_at,
     )
-    assert first.advance(run_id) is None
+    assert runs.next_completed_promotion() == run_id
+    assert first.advance_pending() == "WAITING"
     assert counts(key) == (1, 0, 0)
     _, windows, second = restart()
 
@@ -482,12 +488,49 @@ def _check_periodic_promotion_after_restart(f, run_id, inventory, monkeypatch):
     assert counts(key) == (2, 1, 0)
 
     runs, windows, third = restart()
+    continuation = KakaoCollectionContinuation(
+        SimpleNamespace(collections=browser.collection.service, browsers=browser.service),
+        periodic=windows,
+        roster_promotion=third,
+    )
+    assert continuation.advance_once() == "RECONCILED"
     accepted = third.advance(run_id)
     assert accepted is not None and (accepted.window_key, accepted.room_count) == (key, 2)
     assert third.advance(run_id) == accepted
+    assert runs.next_completed_promotion() is None
     assert counts(key) == (2, 1, 0)
-    assert windows.advance(key) == "ROOM_QUEUED"
+    assert continuation.advance_once() == "QUEUED"
     assert restart()[1].advance(key) == "WAITING"
+    assert counts(key) == (2, 1, 1)
+    with Session(h.engine) as session:
+        window = session.get(KakaoPeriodicWindowRecord, key)
+        queued = session.scalar(
+            select(KakaoPeriodicRoomRunRecord.run_id).where(
+                KakaoPeriodicRoomRunRecord.window_key == key
+            )
+        )
+        roster = session.get(KakaoRosterRunRecord, run_id)
+        assert window.roster_run_id == run_id and queued is not None
+        approval_id = roster.approval_artifact_id
+
+    def approval_unavailable(_session, pointer):
+        assert pointer.artifact_id == approval_id
+        raise KakaoArchiveError("KAKAO_ARCHIVE_ADMISSION_EVIDENCE_INVALID")
+
+    # Approved artifacts themselves are immutable. Simulate a failed permission/
+    # proof-resolution gate without disabling the storage invariant to do so.
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(
+            kakao_roster_run_authorization,
+            "validate_roster_approval_metadata",
+            approval_unavailable,
+        )
+        with pytest.raises(KakaoArchiveError, match="ADMISSION_EVIDENCE_INVALID"):
+            restart()[1].advance(key)
+        with pytest.raises(KakaoArchiveError, match="ADMISSION_EVIDENCE_INVALID"):
+            browser.service.reserve_browser(
+                queued, observe_profile=lambda: pytest.fail("missing approval reached browser")
+            )
     assert counts(key) == (2, 1, 1)
     with Session(h.engine) as session, session.begin():
         session.execute(
@@ -499,6 +542,10 @@ def _check_periodic_promotion_after_restart(f, run_id, inventory, monkeypatch):
         )
     with pytest.raises(KakaoArchiveError, match="PERMISSION_DENIED"):
         restart()[2].advance(run_id)
+    with pytest.raises(KakaoArchiveError, match="PERMISSION_DENIED"):
+        browser.service.reserve_browser(
+            queued, observe_profile=lambda: pytest.fail("revoked operator reached browser")
+        )
     assert counts(key) == (2, 1, 1)
 
 
@@ -506,7 +553,7 @@ def test_roster_migration_matches_its_models_and_owner_role_cannot_rewrite_pins(
     creative_engine,
     catalog_role,
 ):
-    tables = {"kakao_roster_runs", "kakao_collection_browsers"}
+    tables = {"kakao_roster_runs", "kakao_collection_browsers", "kakao_periodic_windows"}
 
     def include(obj, name, type_, reflected, compare_to):
         if type_ == "table":
@@ -520,6 +567,7 @@ def test_roster_migration_matches_its_models_and_owner_role_cannot_rewrite_pins(
     for sql in (
         "UPDATE kakao_roster_runs SET channel_sha256 = channel_sha256 WHERE FALSE",
         "UPDATE kakao_collection_browsers SET roster_run_id = roster_run_id WHERE FALSE",
+        "UPDATE kakao_periodic_windows SET roster_run_id = roster_run_id WHERE FALSE",
         "DELETE FROM kakao_roster_runs WHERE FALSE",
     ):
         with catalog_role.connect() as connection, pytest.raises(ProgrammingError) as denied:

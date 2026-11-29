@@ -46,7 +46,11 @@ from .kakao_periodic_publication import (
     read_periodic_plan,
 )
 from .kakao_room_intake_models import KakaoManualChannelPinRecord as ChannelPin
-from .kakao_roster_run_authorization import CompletedRosterPin, require_current_completed_roster
+from .kakao_roster_run_authorization import (
+    CompletedRosterPin,
+    read_current_completed_roster,
+    require_current_completed_roster,
+)
 from .kakao_source_pointers import (
     resolve_pinned_kakao_json_member,
     validate_source_pointer_metadata_batch,
@@ -172,6 +176,26 @@ class KakaoPeriodicWindowService:
         return _binding(session, owner, binding_id, lock=lock)
 
     def _owner(self, session: Session, row: Window, *, lock: bool) -> Binding:
+        if row.roster_run_id is not None:
+            pin, binding = read_current_completed_roster(
+                session,
+                row.roster_run_id,
+                adapter_release_sha256=self._adapter,
+                lock=lock,
+            )
+            if (
+                pin.owner_operator_id,
+                pin.source_binding_id,
+                pin.policy_revision_id,
+                pin.adapter_release_sha256,
+            ) != (
+                row.owner_operator_id,
+                row.source_binding_id,
+                row.policy_revision_id,
+                row.adapter_release_sha256,
+            ):
+                raise KakaoArchiveError("KAKAO_ARCHIVE_PERIODIC_PLAN_STALE")
+            return binding
         for permission in (PermissionKey.KAKAO_ARCHIVE_COLLECT, PermissionKey.KAKAO_ARCHIVE_READ):
             authorize_kakao_current_operator(
                 session, operator_id=row.owner_operator_id, permission=permission, admin_only=True
@@ -221,7 +245,7 @@ class KakaoPeriodicWindowService:
             window_key,
             pointer,
             current=current,
-            inventory=pin.inventory,
+            roster=pin,
         )
 
     def _accept_plan(
@@ -231,7 +255,7 @@ class KakaoPeriodicWindowService:
         pointer: ArtifactMemberPointer,
         *,
         current: WindowAuthority,
-        inventory: ArtifactMemberPointer | None = None,
+        roster: CompletedRosterPin | None = None,
     ) -> PeriodicWindowStatus:
         def authorize() -> None:
             with self._sessions.begin() as session:
@@ -244,17 +268,24 @@ class KakaoPeriodicWindowService:
             artifacts=self._artifacts,
             authorize=authorize,
         )
-        if inventory is not None and plan.spec.inventory != inventory:
+        if roster is not None and plan.spec.inventory != roster.inventory:
             raise KakaoArchiveError(_INVALID)
+        roster_run_id = None if roster is None else roster.run_id
         inventory_started = self._validate_membership(plan)
         with self._sessions.begin() as session:
             binding = current(session, True)
             existing = session.get(Window, window_key)
             if existing is not None:
-                if (existing.source_binding_id, existing.owner_operator_id, _pointer(existing)) != (
+                if (
+                    existing.source_binding_id,
+                    existing.owner_operator_id,
+                    _pointer(existing),
+                    existing.roster_run_id,
+                ) != (
                     binding_id,
                     binding.owner_operator_id,
                     pointer,
+                    roster_run_id,
                 ):
                     raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
                 return _status(existing)
@@ -284,6 +315,7 @@ class KakaoPeriodicWindowService:
                 window_key=window_key,
                 owner_operator_id=binding.owner_operator_id,
                 source_binding_id=binding_id,
+                roster_run_id=roster_run_id,
                 policy_revision_id=plan.spec.policy_revision_id,
                 policy_sha256=plan.spec.policy_sha256,
                 adapter_release_sha256=self._adapter,
@@ -313,11 +345,29 @@ class KakaoPeriodicWindowService:
             require_current_completed_roster(session, pin, adapter_release_sha256=self._adapter)
             row = session.get(Window, window_key)
             if row is None:
+                if (
+                    session.scalar(
+                        select(Window.window_key)
+                        .where(
+                            Window.source_binding_id == pin.source_binding_id,
+                            Window.state.in_(_ACTIVE),
+                        )
+                        .limit(1)
+                    )
+                    is not None
+                ):
+                    raise KakaoArchiveError("KAKAO_ARCHIVE_PERIODIC_WINDOW_ALREADY_OPEN")
                 return None
-            if (row.owner_operator_id, row.source_binding_id, row.policy_revision_id) != (
+            if (
+                row.owner_operator_id,
+                row.source_binding_id,
+                row.policy_revision_id,
+                row.roster_run_id,
+            ) != (
                 pin.owner_operator_id,
                 pin.source_binding_id,
                 pin.policy_revision_id,
+                pin.run_id,
             ):
                 raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
         if self._plan(row).spec.inventory != pin.inventory:

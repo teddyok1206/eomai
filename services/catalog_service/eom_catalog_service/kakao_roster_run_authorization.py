@@ -201,8 +201,26 @@ def require_current_completed_roster(
     adapter_release_sha256: str,
     lock: bool = False,
 ) -> KakaoChannelBindingRecord:
-    row = session.get(KakaoRosterRunRecord, pin.run_id, populate_existing=True)
-    if row is None or row.owner_operator_id != pin.owner_operator_id:
+    actual, binding = read_current_completed_roster(
+        session,
+        pin.run_id,
+        adapter_release_sha256=adapter_release_sha256,
+        lock=lock,
+    )
+    if actual != pin:
+        raise KakaoArchiveError(_STALE)
+    return binding
+
+
+def read_current_completed_roster(
+    session: Session,
+    run_id: str,
+    *,
+    adapter_release_sha256: str,
+    lock: bool = False,
+) -> tuple[CompletedRosterPin, KakaoChannelBindingRecord]:
+    row = session.get(KakaoRosterRunRecord, run_id, populate_existing=True)
+    if row is None:
         raise KakaoArchiveError(_STALE)
     actual, binding, _, _ = completed_roster_pin(
         session,
@@ -210,6 +228,4 @@ def require_current_completed_roster(
         adapter_release_sha256=adapter_release_sha256,
         lock=lock,
     )
-    if actual != pin:
-        raise KakaoArchiveError(_STALE)
-    return binding
+    return actual, binding

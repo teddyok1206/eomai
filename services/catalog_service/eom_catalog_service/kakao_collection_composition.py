@@ -19,6 +19,8 @@ from .kakao_collection_service import KakaoCollectionService
 from .kakao_manual_composition import ManualRuntimeComposition
 from .kakao_one_room_collection import KakaoOneRoomCollection
 from .kakao_periodic_window_service import KakaoPeriodicWindowService
+from .kakao_roster_periodic_promotion import KakaoRosterPeriodicPromotion
+from .kakao_roster_run_service import KakaoRosterRunService
 
 
 def build_kakao_collection_continuation(
@@ -54,6 +56,32 @@ def build_kakao_collection_continuation(
             adapter_release_sha256=attempts.adapter_sha256,
         ),
     )
+    publisher = ControlFileSetPublisher(
+        engine,
+        Settings(
+            staging_root=attempts.artifacts.settings.staging_root,
+            nas_artifact_root=attempts.artifacts.settings.nas_artifact_root,
+        ),
+    )
+    periodic = (
+        KakaoPeriodicWindowService(engine, collections=collections) if mode == "PERIODIC" else None
+    )
+    roster_promotion = (
+        KakaoRosterPeriodicPromotion(
+            KakaoRosterRunService(
+                engine,
+                artifacts=attempts.artifacts,
+                profile_id=attempts.profile_id,
+                adapter_release_sha256=attempts.adapter_sha256,
+            ),
+            collections.capabilities.roster,
+            periodic,
+            publisher=publisher,
+            source_commit=commit,
+        )
+        if periodic is not None
+        else None
+    )
     return KakaoCollectionContinuation(
         KakaoOneRoomCollection(
             engine=engine,
@@ -66,19 +94,12 @@ def build_kakao_collection_continuation(
             attempts=attempts,
             runtime=FixedKakaoCollectionBrowserRuntime(runtime.browser, runtime.gateway),
             observe_profile=manual.application.observe_profile,
-            result_publisher=ControlFileSetPublisher(
-                engine,
-                Settings(
-                    staging_root=attempts.artifacts.settings.staging_root,
-                    nas_artifact_root=attempts.artifacts.settings.nas_artifact_root,
-                ),
-            ),
+            result_publisher=publisher,
             source_commit=commit,
             output_root=Path("/var/lib/eom-kakao/downloads"),
             worker_uid=uid,
             control_gid=gid,
         ),
-        periodic=KakaoPeriodicWindowService(engine, collections=collections)
-        if mode == "PERIODIC"
-        else None,
+        periodic=periodic,
+        roster_promotion=roster_promotion,
     )

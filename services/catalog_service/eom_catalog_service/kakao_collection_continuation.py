@@ -11,6 +11,7 @@ from .kakao_collection_attempt_service import UnusableKakaoOpenRoomOutput
 from .kakao_collection_input_publication import read_registered_collection_room
 from .kakao_one_room_collection import KakaoOneRoomCollection
 from .kakao_periodic_window_service import KakaoPeriodicWindowService
+from .kakao_roster_periodic_promotion import KakaoRosterPeriodicPromotion
 
 type Progress = Literal[
     "IDLE", "WAITING", "QUEUED", "DISPATCHED", "STORED", "RECONCILED", "FAILED", "ERROR"
@@ -23,9 +24,11 @@ class KakaoCollectionContinuation:
         collection: KakaoOneRoomCollection,
         *,
         periodic: KakaoPeriodicWindowService | None = None,
+        roster_promotion: KakaoRosterPeriodicPromotion | None = None,
     ) -> None:
         self.collection = collection
         self._periodic = periodic
+        self._roster_promotion = roster_promotion
         self._tick = Lock()
         # A lookup hint only. After restart, the protected command writer proves
         # exact replay before it can touch the same immutable per-epoch command.
@@ -124,7 +127,11 @@ class KakaoCollectionContinuation:
             return "IDLE"
         window = self._periodic.pending_for_stopped_profile(self.collection.browsers.profile_id)
         if window is None:
-            return "IDLE"
+            return (
+                "IDLE"
+                if self._roster_promotion is None
+                else self._roster_promotion.advance_pending()
+            )
         progress = self._periodic.advance(window)
         if progress == "ROOM_QUEUED":
             return "QUEUED"

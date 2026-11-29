@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from threading import Lock
+from typing import Literal
 
 from eom_catalog_contracts.kakao_collection import KakaoRoomCollectionCreate
 from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
@@ -19,6 +20,8 @@ from .kakao_roster_room_capabilities import (
     roster_room_selections,
 )
 from .kakao_roster_run_service import CompletedRosterRun, KakaoRosterRunService
+
+type PromotionTick = Literal["IDLE", "WAITING", "RECONCILED", "ERROR"]
 
 
 @dataclass(slots=True)
@@ -58,6 +61,23 @@ class KakaoRosterPeriodicPromotion:
             return None
         try:
             return self._advance(run_id)
+        finally:
+            self._step.release()
+
+    def advance_pending(self) -> PromotionTick:
+        """Existing Catalog loop: at most one step for an already accepted roster."""
+        if not self._step.acquire(blocking=False):
+            return "WAITING"
+        try:
+            run_id = self._runs.next_completed_promotion()
+            if run_id is None:
+                self._prepared = None
+                return "IDLE"
+            return "WAITING" if self._advance(run_id) is None else "RECONCILED"
+        except KakaoArchiveError as error:
+            if error.code == "KAKAO_ARCHIVE_PERIODIC_WINDOW_ALREADY_OPEN":
+                return "WAITING"
+            return "ERROR"
         finally:
             self._step.release()
 

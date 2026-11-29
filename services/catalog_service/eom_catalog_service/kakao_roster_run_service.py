@@ -46,10 +46,11 @@ from .kakao_archive_authorization import (
     authorize_kakao_binding_scope,
 )
 from .kakao_archive_commands import validate_kakao_idempotency_key
-from .kakao_archive_models import KakaoCollectionPolicyRevisionRecord
+from .kakao_archive_models import KakaoChannelBindingRecord, KakaoCollectionPolicyRevisionRecord
 from .kakao_archive_service import kakao_policy_revision_view
 from .kakao_collection_browser_models import KakaoCollectionBrowserRecord as Browser
 from .kakao_manual_models import KakaoProfileRuntimeRecord as Profile
+from .kakao_periodic_models import KakaoPeriodicWindowRecord as Window
 from .kakao_roster_inventory import (
     ROSTER_INVENTORY_ARTIFACT_TYPE,
     ROSTER_INVENTORY_MEMBER,
@@ -364,6 +365,38 @@ class KakaoRosterRunService:
             if result.inventory is not None:
                 validate_source_pointer_metadata(session, result.inventory)
             return result
+
+    def next_completed_promotion(self) -> str | None:
+        """Discover existing work only; this query never grants authority or starts a scan."""
+        with self._sessions.begin() as session:
+            return session.scalar(
+                select(Run.run_id)
+                .join(Profile, Profile.source_binding_id == Run.source_binding_id)
+                .join(
+                    KakaoChannelBindingRecord,
+                    KakaoChannelBindingRecord.source_binding_id == Run.source_binding_id,
+                )
+                .where(
+                    Profile.slot_key == "primary",
+                    Profile.profile_id == self.profile_id,
+                    Profile.mode == "STOPPED",
+                    Profile.owner_operator_id == Run.owner_operator_id,
+                    KakaoChannelBindingRecord.state != "RETIRED",
+                    KakaoChannelBindingRecord.current_policy_revision_id == Run.policy_revision_id,
+                    KakaoChannelBindingRecord.resource_version == Run.binding_version,
+                    Run.adapter_release_sha256 == self.adapter_sha256,
+                    Run.state == "COMPLETED",
+                    ~select(Window.window_key).where(Window.roster_run_id == Run.run_id).exists(),
+                    ~select(Window.window_key)
+                    .where(
+                        Window.source_binding_id == Run.source_binding_id,
+                        Window.state.in_(("OPEN", "AUTH_REQUIRED")),
+                    )
+                    .exists(),
+                )
+                .order_by(Run.created_at, Run.run_id)
+                .limit(1)
+            )
 
     def _proof(
         self,

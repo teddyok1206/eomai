@@ -47,12 +47,21 @@
   있는 경우에만 이 근거를 실행에 허용한다.
 - `kakao_periodic_window_service.py`는 최초 plan 접수에서 완전 목록 bytes의 방 순서 및
   정책의 UTC 창을 대조한다. 실행 중에는 같은 파일을 방마다 읽지 않는다.
-- `kakao_periodic_window_service.py`는 0106의 window cursor와 방별 기존 run link를 소유한다.
+- `kakao_roster_periodic_promotion.py`는 종료 후 채택한 exact 목록으로 원 UTC 창을 복구한다.
+  `KakaoRosterRunService.load_completed`가 저장된 원 명령과 두 회차 증거를 해석한다.
+  현재 관리자 권한으로 방별 capability를 조금씩 준비하며, 중단 뒤 이미 저장된 receipt를
+  한 번에 찾아 건너뛴다. 별도 실행 큐나 Studio 세션을 만들지 않고 기존 plan owner에 넘긴다.
+  `kakao_collection_continuation.py`의 `PERIODIC` idle 경로에서만 완성 계획이 없는 목록을
+  선택한다. 이 진입점은 새 목록 예약이나 사이트 접속을 하지 않는다.
+- `kakao_periodic_window_service.py`는 0106의 window cursor 및 방별 기존 run link를
+  소유한다. 0108은 새 창을 원 목록 run에 불변 연결해 승인 철회가 대기 중인 방의 실행에도
+  적용되게 한다. 기존 창은 기존 해석을 유지한다.
   profile STOPPED 및 기존 queue idle일 때만 `PERIODIC` 조립이 창을 고른다. 방별 실행과
   링크는 같은 transaction으로 접수한다. 매 효과 전 현재 권한·채널·정책·adapter·계획 pin을
   확인한다. NAS 읽기, 브라우저 시작, 결과 채택은 window 잠금 안에서 실행하지 않는다.
 - 기존 room run의 종료가 증명되면 다음 순번으로 이동하고, 누락이 있으면 PARTIAL이다.
   인정된 provider 인증 거절은 같은 순번에서 멈춘다. 새 카카오 인증·변경된 승인 이후 복구,
-  실방 필터/종료 근거에 묶은 승인 발급, 채택 완료 목록의 주기 신호 연결은 남아 있다. 목록 기반 단일 방은
-  기존 early 확인 후 현재 목록만 추가로 탐색한다. 다른 scope까지 확인했다는 보장이 없다.
+  실방 필터/종료 근거에 묶은 승인 발급, 타이머에서 새 목록을 시작할 due/운영 연결은 남아 있다.
+  목록 기반 단일 방은 기존 early 확인 후 현재 목록만 추가로 탐색한다.
+  다른 scope까지 확인했다는 보장이 없다.
   운영 ONE_ROOM을 이 소스만으로 바꾸지 않는다.

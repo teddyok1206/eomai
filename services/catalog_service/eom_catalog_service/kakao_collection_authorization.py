@@ -18,8 +18,9 @@ from .kakao_collection_browser_models import KakaoCollectionBrowserRecord
 from .kakao_collection_models import KakaoCollectionRunRecord
 from .kakao_collection_models import KakaoCollectionTaskRecord as Task
 from .kakao_manual_models import KakaoProfileRuntimeRecord
-from .kakao_periodic_models import KakaoPeriodicRoomRunRecord
+from .kakao_periodic_models import KakaoPeriodicRoomRunRecord, KakaoPeriodicWindowRecord
 from .kakao_room_models import KakaoRoomRecord
+from .kakao_roster_run_authorization import read_current_completed_roster
 from .kakao_roster_run_models import KakaoRosterRunRecord
 from .kakao_source_pointers import resolve_pinned_kakao_json_member
 
@@ -197,18 +198,40 @@ def authorize_kakao_collection_preparation(
     if row.adapter_release_sha256 != adapter_release_sha256:
         raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_ADAPTER_CHANGED")
     pointer = validate_kakao_collection_pins(session, row)
-    if (
-        pointer.schema_ref == ROSTER_ROOM_CAPABILITY_REF
-        and session.scalar(
-            select(KakaoPeriodicRoomRunRecord.window_key).where(
+    if pointer.schema_ref == ROSTER_ROOM_CAPABILITY_REF:
+        window = session.execute(
+            select(KakaoPeriodicWindowRecord.roster_run_id)
+            .join(
+                KakaoPeriodicRoomRunRecord,
+                KakaoPeriodicRoomRunRecord.window_key == KakaoPeriodicWindowRecord.window_key,
+            )
+            .where(
                 KakaoPeriodicRoomRunRecord.run_id == row.run_id,
                 KakaoPeriodicRoomRunRecord.source_binding_id == row.source_binding_id,
                 KakaoPeriodicRoomRunRecord.owner_operator_id == row.owner_operator_id,
             )
-        )
-        is None
-    ):
-        raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_PIN_INVALID")
+        ).one_or_none()
+        if window is None:
+            raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_PIN_INVALID")
+        (roster_run_id,) = window
+        if roster_run_id is not None:
+            pin, _ = read_current_completed_roster(
+                session,
+                roster_run_id,
+                adapter_release_sha256=adapter_release_sha256,
+            )
+            if (
+                pin.owner_operator_id,
+                pin.source_binding_id,
+                pin.policy_revision_id,
+                pin.binding_version,
+            ) != (
+                row.owner_operator_id,
+                row.source_binding_id,
+                row.policy_revision_id,
+                row.accepted_binding_version,
+            ):
+                raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_PIN_INVALID")
     room = session.get(KakaoRoomRecord, row.anchor_room_id)
     if (
         room is None

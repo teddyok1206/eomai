@@ -367,13 +367,15 @@
         "services/catalog_service/eom_catalog_service/kakao_roster_inventory.py",
         "services/catalog_service/eom_catalog_service/kakao_roster_inventory_publication.py",
         "services/catalog_service/eom_catalog_service/kakao_roster_run_service.py",
+        "services/catalog_service/eom_catalog_service/kakao_roster_periodic_promotion.py",
         "services/catalog_service/eom_catalog_service/kakao_one_roster_collection.py",
         "services/catalog_service/eom_catalog_service/kakao_roster_room_capabilities.py",
         "services/catalog_service/eom_catalog_service/kakao_periodic_plan.py",
         "services/catalog_service/eom_catalog_service/kakao_periodic_publication.py",
         "services/catalog_service/eom_catalog_service/kakao_periodic_models.py",
         "services/catalog_service/eom_catalog_service/kakao_periodic_window_service.py",
-        "services/catalog_service/eom_catalog_service/kakao_collection_continuation.py"
+        "services/catalog_service/eom_catalog_service/kakao_collection_continuation.py",
+        "migrations/versions/20261129_0108_kakao_periodic_roster_link.py"
       ],
       "test_paths": [
         "tests/unit/test_kakao_periodic_plan.py",
