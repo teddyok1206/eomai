@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/auto-room-command/3.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "command", "space_key", "channel_key", "room_key", "scope_ids"],
+  "properties": {
+    "schema_version": {"const": "kakao-auto-room-command/3.0"},
+    "command": {
+      "$ref": "eom://schemas/kakao-archive/worker-collection-v1/1.0#/$defs/command",
+      "properties": {
+        "operation": {"const": "CAPTURE_ROOM"},
+        "requested_scope_ids": {"const": ["ROSTER_SELECTED_ROOM"]}
+      }
+    },
+    "space_key": {"$ref": "#/$defs/key"},
+    "channel_key": {"$ref": "#/$defs/key"},
+    "room_key": {"$ref": "#/$defs/key"},
+    "scope_ids": {
+      "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true,
+      "items": {"$ref": "#/$defs/provider-scope"}
+    }
+  },
+  "$defs": {
+    "key": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+    "provider-scope": {
+      "type": "string", "pattern": "^[A-Za-z0-9_-]{1,80}$",
+      "not": {"enum": ["MANUAL_SELECTED_ROOM", "ROSTER_SELECTED_ROOM"]}
+    }
+  }
+}
