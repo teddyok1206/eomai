@@ -18,6 +18,7 @@ from .kakao_collection_continuation import KakaoCollectionContinuation
 from .kakao_collection_service import KakaoCollectionService
 from .kakao_manual_composition import ManualRuntimeComposition
 from .kakao_one_room_collection import KakaoOneRoomCollection
+from .kakao_periodic_window_service import KakaoPeriodicWindowService
 
 
 def build_kakao_collection_continuation(
@@ -32,7 +33,7 @@ def build_kakao_collection_continuation(
         return None
     commit = environment.get("EOM_RUNTIME_SOURCE_COMMIT", "")
     if (
-        mode != "ONE_ROOM"
+        mode not in {"ONE_ROOM", "PERIODIC"}
         or attempts is None
         or manual is None
         or manual.fixed_runtime is None
@@ -76,5 +77,8 @@ def build_kakao_collection_continuation(
             output_root=Path("/var/lib/eom-kakao/downloads"),
             worker_uid=uid,
             control_gid=gid,
-        )
+        ),
+        periodic=KakaoPeriodicWindowService(engine, collections=collections)
+        if mode == "PERIODIC"
+        else None,
     )

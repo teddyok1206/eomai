@@ -18,6 +18,8 @@ from eom_kakao_archive_contracts.capture import (
 )
 from eom_protocol.artifact_members import ArtifactMemberPointer
 
+from .kakao_archive_commands import PERIODIC_ROOM_KEY_PREFIX
+
 _MAX_OBSERVATIONS = 50_000
 _MAX_PAGES = 1_000
 _MAX_ROOMS = 10_000  # C1 CaptureInventory.rooms
@@ -152,13 +154,13 @@ class PeriodicCollectionPlan:
     def rooms(self) -> tuple[KakaoRoomCollectionCreate, ...]:
         return self.spec.rooms
 
-    def room_key(self, ordinal: int) -> str:
-        if ordinal < 0 or ordinal >= len(self.rooms):
+    def room_key(self, ordinal: int, *, recovery_number: int = 0) -> str:
+        if not 0 <= ordinal < len(self.rooms) or not 0 <= recovery_number <= 2147483646:
             raise ValueError("KAKAO_PERIODIC_ROOM_OUTSIDE_PLAN")
-        return (
-            "kakao:periodic-room:"
-            + sha256_bytes(canonical_json_bytes([self.window_key, self.rooms[ordinal].room_id]))[7:]
-        )
+        key = [self.window_key, self.rooms[ordinal].room_id]
+        if recovery_number:
+            key.append(str(recovery_number))
+        return PERIODIC_ROOM_KEY_PREFIX + sha256_bytes(canonical_json_bytes(key))[7:]
 
 
 def plan_periodic_collection(
@@ -242,14 +244,17 @@ class PeriodicCheckpoint:
             raise ValueError("KAKAO_PERIODIC_CHECKPOINT_MISMATCH")
 
     def next(
-        self, plan: PeriodicCollectionPlan, *, authorized_session: bool
+        self, plan: PeriodicCollectionPlan, *, authorized_session: bool, recovery_number: int = 0
     ) -> Literal["COMPLETED", "PARTIAL", "AUTH_REQUIRED"] | tuple[str, KakaoRoomCollectionCreate]:
         self._verify(plan)
         if self.next_ordinal == len(plan.rooms):
             return "PARTIAL" if self.unresolved_rooms else "COMPLETED"
         if not authorized_session:
             return "AUTH_REQUIRED"
-        return (plan.room_key(self.next_ordinal), plan.rooms[self.next_ordinal])
+        return (
+            plan.room_key(self.next_ordinal, recovery_number=recovery_number),
+            plan.rooms[self.next_ordinal],
+        )
 
     def observe(
         self,
@@ -258,10 +263,14 @@ class PeriodicCheckpoint:
         ordinal: int,
         key: str,
         outcome: Literal["COMPLETED", "PARTIAL", "AUTH_REQUIRED", "FAILED"],
+        recovery_number: int = 0,
     ) -> "PeriodicCheckpoint":
         """Record a durable terminal room outcome; auth loss keeps that room pending."""
         self._verify(plan)
-        if key != plan.room_key(ordinal) or ordinal > self.next_ordinal:
+        if (
+            key != plan.room_key(ordinal, recovery_number=recovery_number)
+            or ordinal > self.next_ordinal
+        ):
             raise ValueError("KAKAO_PERIODIC_CHECKPOINT_MISMATCH")
         if ordinal < self.next_ordinal or outcome == "AUTH_REQUIRED":
             return self

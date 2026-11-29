@@ -10,13 +10,22 @@ from .kakao_archive_authorization import KakaoArchiveError
 from .kakao_collection_attempt_service import UnusableKakaoOpenRoomOutput
 from .kakao_collection_input_publication import read_registered_collection_room
 from .kakao_one_room_collection import KakaoOneRoomCollection
+from .kakao_periodic_window_service import KakaoPeriodicWindowService
 
-type Progress = Literal["IDLE", "WAITING", "DISPATCHED", "STORED", "FAILED", "ERROR"]
+type Progress = Literal[
+    "IDLE", "WAITING", "QUEUED", "DISPATCHED", "STORED", "RECONCILED", "FAILED", "ERROR"
+]
 
 
 class KakaoCollectionContinuation:
-    def __init__(self, collection: KakaoOneRoomCollection) -> None:
+    def __init__(
+        self,
+        collection: KakaoOneRoomCollection,
+        *,
+        periodic: KakaoPeriodicWindowService | None = None,
+    ) -> None:
         self.collection = collection
+        self._periodic = periodic
         self._tick = Lock()
         # A lookup hint only. After restart, the protected command writer proves
         # exact replay before it can touch the same immutable per-epoch command.
@@ -36,7 +45,7 @@ class KakaoCollectionContinuation:
         pending = owner.collections.next_pending_room()
         if pending is None:
             self._scope, self._dispatched = None, None
-            return "IDLE"
+            return self._advance_window()
         attempt_id = pending.attempt_id
         try:
             if attempt_id is None or owner.attempts.get_attempt(attempt_id).state == "RESERVED":
@@ -92,6 +101,7 @@ class KakaoCollectionContinuation:
                 owner.browsers.record_unusable_one_room_output(pending.browser_run_id)
                 return "FAILED"
             return "ERROR"
+
         except KakaoArchiveError as error:
             if error.code == "KAKAO_ARCHIVE_CAPTURE_AUTH_REQUIRED":
                 self._scope, self._dispatched = None, None
@@ -112,3 +122,16 @@ class KakaoCollectionContinuation:
             }:
                 return "WAITING"
             return "ERROR"
+
+    def _advance_window(self) -> Progress:
+        if self._periodic is None:
+            return "IDLE"
+        window = self._periodic.pending_for_stopped_profile(self.collection.browsers.profile_id)
+        if window is None:
+            return "IDLE"
+        progress = self._periodic.advance(window)
+        if progress == "ROOM_QUEUED":
+            return "QUEUED"
+        if progress == "WAITING":
+            return "WAITING"
+        return "RECONCILED"

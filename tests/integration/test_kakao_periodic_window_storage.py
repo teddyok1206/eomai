@@ -1,0 +1,475 @@
+"""Existing room runtime boundary and durable periodic cursors, disposable PostgreSQL only."""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from threading import Barrier
+from time import sleep
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from eom_catalog_contracts.kakao_archive_binding import KakaoBindingUpdatePolicy
+from eom_catalog_contracts.kakao_manual import KakaoManualEnd
+from eom_catalog_service.artifacts import CatalogArtifactService
+from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
+from eom_catalog_service.kakao_archive_service import KakaoArchiveService
+from eom_catalog_service.kakao_capability_service import KakaoCapabilityService
+from eom_catalog_service.kakao_collection_attempt_service import KakaoCollectionAttemptService
+from eom_catalog_service.kakao_collection_browser_service import KakaoCollectionBrowserService
+from eom_catalog_service.kakao_collection_models import KakaoCollectionRunRecord as Run
+from eom_catalog_service.kakao_collection_service import KakaoCollectionService
+from eom_catalog_service.kakao_periodic_models import KakaoPeriodicRoomRunRecord as Link
+from eom_catalog_service.kakao_periodic_models import KakaoPeriodicWindowRecord as Window
+from eom_catalog_service.kakao_periodic_plan import plan_periodic_collection
+from eom_catalog_service.kakao_periodic_publication import publish_periodic_plan
+from eom_catalog_service.kakao_periodic_window_service import KakaoPeriodicWindowService
+from eom_catalog_service.runtime_privileges import catalog_runtime_privileges_ready
+from eom_identity_service.models import ApiSessionRecord, OperatorRecord
+from eom_kakao_archive_contracts.capture import InventoryRoom
+from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
+from sqlalchemy import select, update
+from sqlalchemy.exc import DBAPIError, ProgrammingError
+from sqlalchemy.orm import Session
+
+from tests.integration.test_content_planning_runtime_role import catalog_role as catalog_role
+from tests.integration.test_kakao_archive_storage import create as create_binding
+from tests.integration.test_kakao_capability_storage import cap as cap
+from tests.integration.test_kakao_collection_attempt_storage import (
+    publish,
+    publish_and_admit,
+    result_input,
+)
+from tests.integration.test_kakao_collection_browser_storage import closed, running
+from tests.integration.test_kakao_collection_storage import collection as collection
+from tests.integration.test_kakao_room_intake import h as h
+from tests.integration.test_kakao_room_intake import intake as intake
+from tests.unit.test_kakao_capture_contracts import capability, inventory, member
+
+pytestmark = [pytest.mark.integration, pytest.mark.api_integration]
+
+
+@pytest.fixture
+def scheduled(collection, tmp_path):
+    engine, actor = collection.engine, collection.actor
+    artifacts = collection.cap.intake.artifacts
+    binding_id = collection.command.source_binding_id
+    secondary = collection.cap.intake.service.confirm_room(
+        actor,
+        collection.cap.intake.prepare(room="periodic-other-room"),
+        idempotency_key="periodic-room-admit-" + uuid4().hex,
+    ).room
+    verification = collection.cap.service.confirm_capability(
+        actor,
+        collection.cap.command.model_copy(update={"room_id": secondary.room_id}),
+        idempotency_key="periodic-room-cap-" + uuid4().hex,
+    )
+    second = collection.command.model_copy(
+        update=dict(
+            room_id=secondary.room_id,
+            capability_revision_id=verification.capability.capability_revision_id,
+        )
+    )
+    publisher = ControlFileSetPublisher(engine, artifacts.settings)
+    authority = KakaoArchiveService(engine)
+    commands = (collection.command, second)
+
+    def new_plan(*, participants=commands, offset_buckets=0, target_binding=binding_id):
+        policy = authority.get_binding(actor, target_binding).policy_revision
+        # An anonymous synthetic complete roster; the room owners and DB cursor are real.
+        now = datetime.now(UTC)
+        started = now + timedelta(minutes=offset_buckets * policy.policy.interval_minutes)
+        document = inventory(
+            source_binding_id=target_binding,
+            inventory_started_at=started,
+            inventory_finished_at=started,
+            reconciliation_pass_at=started,
+            rooms=tuple(
+                InventoryRoom(
+                    room_id=command.room_id,
+                    scope_ids=("open",),
+                    identity_level="stable_source_id",
+                    evidence=member(f"outputs/participant-{number}.json"),
+                )
+                for number, command in enumerate(participants)
+            ),
+        )
+        context = SimpleNamespace(artifacts=artifacts, tmp=tmp_path)
+        inventory_pointer = publish(context, {"inventory.json": document}, "inventory.json")
+        plan = plan_periodic_collection(
+            inventory=document,
+            inventory_pointer=inventory_pointer,
+            coverage=capability(source_binding_id=target_binding, room_identity="stable_source_id"),
+            policy=policy,
+            now=started,
+            room_commands={command.room_id: command for command in participants},
+        )
+        pointer = publish_periodic_plan(
+            plan,
+            publisher=publisher,
+            source_commit="b" * 40,
+            authorize=lambda: authority.get_binding(actor, target_binding),
+        )
+        return plan, pointer
+
+    plan, pointer = new_plan()
+    return SimpleNamespace(
+        engine=engine,
+        actor=actor,
+        binding_id=binding_id,
+        collection=collection,
+        commands=commands,
+        artifacts=artifacts,
+        plan=plan,
+        pointer=pointer,
+        tmp=tmp_path,
+        new_plan=new_plan,
+        service=KakaoPeriodicWindowService(engine, collections=collection.service),
+    )
+
+
+def accept(scheduled, *, plan=None, pointer=None):
+    return scheduled.service.accept_published_plan(
+        scheduled.actor,
+        binding_id=scheduled.binding_id,
+        window_key=(plan or scheduled.plan).window_key,
+        pointer=pointer or scheduled.pointer,
+    )
+
+
+def linked(scheduled):
+    with Session(scheduled.engine) as session:
+        return list(
+            session.execute(
+                select(Link.ordinal, Run.run_id, Run.anchor_room_id, Run.state)
+                .join(Run, Run.run_id == Link.run_id)
+                .where(Link.window_key == scheduled.plan.window_key)
+                .order_by(Link.ordinal, Link.recovery_number)
+            )
+        )
+
+
+def restart(scheduled):
+    return KakaoPeriodicWindowService(scheduled.engine, collections=scheduled.collection.service)
+
+
+def parallel_pair(callback):
+    barrier = Barrier(2)
+
+    def call():
+        barrier.wait(timeout=5)
+        return callback()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.submit(call), pool.submit(call)
+        return first.result(timeout=20), second.result(timeout=20)
+
+
+def test_periodic_window_concurrent_acceptance_and_dispatch_resume_existing_run(scheduled):
+    a, b = parallel_pair(lambda: accept(scheduled))
+    assert a == b and a.room_count == 2 and linked(scheduled) == []
+    later, pointer = scheduled.new_plan(offset_buckets=1)
+    with pytest.raises(KakaoArchiveError, match="PERIODIC_WINDOW_ALREADY_OPEN"):
+        accept(scheduled, plan=later, pointer=pointer)
+    key = scheduled.plan.window_key
+    assert (
+        scheduled.service.pending_for_stopped_profile(scheduled.collection.cap.intake.h.profile)
+        is None
+    )
+    assert set(parallel_pair(lambda: scheduled.service.advance(key))) == {"ROOM_QUEUED", "WAITING"}
+    (initial,) = linked(scheduled)
+    assert (initial.ordinal, initial.anchor_room_id, initial.state) == (
+        0,
+        scheduled.commands[0].room_id,
+        "QUEUED",
+    )
+    assert restart(scheduled).advance(key) == "WAITING"
+    assert linked(scheduled) == [initial]
+    assert scheduled.collection.service.next_pending_room().run_id == initial.run_id
+
+
+def test_periodic_window_queue_and_link_roll_back_together_if_interrupted(scheduled, monkeypatch):
+    accept(scheduled)
+    key = scheduled.plan.window_key
+    enqueue = scheduled.collection.service.enqueue_authorized_room
+
+    def interrupt(*args, **kwargs):
+        enqueue(*args, **kwargs)
+        raise RuntimeError("synthetic interruption after insert and before link")
+
+    with monkeypatch.context() as changes:
+        changes.setattr(scheduled.collection.service, "enqueue_authorized_room", interrupt)
+        with pytest.raises(RuntimeError, match="synthetic interruption"):
+            scheduled.service.advance(key)
+    assert linked(scheduled) == []
+    assert scheduled.collection.service.next_pending_room() is None
+    assert restart(scheduled).advance(key) == "ROOM_QUEUED"
+    assert len(linked(scheduled)) == 1
+
+
+def test_periodic_window_respects_active_manual_room_and_reserved_key_namespace(scheduled):
+    runner = scheduled.collection.service
+    with pytest.raises(KakaoArchiveError, match="REQUEST_INVALID"):
+        runner.create_room_collection(
+            scheduled.actor, scheduled.commands[0], idempotency_key=scheduled.plan.room_key(0)
+        )
+    active = runner.create_room_collection(
+        scheduled.actor, scheduled.commands[0], idempotency_key="manual-room-" + uuid4().hex
+    )
+    key = accept(scheduled).window_key
+    assert scheduled.service.advance(key) == "WAITING"
+    assert linked(scheduled) == []
+    assert runner.next_pending_room().run_id == active.run_id
+
+
+def test_periodic_window_uses_stored_owner_not_http_session_and_rechecks_revocation(scheduled):
+    key = accept(scheduled).window_key
+    with Session(scheduled.engine) as session, session.begin():
+        session.execute(
+            update(ApiSessionRecord)
+            .where(ApiSessionRecord.api_session_id == scheduled.actor.session_id)
+            .values(idle_expires_at=datetime.now(UTC) - timedelta(seconds=1))
+        )
+    with pytest.raises(KakaoArchiveError, match="PERMISSION_DENIED"):
+        scheduled.service.get_status(
+            scheduled.actor, binding_id=scheduled.binding_id, window_key=key
+        )
+    assert scheduled.service.advance(key) == "ROOM_QUEUED"
+    with Session(scheduled.engine) as session, session.begin():
+        session.execute(
+            update(OperatorRecord)
+            .where(OperatorRecord.operator_id == scheduled.actor.operator_id)
+            .values(must_change_password=True)
+        )
+    with pytest.raises(KakaoArchiveError, match="PERMISSION_DENIED"):
+        restart(scheduled).advance(key)
+    assert len(linked(scheduled)) == 1
+
+
+def test_periodic_window_rejects_unverified_channel_and_stale_policy_effects(scheduled):
+    authority = KakaoArchiveService(scheduled.engine)
+    unverified = create_binding(authority, scheduled.actor).binding.source_binding_id
+    plan, pointer = scheduled.new_plan(participants=(), target_binding=unverified)
+    with pytest.raises(KakaoArchiveError, match="PERIODIC_CHANNEL_UNVERIFIED"):
+        scheduled.service.accept_published_plan(
+            scheduled.actor, binding_id=unverified, window_key=plan.window_key, pointer=pointer
+        )
+    accepted = accept(scheduled)
+    binding = authority.get_binding(scheduled.actor, scheduled.binding_id)
+    authority.command_binding(
+        scheduled.actor,
+        scheduled.binding_id,
+        KakaoBindingUpdatePolicy(
+            parent_policy_revision_id=binding.policy_revision.policy_revision_id,
+            expected_resource_version=binding.resource_version,
+            policy=binding.policy_revision.policy.model_copy(update={"interval_minutes": 120}),
+        ),
+        idempotency_key="periodic-policy-change-" + uuid4().hex,
+    )
+    assert accept(scheduled) == accepted  # Read exact old history, never dispatch it.
+    with pytest.raises(KakaoArchiveError, match="PERIODIC_PLAN_STALE"):
+        restart(scheduled).advance(accepted.window_key)
+    assert linked(scheduled) == []
+
+
+def start_simulated_browser(scheduled, run_id, ordinal):
+    """Run the official browser/attempt owners against a synthetic process observation."""
+    collection = scheduled.collection
+    h = collection.cap.intake.h
+    current = h.service.get_current_intent()
+    if current is not None:
+        h.now = max(h.now + timedelta(seconds=1), datetime.now(UTC))
+        h.service.end_session(
+            h.actor,
+            current.lease_id,
+            KakaoManualEnd(expected_resource_version=current.resource_version),
+            idempotency_key="manual-periodic-close-" + uuid4().hex,
+        )
+        h.service.accept_closed(current.lease_id, observe_stopped=h.close)
+    collection.command = scheduled.commands[ordinal]
+    browser = SimpleNamespace(
+        collection=collection,
+        h=h,
+        accepted=collection.service.read_background_intent(run_id).accepted,
+        service=KakaoCollectionBrowserService(
+            h.engine,
+            profile_id=h.profile,
+            adapter_release_sha256=collection.cap.service.adapter_sha256,
+            clock=lambda: h.now,
+        ),
+    )
+    h.now = max(h.now, datetime.now(UTC))
+    active = running(browser)
+    delay = (active.browser_observed_at - datetime.now(UTC)).total_seconds()
+    if delay > 0:
+        assert delay < 2
+        sleep(delay)
+    return SimpleNamespace(
+        browser=browser,
+        active=active,
+        engine=h.engine,
+        actor=h.actor,
+        artifacts=scheduled.artifacts,
+        tmp=scheduled.tmp,
+        service=KakaoCollectionAttemptService(
+            h.engine,
+            artifacts=scheduled.artifacts,
+            profile_id=h.profile,
+            adapter_release_sha256=collection.cap.service.adapter_sha256,
+        ),
+    )
+
+
+@pytest.mark.parametrize("auth_required", [True, False])
+def test_periodic_window_observes_closed_child_results_without_rewriting_history(
+    scheduled,
+    auth_required,
+):
+    key = accept(scheduled).window_key
+    assert scheduled.service.advance(key) == "ROOM_QUEUED"
+    (first,) = linked(scheduled)
+    attempt = start_simulated_browser(scheduled, first.run_id, 0)
+    data = result_input(attempt)
+    attempt.service.accept_result(data.reserved.attempt_id, data.pointer)
+    publish_and_admit(attempt, data)
+    assert restart(scheduled).advance(key) == "WAITING"  # Not until the browser is closed.
+    browser = attempt.browser
+    browser.h.now = max(browser.h.now, datetime.now(UTC))
+    browser.service.request_stop(attempt.active.browser_run_id)
+    browser.service.accept_closed(
+        attempt.active.browser_run_id, observe_stopped=lambda i: closed(browser, i)
+    )
+    attempt.service.finalize_one_room(data.reserved.attempt_id)
+    restarted = restart(scheduled)
+    assert restarted.pending_for_stopped_profile(browser.h.profile) == key
+    assert restarted.advance(key) == "ADVANCED"
+    assert restarted.advance(key) == "ROOM_QUEUED"
+    first, second = linked(scheduled)
+    assert (first.state, second.state, second.anchor_room_id) == (
+        "PARTIAL",
+        "QUEUED",
+        scheduled.commands[1].room_id,
+    )
+    attempt = start_simulated_browser(scheduled, second.run_id, 1)
+    browser = attempt.browser
+    if auth_required:
+        data = result_input(attempt, status="FAILED", error="AUTH_REQUIRED")
+        attempt.service.accept_result(data.reserved.attempt_id, data.pointer)
+    browser.h.now = max(browser.h.now, datetime.now(UTC))
+    browser.service.request_stop(attempt.active.browser_run_id)
+    browser.service.accept_closed(
+        attempt.active.browser_run_id, observe_stopped=lambda i: closed(browser, i)
+    )
+    if auth_required:
+        assert attempt.service.finalize_one_room_auth_refusal(data.reserved.attempt_id)
+    else:
+        browser.service.record_unusable_one_room_output(attempt.active.browser_run_id)
+    expected = "AUTH_REQUIRED" if auth_required else "PARTIAL"
+    assert restarted.advance(key) == restart(scheduled).advance(key) == expected
+    assert restarted.pending_for_stopped_profile(browser.h.profile) is None
+    status = accept(scheduled)
+    assert status.state == expected
+    assert status.next_ordinal == status.unresolved_rooms == (1 if auth_required else 2)
+    assert [child.state for child in linked(scheduled)] == ["PARTIAL", "FAILED"]
+
+
+def test_periodic_window_confirmed_empty_finishes_and_database_rejects_history_changes(scheduled):
+    plan, pointer = scheduled.new_plan(participants=(), offset_buckets=1)
+    status = accept(scheduled, plan=plan, pointer=pointer)
+    assert status.room_count == status.next_ordinal == 0 and status.state == "COMPLETED"
+    assert scheduled.service.advance(status.window_key) == "COMPLETED"
+    with (
+        pytest.raises(DBAPIError, match="KAKAO_PERIODIC_WINDOW_TRANSITION_INVALID"),
+        Session(scheduled.engine) as session,
+        session.begin(),
+    ):
+        session.execute(
+            update(Window)
+            .where(Window.window_key == status.window_key)
+            .values(
+                resource_version=2,
+                policy_sha256="sha256:" + "a" * 64,
+            )
+        )
+    assert scheduled.collection.service.next_pending_room() is None
+
+
+def test_periodic_window_cannot_advance_without_a_closed_room_and_uses_exact_indexes(scheduled):
+    status = accept(scheduled)
+    with (
+        pytest.raises(DBAPIError, match="KAKAO_PERIODIC_WINDOW_TRANSITION_INVALID"),
+        Session(scheduled.engine) as session,
+        session.begin(),
+    ):
+        session.execute(
+            update(Window)
+            .where(Window.window_key == status.window_key)
+            .values(
+                next_ordinal=1,
+                resource_version=2,
+            )
+        )
+    assert scheduled.service.advance(status.window_key) == "ROOM_QUEUED"
+    with scheduled.engine.begin() as connection:
+        connection.exec_driver_sql("SET LOCAL enable_seqscan = off")
+        active = (
+            connection.exec_driver_sql(
+                "EXPLAIN SELECT window_key FROM kakao_periodic_windows"
+                " WHERE source_binding_id=%s AND state = 'OPEN'",
+                (scheduled.binding_id,),
+            )
+            .scalars()
+            .all()
+        )
+        child = (
+            connection.exec_driver_sql(
+                "EXPLAIN SELECT run_id FROM kakao_periodic_room_runs"
+                " WHERE window_key=%s AND ordinal=0 AND recovery_number=0",
+                (status.window_key,),
+            )
+            .scalars()
+            .all()
+        )
+    assert any("uq_kakao_periodic_active_binding" in line for line in active)
+    assert any("kakao_periodic_room_runs_pkey" in line for line in child)
+
+
+def test_periodic_catalog_role_can_only_write_the_window_checkpoint(scheduled, catalog_role):
+    adapters = KakaoCapabilityService(
+        catalog_role,
+        artifacts=CatalogArtifactService(catalog_role, scheduled.artifacts.settings),
+        adapter_release_sha256=scheduled.collection.cap.service.adapter_sha256,
+    )
+    service = KakaoPeriodicWindowService(
+        catalog_role, collections=KakaoCollectionService(catalog_role, capabilities=adapters)
+    )
+    with catalog_role.connect() as connection:
+        assert catalog_runtime_privileges_ready(connection)
+    key = scheduled.plan.window_key
+    service.accept_published_plan(
+        scheduled.actor, binding_id=scheduled.binding_id, window_key=key, pointer=scheduled.pointer
+    )
+    assert service.advance(key) == "ROOM_QUEUED"
+    (child,) = linked(scheduled)
+    fixture = start_simulated_browser(scheduled, child.run_id, 0)
+    browser = fixture.browser
+    browser.service.request_stop(fixture.active.browser_run_id)
+    browser.service.accept_closed(
+        fixture.active.browser_run_id, observe_stopped=lambda i: closed(browser, i)
+    )
+    browser.service.record_unusable_one_room_output(fixture.active.browser_run_id)
+    assert service.advance(key) == "ADVANCED"
+    assert (
+        service.get_status(
+            scheduled.actor, binding_id=scheduled.binding_id, window_key=key
+        ).unresolved_rooms
+        == 1
+    )
+    for sql in (
+        "UPDATE app.kakao_periodic_windows SET plan_sha256 = plan_sha256 WHERE false",
+        "UPDATE app.kakao_periodic_windows SET recovery_number = recovery_number WHERE false",
+        "UPDATE app.kakao_periodic_room_runs SET ordinal = ordinal WHERE false",
+        "DELETE FROM app.kakao_periodic_windows WHERE false",
+    ):
+        with catalog_role.connect() as connection, pytest.raises(ProgrammingError) as error:
+            connection.exec_driver_sql(sql)
+        assert error.value.orig.sqlstate == "42501"

@@ -16,8 +16,8 @@ from .artifacts import CatalogArtifactService
 from .kakao_archive_authorization import KakaoArchiveError
 from .kakao_periodic_plan import PeriodicCollectionPlan
 
-_PLAN = "plan.json"
-_TYPE = "control_kakao_periodic_plan"
+PERIODIC_PLAN_MEMBER_NAME = "plan.json"
+PERIODIC_PLAN_ARTIFACT_TYPE = "control_kakao_periodic_plan"
 _MEDIA = "application/json"
 _MAX_PLAN_BYTES = 4 * 1024 * 1024
 _INVALID = "KAKAO_ARCHIVE_PERIODIC_PLAN_INVALID"
@@ -38,24 +38,32 @@ def publish_periodic_plan(
     with tempfile.TemporaryDirectory(
         prefix="kakao-periodic-plan.", dir=publisher.settings.staging_root
     ) as workspace:
-        path = Path(workspace) / _PLAN
+        path = Path(workspace) / PERIODIC_PLAN_MEMBER_NAME
         with path.open("xb") as stream:
             stream.write(raw)
         authorize()
         stored = publisher.publish_first_observation(
             members=(
                 ControlFileSetMember(
-                    _PLAN, path, plan.plan_sha256, len(raw), PERIODIC_PLAN_REF, _MEDIA
+                    PERIODIC_PLAN_MEMBER_NAME,
+                    path,
+                    plan.plan_sha256,
+                    len(raw),
+                    PERIODIC_PLAN_REF,
+                    _MEDIA,
                 ),
             ),
-            primary_file=_PLAN,
-            artifact_type=_TYPE,
+            primary_file=PERIODIC_PLAN_MEMBER_NAME,
+            artifact_type=PERIODIC_PLAN_ARTIFACT_TYPE,
             manifest_version="catalog-file-set/1.0",
             idempotency_key="kakao:periodic-plan:" + plan.window_key.removeprefix("sha256:"),
             source_commit=source_commit,
         )
     authorize()
-    if (stored.primary_file, stored.primary_sha256) != (_PLAN, plan.plan_sha256):
+    if (stored.primary_file, stored.primary_sha256) != (
+        PERIODIC_PLAN_MEMBER_NAME,
+        plan.plan_sha256,
+    ):
         raise KakaoArchiveError(_INVALID)
     return ArtifactMemberPointer(
         artifact_id=stored.artifact_id,
@@ -78,7 +86,7 @@ def read_periodic_plan(
     """Restore one exact revision; caller supplies current Catalog authorization."""
     authorize()
     if (pointer.member_path, pointer.schema_ref, pointer.media_type) != (
-        _PLAN,
+        PERIODIC_PLAN_MEMBER_NAME,
         PERIODIC_PLAN_REF,
         _MEDIA,
     ):

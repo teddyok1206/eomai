@@ -30,6 +30,7 @@ from .kakao_archive_authorization import (
     authorize_kakao_room_scope,
 )
 from .kakao_archive_commands import (
+    PERIODIC_ROOM_KEY_PREFIX,
     kakao_command_sha256,
     lock_kakao_intent,
     validate_kakao_idempotency_key,
@@ -39,6 +40,7 @@ from .kakao_capability_service import KakaoCapabilityService
 from .kakao_collection_attempt_models import KakaoCollectionAttemptRecord as Attempt
 from .kakao_collection_authorization import (
     authorize_kakao_collection_preparation,
+    collection_login_required,
     validate_kakao_collection_pins,
 )
 from .kakao_collection_browser_models import KakaoCollectionBrowserRecord as Browser
@@ -46,6 +48,13 @@ from .kakao_collection_models import KakaoCollectionRunRecord as Run
 from .kakao_collection_models import KakaoCollectionTaskRecord as Task
 
 _TERMINAL = frozenset({"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"})
+
+
+def _manual_key(value: str) -> str:
+    key = validate_kakao_idempotency_key(value)
+    if key.startswith(PERIODIC_ROOM_KEY_PREFIX):
+        raise KakaoArchiveError("KAKAO_ARCHIVE_REQUEST_INVALID")
+    return key
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,7 +200,7 @@ class KakaoCollectionService:
         expected_policy_revision_id: str,
         idempotency_key: str,
     ) -> KakaoCollectionStatus:
-        key = validate_kakao_idempotency_key(idempotency_key)
+        key = _manual_key(idempotency_key)
         binding_id, room_id = selection.source_binding_id, selection.room_id
         with self._sessions.begin() as session:
             owner, binding = self._write_scope(session, actor, binding_id, room_id, lock=False)
@@ -236,7 +245,7 @@ class KakaoCollectionService:
         self, actor: ActorContext, command: KakaoRoomCollectionCreate, *, idempotency_key: str
     ) -> AcceptedKakaoRoomCollection:
         command = KakaoRoomCollectionCreate.model_validate(command.model_dump(mode="json"))
-        key = validate_kakao_idempotency_key(idempotency_key)
+        key = _manual_key(idempotency_key)
         digest = kakao_command_sha256(command)
         with self._sessions.begin() as session:
             owner, binding = self._write_scope(
@@ -264,65 +273,79 @@ class KakaoCollectionService:
             raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_CAPABILITY_MISMATCH")
         with self._sessions.begin() as session:
             lock_kakao_intent(session, owner, "collection/" + command.source_binding_id, key)
-            owner, binding = self._write_scope(
+            _, binding = self._write_scope(
                 session, actor, command.source_binding_id, command.room_id, lock=True
             )
-            prior = self._prior(session, owner, command.source_binding_id, key)
-            if prior is not None:
-                if prior.request_sha256 != digest:
-                    raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
-                validate_kakao_collection_pins(session, prior)
-                return self._receipt(session, prior, replayed=True)
-            self._precondition(binding, command)
-            policy = session.get(
-                KakaoCollectionPolicyRevisionRecord, command.expected_policy_revision_id
-            )
-            if policy is None or policy.source_binding_id != command.source_binding_id:
-                raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_PIN_INVALID")
-            active = session.scalar(
-                select(Run.run_id)
-                .where(
-                    Run.source_binding_id == binding.source_binding_id, Run.state.not_in(_TERMINAL)
-                )
-                .limit(1)
-            )
-            if active is not None:
-                raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_ALREADY_PENDING")
-            now = datetime.now(UTC)
-            row = Run(
-                run_id="kakaorun_" + uuid4().hex,
+            return self.enqueue_authorized_room(session, binding, command, idempotency_key=key)
+
+    def enqueue_authorized_room(
+        self,
+        session: Session,
+        binding: KakaoChannelBindingRecord,
+        command: KakaoRoomCollectionCreate,
+        *,
+        idempotency_key: str,
+    ) -> AcceptedKakaoRoomCollection:
+        """Internal commit boundary after caller's binding lock, permission and evidence checks."""
+        key = validate_kakao_idempotency_key(idempotency_key)
+        owner = binding.owner_operator_id
+        if binding.source_binding_id != command.source_binding_id:
+            raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+        digest = kakao_command_sha256(command)
+        prior = self._prior(session, owner, binding.source_binding_id, key)
+        if prior is not None:
+            if prior.request_sha256 != digest:
+                raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
+            validate_kakao_collection_pins(session, prior)
+            return self._receipt(session, prior, replayed=True)
+        self._precondition(binding, command)
+        policy = session.get(
+            KakaoCollectionPolicyRevisionRecord, command.expected_policy_revision_id
+        )
+        if policy is None or policy.source_binding_id != command.source_binding_id:
+            raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_PIN_INVALID")
+        active = session.scalar(
+            select(Run.run_id)
+            .where(Run.source_binding_id == binding.source_binding_id, Run.state.not_in(_TERMINAL))
+            .limit(1)
+        )
+        if active is not None:
+            raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_ALREADY_PENDING")
+        now = datetime.now(UTC)
+        row = Run(
+            run_id="kakaorun_" + uuid4().hex,
+            owner_operator_id=owner,
+            source_binding_id=binding.source_binding_id,
+            anchor_room_id=command.room_id,
+            capability_revision_id=command.capability_revision_id,
+            policy_revision_id=policy.policy_revision_id,
+            policy_sha256=policy.sha256,
+            adapter_release_sha256=self.capabilities.adapter_sha256,
+            accepted_binding_version=binding.resource_version,
+            idempotency_key=key,
+            request_sha256=digest,
+            state="QUEUED",
+            stop_target=None,
+            resource_version=1,
+            created_at=now,
+            updated_at=now,
+        )
+        validate_kakao_collection_pins(session, row)
+        session.add(row)
+        session.flush()
+        session.add(
+            Task(
+                task_id="kakaotask_" + uuid4().hex,
+                run_id=row.run_id,
                 owner_operator_id=owner,
                 source_binding_id=binding.source_binding_id,
-                anchor_room_id=command.room_id,
-                capability_revision_id=command.capability_revision_id,
-                policy_revision_id=policy.policy_revision_id,
-                policy_sha256=policy.sha256,
-                adapter_release_sha256=accepted_capability.capability.adapter_release_sha256,
-                accepted_binding_version=binding.resource_version,
-                idempotency_key=key,
-                request_sha256=digest,
+                room_id=command.room_id,
+                ordinal=1,
                 state="QUEUED",
-                stop_target=None,
-                resource_version=1,
-                created_at=now,
-                updated_at=now,
             )
-            validate_kakao_collection_pins(session, row)
-            session.add(row)
-            session.flush()
-            session.add(
-                Task(
-                    task_id="kakaotask_" + uuid4().hex,
-                    run_id=row.run_id,
-                    owner_operator_id=owner,
-                    source_binding_id=binding.source_binding_id,
-                    room_id=command.room_id,
-                    ordinal=1,
-                    state="QUEUED",
-                )
-            )
-            session.flush()
-            return self._receipt(session, row, replayed=False)
+        )
+        session.flush()
+        return self._receipt(session, row, replayed=False)
 
     @staticmethod
     def _authorized_status_run(
@@ -360,27 +383,11 @@ class KakaoCollectionService:
     ) -> KakaoCollectionStatusView:
         with self._sessions.begin() as session:
             row = self._authorized_status_run(session, actor, binding, run_id)
-            needs_login = (
-                row.state == "FAILED"
-                and session.scalar(
-                    select(Attempt.attempt_id)
-                    .join(Task, Task.task_id == Attempt.task_id)
-                    .where(
-                        Task.run_id == row.run_id,
-                        Task.ordinal == 1,
-                        Task.room_id == row.anchor_room_id,
-                        Task.state == "FAILED",
-                        Attempt.state == "RESULT_ACCEPTED",
-                        Attempt.result_status == "FAILED",
-                        Attempt.error_code == "AUTH_REQUIRED",
-                    )
-                    .limit(1)
-                )
-                is not None
-            )
             return KakaoCollectionStatusView(
                 collection=self._status(row),
-                failure_reason="KAKAO_LOGIN_REQUIRED" if needs_login else None,
+                failure_reason="KAKAO_LOGIN_REQUIRED"
+                if collection_login_required(session, row)
+                else None,
             )
 
     def read_background_intent(self, run_id: str) -> StoredKakaoCollectionIntent:

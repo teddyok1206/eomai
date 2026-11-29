@@ -22,6 +22,7 @@ import eom_catalog_service.kakao_concept_models
 import eom_catalog_service.kakao_export_models
 import eom_catalog_service.kakao_manual_models
 import eom_catalog_service.kakao_packet_models
+import eom_catalog_service.kakao_periodic_models
 import eom_catalog_service.kakao_question_composition_models
 import eom_catalog_service.kakao_question_models
 import eom_catalog_service.kakao_report_batch_models

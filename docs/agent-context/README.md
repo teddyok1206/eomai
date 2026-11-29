@@ -17,6 +17,7 @@
 | KakaoTalk 대화·질문·학생별 PDF | [KakaoTalk 보관](kakao-archive.md) |
 | KakaoTalk 여러 학생의 기간별 보고서 초안·공유 슬롯 입력 | [KakaoTalk 보고서](kakao-reports.md) |
 | KakaoTalk 수집·MANUAL/AUTO 프로필 공유 | [KakaoTalk 수집](kakao-collection.md) |
+| KakaoTalk 전체 방 범위와 주기 실행 | [KakaoTalk 주기 수집](kakao-periodic.md) |
 | KakaoTalk 학생/조교 구분·기록 정보·개념 보강 출력 | [KakaoTalk 자료 출력](kakao-study-output.md) |
 | KakaoTalk 질문의 공유 슬롯·교과서 개념 추천 | [KakaoTalk 개념 추천](kakao-concepts.md) |
 | KakaoTalk 개념·설명·붙여넣은 참고 이미지, 저장본과 PDF | [KakaoTalk 설명 편집](kakao-study-editing.md) |

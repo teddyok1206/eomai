@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 
+PERIODIC_ROOM_KEY_PREFIX = "kakao:periodic-room:"
+
 
 def validate_kakao_idempotency_key(value: str) -> str:
     if not isinstance(value, str) or re.fullmatch(r"[!-~]{16,128}", value) is None:

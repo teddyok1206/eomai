@@ -347,6 +347,32 @@
       ]
     },
     {
+      "id": "kakao-periodic",
+      "note": "kakao-periodic.md",
+      "keywords": ["KakaoTalk", "전체 방", "목록 범위", "정기 수집", "inventory", "periodic", "window"],
+      "source_paths": [
+        "services/kakao_archive_collector/eom_kakao_archive_collector/room_list_observation.py",
+        "services/kakao_archive_collector/eom_kakao_archive_collector/room_list_probe.py",
+        "schemas/kakao-archive/periodic-plan-v1.schema.json",
+        "services/catalog_service/eom_catalog_service/kakao_periodic_plan.py",
+        "services/catalog_service/eom_catalog_service/kakao_periodic_publication.py",
+        "services/catalog_service/eom_catalog_service/kakao_periodic_models.py",
+        "services/catalog_service/eom_catalog_service/kakao_periodic_window_service.py",
+        "services/catalog_service/eom_catalog_service/kakao_collection_continuation.py"
+      ],
+      "test_paths": [
+        "tests/unit/test_kakao_periodic_plan.py",
+        "tests/unit/test_kakao_room_list_observation.py",
+        "tests/unit/test_kakao_room_list_probe.py",
+        "tests/integration/test_kakao_periodic_publication.py",
+        "tests/integration/test_kakao_periodic_window_storage.py"
+      ],
+      "reference_paths": [
+        "docs/architecture/KAKAO_COLLECTION_EXECUTION_BOUNDARY.md",
+        "docs/operations/KAKAO_ARCHIVE_IMPLEMENTATION_CHECKPOINT.md"
+      ]
+    },
+    {
       "id": "kakao-archive",
       "note": "kakao-archive.md",
       "keywords": ["KakaoTalk", "카카오", "학생 질문", "CSV", "질문집 PDF", "비공개 대화", "packet", "학생별 PDF 다운로드", "Q&A", "학생 등록", "학교", "연락처"],

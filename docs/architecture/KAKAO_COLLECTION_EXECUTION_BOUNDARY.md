@@ -64,6 +64,32 @@ Artifact logical/revision은 별도다. 활성 창 저장소는 그 pointer와 �
 10,000 commands이며 byte 크기에도 제한을 둔다. 파일을 한 번 해석하고 cursor lookup은
 O(1)이다. 별도 파일 index나 실행 queue 없이 기존 run/task의 실제 결과를 재사용한다.
 
+### 계획에서 방별 수집으로 이어가기
+
+- Catalog는 `window_key`당 immutable 계획 포인터와 cursor만 갖는 window를 채택한다.
+  binding당 활성 window는 하나다. 빈 검증 목록은 방을 열지 않고 완료한다. 브라우저
+  로스터 숫자나 임의 계획 bytes를 받아주는 공개 경로는 없다.
+- 방의 실제 명령·outcome은 기존 `kakao_collection_runs/tasks/attempts`를 정본으로 둔다.
+  `(window, 순번, 인증 회차) → 기존 run`의 작은 관계만 추가한다. 현재 순번 조회는 PK로,
+  방별 이력은 같은 접두 범위로 찾는다. 하나의 run을 둘 이상의 window에 붙일 수 없다.
+  완료 계산은 매 tick 전체 목록을 조회하지 않는다.
+- 계획과 해당 방 capability의 SHA·schema·lifecycle 및 현재 owner 권한을 검증한다. NAS
+  바이트 해석은 transaction 밖에서 하고, 쓰기 때 owner→binding→window의 현재 pin과
+  cursor를 다시 비교한다. 바뀐 정책·다른 adapter는 이전 계획을 재해석하지 않는다.
+- 같은 binding lock을 사용하는 기존 방별 admission을 재사용한다. run/task와 window의
+  연결을 같은 DB transaction으로 저장하며 scheduler가 브라우저를 직접 띄우지 않는다.
+  실제 수집/종료를 기다린 결과로만 cursor를 전진시킨다. timeout이나 재시작, 중복 tick은
+  기존 run을 다시 만들지 않는다. 기존 공개 수동 요청에서는 내부 periodic key를 사용하지
+  않는다. 작업 소비자는 기존 profile lock·채널·소스 검사와 쓰기 금지를 계속 지킨다.
+- 브라우저 종료가 확인된 카카오 인증 거절만 `AUTH_REQUIRED`로 보존한다. 기존 실패 run은
+  다시 열지 않는다. 향후 재개는 현재 owner의 명시적 의도와 해당 채널·프로필의 새 인증
+  증거를 얻어, 동일 방의 다음 회차로 넘어가야 한다. Linux·Studio 로그인만으로 카카오
+  재인증을 대신하지 않는다. 이 증거 없이는 자동으로 새 시도를 만들지 않는다.
+- 테이블 수명주기는 ADD-only migration이다. 운영 롤백은 기능 조립을 끄고 이전 읽기
+  경로로 되돌린다. 저장 이력이 있으면 migration downgrade로 없애지 않는다. 단일 표에
+  room status와 run 결과를 복제하거나 완료 때 과거 run 전부를 다시 세는 방식 대신 위
+  연결과 O(1) 진행을 사용한다. 실제 timer 및 전체 목록의 채택은 각각 별도 통과 조건이다.
+
 ### 실제 목록의 제한된 관측
 
 초기 실방 검증에서만 승인된 MANUAL 프로필·정확한 채널 목록·UTC 종료 시각을 pin한

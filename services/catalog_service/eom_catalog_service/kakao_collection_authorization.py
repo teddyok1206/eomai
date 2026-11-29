@@ -10,8 +10,10 @@ from .kakao_archive_authorization import KakaoArchiveError, authorize_kakao_curr
 from .kakao_archive_commands import lock_kakao_intent
 from .kakao_archive_models import KakaoChannelBindingRecord, KakaoCollectionPolicyRevisionRecord
 from .kakao_capability_models import KakaoCapabilityAcceptanceRecord
+from .kakao_collection_attempt_models import KakaoCollectionAttemptRecord as Attempt
 from .kakao_collection_browser_models import KakaoCollectionBrowserRecord
 from .kakao_collection_models import KakaoCollectionRunRecord
+from .kakao_collection_models import KakaoCollectionTaskRecord as Task
 from .kakao_manual_models import KakaoProfileRuntimeRecord
 from .kakao_room_models import KakaoRoomRecord
 from .kakao_source_pointers import resolve_pinned_kakao_json_member
@@ -64,20 +66,22 @@ def lock_kakao_collection_browser(
     return row, profile, run
 
 
-def validate_kakao_collection_pins(
-    session: Session, row: KakaoCollectionRunRecord
+def read_kakao_collection_capability_pin(
+    session: Session,
+    *,
+    owner: str,
+    binding_id: str,
+    room_id: str,
+    capability_revision_id: str,
+    adapter_sha256: str,
 ) -> ArtifactMemberPointer:
-    capability = session.get(KakaoCapabilityAcceptanceRecord, row.capability_revision_id)
-    policy = session.get(KakaoCollectionPolicyRevisionRecord, row.policy_revision_id)
+    capability = session.get(KakaoCapabilityAcceptanceRecord, capability_revision_id)
     if (
         capability is None
-        or capability.owner_operator_id != row.owner_operator_id
-        or capability.source_binding_id != row.source_binding_id
-        or capability.room_id != row.anchor_room_id
-        or capability.adapter_release_sha256 != row.adapter_release_sha256
-        or policy is None
-        or policy.source_binding_id != row.source_binding_id
-        or policy.sha256 != row.policy_sha256
+        or capability.owner_operator_id != owner
+        or capability.source_binding_id != binding_id
+        or capability.room_id != room_id
+        or capability.adapter_release_sha256 != adapter_sha256
     ):
         raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_PIN_INVALID")
     return resolve_pinned_kakao_json_member(
@@ -87,6 +91,48 @@ def validate_kakao_collection_pins(
         member_path="verification.json",
         sha256=capability.manifest_sha256,
         permitted_schemas=CAPABILITY_VERIFICATION_REFS,
+    )
+
+
+def validate_kakao_collection_pins(
+    session: Session, row: KakaoCollectionRunRecord
+) -> ArtifactMemberPointer:
+    policy = session.get(KakaoCollectionPolicyRevisionRecord, row.policy_revision_id)
+    if policy is None or (policy.source_binding_id, policy.sha256) != (
+        row.source_binding_id,
+        row.policy_sha256,
+    ):
+        raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_PIN_INVALID")
+    return read_kakao_collection_capability_pin(
+        session,
+        owner=row.owner_operator_id,
+        binding_id=row.source_binding_id,
+        room_id=row.anchor_room_id,
+        capability_revision_id=row.capability_revision_id,
+        adapter_sha256=row.adapter_release_sha256,
+    )
+
+
+def collection_login_required(session: Session, row: KakaoCollectionRunRecord) -> bool:
+    """A terminal, accepted browser refusal, never an inference from a wait or exit."""
+    return (
+        row.state == "FAILED"
+        and row.current_browser_run_id is None
+        and session.scalar(
+            select(Attempt.attempt_id)
+            .join(Task, Task.task_id == Attempt.task_id)
+            .where(
+                Task.run_id == row.run_id,
+                Task.ordinal == 1,
+                Task.room_id == row.anchor_room_id,
+                Task.state == "FAILED",
+                Attempt.state == "RESULT_ACCEPTED",
+                Attempt.result_status == "FAILED",
+                Attempt.error_code == "AUTH_REQUIRED",
+            )
+            .limit(1)
+        )
+        is not None
     )
 
 

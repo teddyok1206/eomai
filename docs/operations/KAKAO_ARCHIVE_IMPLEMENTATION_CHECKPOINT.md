@@ -1,5 +1,20 @@
 # KakaoTalk 구현 체크포인트
 
+## 주기 계획의 방별 실행·중단 복구 — 2026-11-29 UTC, 소스 브랜치
+
+- 0106 이행에 작은 실행창 cursor와 기존 room run으로의 immutable 연결을 추가했다.
+  현재 owner·채널 증거·정책·adapter·계획 포인터가 일치할 때만 방을 시작한다. 기존
+  Catalog `PERIODIC` 조립이 같은 프로필 STOPPED·room queue idle인 경우만 창을 선택한다.
+  작업을 별도 browser나 source owner에 넘기지 않는다. 기존 운영 `ONE_ROOM`은 그대로다.
+- 격리 PostgreSQL에서 동시 접수·진행, 예약과 연결 사이 중단, 일반 방 실행과의 경합,
+  권한 철회, 실제 owner 경로의 두 합성 방 순차 처리와 인증 거절을 확인했다. 결과는 기존
+  방의 실제 종료 후에만 소비한다. 부분/실패를 성공으로 바꾸지 않으며 완료 방은 다시 큐에
+  넣지 않는다. 제한된 Catalog 역할에 진행 컬럼 외의 기존 계획 변경·삭제 권한은 없다.
+- 0106은 임시 DB에서 왕복 확인했으며 운영 스키마, Caddy, Kakao 프로필, GPU/QUERY,
+  실사용 자료는 변경하지 않았다. 릴리스 operator successor와 전체 방 증거 intake,
+  반복 due tick/활성화와 카카오 재인증 후 재개는 아직 남아 있다. 실제 카카오 계정 접근이나
+  주기 실행을 검증했다고 보지 않는다.
+
 ## 전체 방 목록 관측과 범위 대조 — 2026-11-29 UTC
 
 - 실제 한 방의 사진·질문·학생 PDF는 [운영 실증](KAKAO_REPORT_WORKER_EPOCH_RELEASE.md)에서

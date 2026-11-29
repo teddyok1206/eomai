@@ -10,6 +10,31 @@ from eom_catalog_service.kakao_collection_attempt_service import UnusableKakaoOp
 from eom_catalog_service.kakao_collection_service import PendingKakaoRoomRun
 
 
+def test_existing_owner_only_enqueues_from_periodic_when_the_room_queue_is_idle():
+    owner = Mock()
+    owner.browsers.profile_id = "installed-profile"
+    owner.collections.next_pending_room.side_effect = [
+        None,
+        PendingKakaoRoomRun("child", None, None),
+    ]
+    owner.start_registered_room.return_value = SimpleNamespace(
+        space_key="space",
+        room=("channel", "room"),
+        navigation="LIST",
+        attempt=SimpleNamespace(attempt_id="attempt"),
+    )
+    periodic = Mock()
+    periodic.pending_for_stopped_profile.return_value = "window"
+    periodic.advance.return_value = "ROOM_QUEUED"
+    continuation = module.KakaoCollectionContinuation(owner, periodic=periodic)
+    assert continuation.advance_once() == "QUEUED"
+    owner.start_registered_room.assert_not_called()
+    assert continuation.advance_once() == "DISPATCHED"
+    periodic.pending_for_stopped_profile.assert_called_once_with("installed-profile")
+    periodic.advance.assert_called_once_with("window")
+    owner.start_registered_room.assert_called_once_with("child")
+
+
 def test_restart_restores_same_pending_attempt_and_does_not_relaunch(monkeypatch):
     owner = Mock()
     owner.collections.next_pending_room.return_value = PendingKakaoRoomRun(

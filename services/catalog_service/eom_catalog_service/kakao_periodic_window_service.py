@@ -1,0 +1,447 @@
+"""Catalog owner of a periodic cursor over ordinary, independently fenced room runs."""
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Literal, cast
+
+from eom_catalog_contracts.kakao_collection import KakaoRoomCollectionCreate
+from eom_catalog_contracts.kakao_periodic import PERIODIC_PLAN_REF
+from eom_catalog_contracts.kakao_room_intake import MANUAL_ROOM_EVIDENCE_REFS
+from eom_operator_identity import ActorContext, PermissionKey
+from eom_orchestrator.database import build_session_factory
+from eom_protocol.artifact_members import ArtifactMemberPointer
+from sqlalchemy import Engine, literal_column, select
+from sqlalchemy.orm import Session
+
+from .kakao_archive_authorization import (
+    KakaoArchiveError,
+    authorize_kakao_actor,
+    authorize_kakao_current_operator,
+    read_owned_kakao_room_scope,
+)
+from .kakao_archive_commands import kakao_command_sha256
+from .kakao_archive_models import KakaoChannelBindingRecord as Binding
+from .kakao_archive_models import KakaoCollectionPolicyRevisionRecord as Policy
+from .kakao_collection_authorization import (
+    collection_login_required,
+    read_kakao_collection_capability_pin,
+)
+from .kakao_collection_models import KakaoCollectionRunRecord as Run
+from .kakao_collection_service import KakaoCollectionService
+from .kakao_manual_models import KakaoProfileRuntimeRecord as Profile
+from .kakao_periodic_models import KakaoPeriodicRoomRunRecord as Link
+from .kakao_periodic_models import KakaoPeriodicWindowRecord as Window
+from .kakao_periodic_plan import PeriodicCheckpoint, PeriodicCollectionPlan
+from .kakao_periodic_publication import (
+    PERIODIC_PLAN_ARTIFACT_TYPE,
+    PERIODIC_PLAN_MEMBER_NAME,
+    read_periodic_plan,
+)
+from .kakao_room_intake_models import KakaoManualChannelPinRecord as ChannelPin
+from .kakao_source_pointers import (
+    resolve_pinned_kakao_json_member,
+    validate_source_pointer_metadata_batch,
+)
+
+type WindowState = Literal["OPEN", "AUTH_REQUIRED", "COMPLETED", "PARTIAL"]
+type WindowProgress = Literal[
+    "ROOM_QUEUED", "ADVANCED", "WAITING", "AUTH_REQUIRED", "COMPLETED", "PARTIAL"
+]
+_ACTIVE = ("OPEN", "AUTH_REQUIRED")
+_INVALID = "KAKAO_ARCHIVE_PERIODIC_WINDOW_INVALID"
+_PENDING_ROOM = "KAKAO_ARCHIVE_COLLECTION_ALREADY_PENDING"
+
+
+@dataclass(frozen=True, slots=True)
+class PeriodicWindowStatus:
+    window_key: str
+    state: WindowState
+    next_ordinal: int
+    room_count: int
+    unresolved_rooms: int
+    resource_version: int
+
+
+def _status(row: Window) -> PeriodicWindowStatus:
+    return PeriodicWindowStatus(
+        row.window_key,
+        cast(WindowState, row.state),
+        row.next_ordinal,
+        row.room_count,
+        row.unresolved_rooms,
+        row.resource_version,
+    )
+
+
+def _pointer(row: Window) -> ArtifactMemberPointer:
+    return ArtifactMemberPointer(
+        artifact_id=row.plan_artifact_id,
+        artifact_revision_id=row.plan_artifact_revision_id,
+        member_path=PERIODIC_PLAN_MEMBER_NAME,
+        schema_ref=PERIODIC_PLAN_REF,
+        media_type="application/json",
+        sha256=row.plan_sha256,
+    )
+
+
+def _binding(session: Session, owner: str, binding_id: str, *, lock: bool) -> Binding:
+    query = select(Binding).where(
+        Binding.source_binding_id == binding_id, Binding.owner_operator_id == owner
+    )
+    binding = session.scalar(query.with_for_update() if lock else query)
+    if binding is None:
+        raise KakaoArchiveError("KAKAO_ARCHIVE_RESOURCE_NOT_FOUND")
+    if binding.state == "RETIRED":
+        raise KakaoArchiveError("KAKAO_ARCHIVE_BINDING_RETIRED")
+    return binding
+
+
+def _validate_pins(
+    session: Session,
+    binding: Binding,
+    plan: PeriodicCollectionPlan,
+    pointer: ArtifactMemberPointer,
+) -> None:
+    policy = session.get(Policy, plan.spec.policy_revision_id)
+    if (
+        (binding.source_binding_id, binding.current_policy_revision_id)
+        != (plan.spec.source_binding_id, plan.spec.policy_revision_id)
+        or policy is None
+        or (policy.source_binding_id, policy.sha256)
+        != (binding.source_binding_id, plan.spec.policy_sha256)
+        or (plan.rooms and plan.rooms[0].expected_binding_version != binding.resource_version)
+        or pointer.sha256 != plan.plan_sha256
+    ):
+        raise KakaoArchiveError("KAKAO_ARCHIVE_PERIODIC_PLAN_STALE")
+    channel = session.get(ChannelPin, binding.source_binding_id)
+    if channel is None or channel.owner_operator_id != binding.owner_operator_id:
+        raise KakaoArchiveError("KAKAO_ARCHIVE_PERIODIC_CHANNEL_UNVERIFIED")
+    resolve_pinned_kakao_json_member(
+        session,
+        artifact_id=channel.evidence_artifact_id,
+        revision_id=channel.evidence_artifact_revision_id,
+        member_path="proof.json",
+        sha256=channel.evidence_sha256,
+        permitted_schemas=MANUAL_ROOM_EVIDENCE_REFS,
+    )
+    verified = validate_source_pointer_metadata_batch(session, (pointer, plan.spec.inventory))
+    logical, _ = verified[(pointer.artifact_id, pointer.artifact_revision_id)]
+    if logical.artifact_type != PERIODIC_PLAN_ARTIFACT_TYPE:
+        raise KakaoArchiveError(_INVALID)
+
+
+def _current_run(session: Session, row: Window) -> Run | None:
+    return session.scalar(
+        select(Run)
+        .join(Link, Link.run_id == Run.run_id)
+        .where(
+            Link.window_key == row.window_key,
+            Link.ordinal == row.next_ordinal,
+            Link.recovery_number == row.recovery_number,
+        )
+    )
+
+
+class KakaoPeriodicWindowService:
+    def __init__(self, engine: Engine, *, collections: KakaoCollectionService) -> None:
+        self._sessions = build_session_factory(engine)
+        self._collections = collections
+        self._adapter = collections.capabilities.adapter_sha256
+        self._artifacts = collections.capabilities.artifacts
+        # Cache the one immutable decoded plan. Reauthorize its exact pins before every effect.
+        self._loaded: tuple[ArtifactMemberPointer, PeriodicCollectionPlan] | None = None
+
+    @staticmethod
+    def _operator(session: Session, actor: ActorContext, binding_id: str, *, lock: bool) -> Binding:
+        now = datetime.now(UTC)
+        owner = authorize_kakao_actor(
+            session, actor, PermissionKey.KAKAO_ARCHIVE_COLLECT, now=now, admin_only=True
+        )
+        authorize_kakao_actor(session, actor, PermissionKey.KAKAO_ARCHIVE_READ, now=now)
+        return _binding(session, owner, binding_id, lock=lock)
+
+    def _owner(self, session: Session, row: Window, *, lock: bool) -> Binding:
+        for permission in (PermissionKey.KAKAO_ARCHIVE_COLLECT, PermissionKey.KAKAO_ARCHIVE_READ):
+            authorize_kakao_current_operator(
+                session, operator_id=row.owner_operator_id, permission=permission, admin_only=True
+            )
+        binding = _binding(session, row.owner_operator_id, row.source_binding_id, lock=lock)
+        if (binding.current_policy_revision_id, self._adapter) != (
+            row.policy_revision_id,
+            row.adapter_release_sha256,
+        ):
+            raise KakaoArchiveError("KAKAO_ARCHIVE_PERIODIC_PLAN_STALE")
+        return binding
+
+    def accept_published_plan(
+        self,
+        actor: ActorContext,
+        *,
+        binding_id: str,
+        window_key: str,
+        pointer: ArtifactMemberPointer,
+    ) -> PeriodicWindowStatus:
+        """Internal only: take a verified inventory owner's published plan, without dispatching."""
+
+        def authorize() -> None:
+            with self._sessions.begin() as session:
+                self._operator(session, actor, binding_id, lock=False)
+
+        plan = read_periodic_plan(
+            pointer,
+            expected_binding_id=binding_id,
+            expected_window_key=window_key,
+            artifacts=self._artifacts,
+            authorize=authorize,
+        )
+        with self._sessions.begin() as session:
+            binding = self._operator(session, actor, binding_id, lock=True)
+            current = session.get(Window, window_key)
+            if current is not None:
+                if (current.source_binding_id, current.owner_operator_id, _pointer(current)) != (
+                    binding_id,
+                    binding.owner_operator_id,
+                    pointer,
+                ):
+                    raise KakaoArchiveError("KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT")
+                return _status(current)
+            _validate_pins(session, binding, plan, pointer)
+            if (
+                session.scalar(
+                    select(Window.window_key)
+                    .where(Window.source_binding_id == binding_id, Window.state.in_(_ACTIVE))
+                    .limit(1)
+                )
+                is not None
+            ):
+                raise KakaoArchiveError("KAKAO_ARCHIVE_PERIODIC_WINDOW_ALREADY_OPEN")
+            now = datetime.now(UTC)
+            row = Window(
+                window_key=window_key,
+                owner_operator_id=binding.owner_operator_id,
+                source_binding_id=binding_id,
+                policy_revision_id=plan.spec.policy_revision_id,
+                policy_sha256=plan.spec.policy_sha256,
+                adapter_release_sha256=self._adapter,
+                plan_artifact_id=pointer.artifact_id,
+                plan_artifact_revision_id=pointer.artifact_revision_id,
+                plan_sha256=pointer.sha256,
+                room_count=len(plan.rooms),
+                next_ordinal=0,
+                unresolved_rooms=0,
+                recovery_number=0,
+                state="OPEN" if plan.rooms else "COMPLETED",
+                resource_version=1,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(row)
+            session.flush()
+            return _status(row)
+
+    def get_status(
+        self, actor: ActorContext, *, binding_id: str, window_key: str
+    ) -> PeriodicWindowStatus:
+        with self._sessions.begin() as session:
+            binding = self._operator(session, actor, binding_id, lock=False)
+            row = session.get(Window, window_key)
+            if row is None or (row.source_binding_id, row.owner_operator_id) != (
+                binding_id,
+                binding.owner_operator_id,
+            ):
+                raise KakaoArchiveError("KAKAO_ARCHIVE_RESOURCE_NOT_FOUND")
+            return _status(row)
+
+    def pending_for_stopped_profile(self, profile_id: str) -> str | None:
+        """One indexed active window for the installed profile, never a browser claim."""
+        with self._sessions.begin() as session:
+            return session.scalar(
+                select(Window.window_key)
+                .join(Profile, Profile.source_binding_id == Window.source_binding_id)
+                .join(Binding, Binding.source_binding_id == Window.source_binding_id)
+                .where(
+                    Profile.profile_id == profile_id,
+                    Profile.mode == "STOPPED",
+                    Profile.owner_operator_id == Window.owner_operator_id,
+                    Binding.state != "RETIRED",
+                    Binding.current_policy_revision_id == Window.policy_revision_id,
+                    Window.adapter_release_sha256 == self._adapter,
+                    # Keep the predicate visible to PostgreSQL's generic prepared plan.
+                    Window.state == literal_column("'OPEN'"),
+                )
+                .limit(1)
+            )
+
+    def _plan(self, row: Window) -> PeriodicCollectionPlan:
+        pointer = _pointer(row)
+        cached = self._loaded
+        if cached is not None and cached[0] == pointer:
+            plan = cached[1]
+        else:
+
+            def authorize() -> None:
+                with self._sessions.begin() as session:
+                    self._owner(session, row, lock=False)
+
+            plan = read_periodic_plan(
+                pointer,
+                expected_binding_id=row.source_binding_id,
+                expected_window_key=row.window_key,
+                artifacts=self._artifacts,
+                authorize=authorize,
+            )
+            self._loaded = pointer, plan
+        if (
+            plan.window_key,
+            plan.spec.source_binding_id,
+            plan.spec.policy_revision_id,
+            plan.spec.policy_sha256,
+            len(plan.rooms),
+        ) != (
+            row.window_key,
+            row.source_binding_id,
+            row.policy_revision_id,
+            row.policy_sha256,
+            row.room_count,
+        ):
+            raise KakaoArchiveError(_INVALID)
+        return plan
+
+    def _capability_pin(
+        self, session: Session, row: Window, command: KakaoRoomCollectionCreate
+    ) -> ArtifactMemberPointer:
+        read_owned_kakao_room_scope(
+            session, row.owner_operator_id, row.source_binding_id, command.room_id, lock=False
+        )
+        return read_kakao_collection_capability_pin(
+            session,
+            owner=row.owner_operator_id,
+            binding_id=row.source_binding_id,
+            room_id=command.room_id,
+            capability_revision_id=command.capability_revision_id,
+            adapter_sha256=self._adapter,
+        )
+
+    def advance(self, window_key: str) -> WindowProgress:
+        """Perform at most one durable change, with no browser or storage effect in the lock."""
+        with self._sessions.begin() as session:
+            seed = session.get(Window, window_key)
+            if seed is None:
+                raise KakaoArchiveError("KAKAO_ARCHIVE_RESOURCE_NOT_FOUND")
+            self._owner(session, seed, lock=False)
+            if seed.state != "OPEN":
+                return cast(WindowProgress, seed.state)
+            child = _current_run(session, seed)
+            if child is not None and (child.state not in _FINISHED or child.current_browser_run_id):
+                return "WAITING"
+
+        plan = self._plan(seed)
+        command = plan.rooms[seed.next_ordinal]
+        pin = None
+        if child is None:
+            with self._sessions.begin() as session:
+                self._owner(session, seed, lock=False)
+                pin = self._capability_pin(session, seed, command)
+            evidence = self._collections.capabilities.read_pinned_manual_room(
+                pin,
+                binding=seed.source_binding_id,
+                room=command.room_id,
+                revision=command.capability_revision_id,
+            )
+            if (
+                evidence.proof.owner_operator_id != seed.owner_operator_id
+                or evidence.capability.visible_scope_ids != ("MANUAL_SELECTED_ROOM",)
+            ):
+                raise KakaoArchiveError(_INVALID)
+
+        with self._sessions.begin() as session:
+            binding = self._owner(session, seed, lock=True)
+            row = session.scalar(
+                select(Window).where(Window.window_key == window_key).with_for_update()
+            )
+            assert row is not None  # Accepted rows cannot be deleted.
+            if (row.resource_version, row.state) != (seed.resource_version, "OPEN"):
+                return "WAITING"
+            _validate_pins(session, binding, plan, _pointer(row))
+            key = plan.room_key(row.next_ordinal, recovery_number=row.recovery_number)
+            run = _current_run(session, row)
+            if run is not None:
+                return self._observe(session, row, plan, command, key, run)
+            if pin is None or self._capability_pin(session, row, command) != pin:
+                raise KakaoArchiveError(_INVALID)
+            try:
+                receipt = self._collections.enqueue_authorized_room(
+                    session, binding, command, idempotency_key=key
+                )
+            except KakaoArchiveError as error:
+                if error.code == _PENDING_ROOM:
+                    return "WAITING"
+                raise
+            if receipt.replayed:
+                # The link and the actual intent always commit together.
+                raise KakaoArchiveError(_INVALID)
+            session.add(
+                Link(
+                    window_key=window_key,
+                    ordinal=row.next_ordinal,
+                    recovery_number=row.recovery_number,
+                    owner_operator_id=row.owner_operator_id,
+                    source_binding_id=row.source_binding_id,
+                    run_id=receipt.run_id,
+                )
+            )
+            session.flush()
+            return "ROOM_QUEUED"
+
+    @staticmethod
+    def _observe(
+        session: Session,
+        row: Window,
+        plan: PeriodicCollectionPlan,
+        command: KakaoRoomCollectionCreate,
+        key: str,
+        run: Run,
+    ) -> WindowProgress:
+        if (run.idempotency_key, run.request_sha256, run.adapter_release_sha256) != (
+            key,
+            kakao_command_sha256(command),
+            row.adapter_release_sha256,
+        ):
+            raise KakaoArchiveError(_INVALID)
+        if run.state not in _FINISHED or run.current_browser_run_id:
+            return "WAITING"
+        if collection_login_required(session, run):
+            row.state = "AUTH_REQUIRED"
+            progress: WindowProgress = "AUTH_REQUIRED"
+        else:
+            outcome = _FINISHED[run.state]
+            checkpoint = PeriodicCheckpoint(
+                plan.plan_sha256, row.next_ordinal, row.unresolved_rooms
+            )
+            following = checkpoint.observe(
+                plan,
+                ordinal=row.next_ordinal,
+                key=key,
+                outcome=outcome,
+                recovery_number=row.recovery_number,
+            )
+            row.next_ordinal, row.unresolved_rooms = (
+                following.next_ordinal,
+                following.unresolved_rooms,
+            )
+            if row.next_ordinal < row.room_count:
+                progress = "ADVANCED"
+            else:
+                row.state = progress = "PARTIAL" if row.unresolved_rooms else "COMPLETED"
+        row.resource_version += 1
+        row.updated_at = datetime.now(UTC)
+        session.flush()
+        return progress
+
+
+_FINISHED: dict[str, Literal["COMPLETED", "PARTIAL", "FAILED"]] = {
+    "COMPLETED": "COMPLETED",
+    "PARTIAL": "PARTIAL",
+    "FAILED": "FAILED",
+    "CANCELLED": "FAILED",
+}
