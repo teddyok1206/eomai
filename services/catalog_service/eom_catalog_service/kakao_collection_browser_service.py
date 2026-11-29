@@ -27,14 +27,19 @@ from sqlalchemy.orm import Session
 from .kakao_archive_authorization import KakaoArchiveError
 from .kakao_collection_attempt_models import KakaoCollectionAttemptRecord as Attempt
 from .kakao_collection_authorization import (
+    AutoBrowserOwner,
     authorize_kakao_collection_preparation,
+    lock_kakao_auto_browser,
     lock_kakao_collection_browser,
     lock_kakao_collection_profile_gate,
+    require_kakao_auto_browser_owner,
 )
 from .kakao_collection_browser_models import KakaoCollectionBrowserRecord as Browser
 from .kakao_collection_models import KakaoCollectionRunRecord as Run
 from .kakao_collection_models import KakaoCollectionTaskRecord as Task
 from .kakao_manual_models import KakaoProfileRuntimeRecord as Profile
+from .kakao_roster_run_authorization import authorize_kakao_roster_preparation
+from .kakao_roster_run_models import KakaoRosterRunRecord as Roster
 
 _TERMINAL = frozenset({"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"})
 _PINS = ("profile_id", "browser_run_id", "fence_epoch", "command_sha256", "dispatch_boot_id")
@@ -43,6 +48,7 @@ _PINS = ("profile_id", "browser_run_id", "fence_epoch", "command_sha256", "dispa
 def _intent(row: Browser) -> Intent:
     return Intent.model_validate(
         {name: getattr(row, name) for name in Intent.model_fields if name != "schema_version"}
+        | {"run_id": row.run_id or row.roster_run_id}
     )
 
 
@@ -84,13 +90,18 @@ class KakaoCollectionBrowserService:
         if not timedelta(0) <= self._now() - observed <= timedelta(seconds=5):
             raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_OBSERVATION_STALE")
 
-    def _authorize(self, session: Session, run: Run) -> None:
-        authorize_kakao_collection_preparation(
-            session, run, adapter_release_sha256=self.adapter_sha256
-        )
+    def _authorize(self, session: Session, run: AutoBrowserOwner) -> None:
+        if isinstance(run, Roster):
+            authorize_kakao_roster_preparation(
+                session, run, adapter_release_sha256=self.adapter_sha256
+            )
+        else:
+            authorize_kakao_collection_preparation(
+                session, run, adapter_release_sha256=self.adapter_sha256
+            )
 
     @staticmethod
-    def _binding_gate(session: Session, run: Run) -> None:
+    def _binding_gate(session: Session, run: AutoBrowserOwner) -> None:
         lock_kakao_collection_profile_gate(session, run)
 
     def _profile(self, session: Session) -> Profile:
@@ -99,17 +110,15 @@ class KakaoCollectionBrowserService:
             raise KakaoArchiveError("KAKAO_ARCHIVE_REMOTE_PROFILE_UNAVAILABLE")
         return row
 
-    def _locked(self, session: Session, browser: str) -> tuple[Browser, Profile, Run]:
-        row, profile, run = lock_kakao_collection_browser(
-            session, browser, profile_id=self.profile_id
-        )
+    def _locked(self, session: Session, browser: str) -> tuple[Browser, Profile, AutoBrowserOwner]:
+        row, profile, run = lock_kakao_auto_browser(session, browser, profile_id=self.profile_id)
         if (
             profile.current_lease_id is not None
             or profile.current_collection_browser_run_id != browser
             or profile.fence_epoch != row.fence_epoch
             or profile.owner_operator_id != row.owner_operator_id
             or profile.source_binding_id != row.source_binding_id
-            or run.current_browser_run_id != browser
+            or (isinstance(run, Run) and run.current_browser_run_id != browser)
         ):
             raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_FENCE_STALE")
         return row, profile, run
@@ -138,16 +147,28 @@ class KakaoCollectionBrowserService:
     def reserve_browser(
         self, run_id: str, *, observe_profile: Callable[[], KakaoManualFreshProfile]
     ) -> Intent:
+        return self._reserve(run_id, Run, observe_profile)
+
+    def reserve_roster_browser(
+        self, run_id: str, *, observe_profile: Callable[[], KakaoManualFreshProfile]
+    ) -> Intent:
+        return self._reserve(run_id, Roster, observe_profile)
+
+    def _reserve(
+        self,
+        run_id: str,
+        owner_model: type[AutoBrowserOwner],
+        observe_profile: Callable[[], KakaoManualFreshProfile],
+    ) -> Intent:
+        owner_column = Browser.run_id if owner_model is Run else Browser.roster_run_id
         with self._sessions.begin() as session:
-            run = session.get(Run, run_id)
-            if run is None:
-                raise KakaoArchiveError("KAKAO_ARCHIVE_RESOURCE_NOT_FOUND")
+            run = require_kakao_auto_browser_owner(session, owner_model, run_id)
             self._authorize(session, run)
             # A retained closed/unknown dispatch does not become a fresh start on
             # replay. Supported capture retry must explicitly own its successor.
             prior = session.scalar(
                 select(Browser)
-                .where(Browser.run_id == run_id)
+                .where(owner_column == run_id)
                 .order_by(Browser.epoch_number.desc())
                 .limit(1)
             )
@@ -155,22 +176,14 @@ class KakaoCollectionBrowserService:
                 return _intent(prior)
         observed = KakaoManualFreshProfile.model_validate(observe_profile().model_dump(mode="json"))
         with self._sessions.begin() as session:
-            seed = session.get(Run, run_id)
-            if seed is None:
-                raise KakaoArchiveError("KAKAO_ARCHIVE_RESOURCE_NOT_FOUND")
+            seed = require_kakao_auto_browser_owner(session, owner_model, run_id)
             self._binding_gate(session, seed)
             profile = self._profile(session)
-            run = session.scalar(
-                select(Run)
-                .where(Run.run_id == run_id)
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            )
-            assert run is not None
+            run = require_kakao_auto_browser_owner(session, owner_model, run_id, lock=True)
             self._authorize(session, run)
             prior = session.scalar(
                 select(Browser)
-                .where(Browser.run_id == run_id)
+                .where(owner_column == run_id)
                 .order_by(Browser.epoch_number.desc())
                 .limit(1)
             )
@@ -200,7 +213,8 @@ class KakaoCollectionBrowserService:
             now = self._now()
             row = Browser(
                 browser_run_id=browser,
-                run_id=run.run_id,
+                run_id=run.run_id if isinstance(run, Run) else None,
+                roster_run_id=run.run_id if isinstance(run, Roster) else None,
                 owner_operator_id=run.owner_operator_id,
                 source_binding_id=run.source_binding_id,
                 profile_id=profile.profile_id,
@@ -218,8 +232,9 @@ class KakaoCollectionBrowserService:
             profile.source_binding_id = run.source_binding_id
             profile.mode, profile.current_collection_browser_run_id = "AUTO", browser
             profile.fence_epoch, profile.resource_version = fence, profile.resource_version + 1
-            run.current_browser_run_id = browser
-            run.resource_version, run.updated_at = run.resource_version + 1, now
+            if isinstance(run, Run):
+                run.current_browser_run_id = browser
+                run.resource_version, run.updated_at = run.resource_version + 1, now
             session.flush()
             return _intent(row)
 
@@ -364,7 +379,7 @@ class KakaoCollectionBrowserService:
                 row.last_error = row.last_error or "REBOOT_UNCLEAN"
             profile.mode, profile.current_collection_browser_run_id = "STOPPED", None
             profile.resource_version += 1
-            if run.state not in _TERMINAL:
+            if isinstance(run, Run) and run.state not in _TERMINAL:
                 run.current_browser_run_id = None
                 run.resource_version, run.updated_at = run.resource_version + 1, now
             session.flush()

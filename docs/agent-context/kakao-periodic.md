@@ -32,6 +32,11 @@
 - `publish_staged_roster_inventory`는 완료·현재 인가된 원 attempt가 제출한 고정 파일을
   기존 `KakaoCaptureOutputReader`로 읽는다. 발행 I/O 전에 원 epoch/채널/만료/권한을 확인하고,
   그 기한 안에 끝난 원래 증거의 늦은 회수를 허용한다. 읽기 가능 여부는 권한이나 종료 증명이 아니다.
+- `kakao_roster_run_service.py`는 0107의 별도 목록 run과 승인 Artifact를 소유한다.
+  연결 버전·채널·정책·프로필·scope capability를 고정한다. `kakao_one_roster_collection.py`는
+  기존 MANUAL/AUTO 배타 예약 및 OS 종료 확인을 재사용한다. 같은 호출은 같은 browser/command를
+  되찾고, 종료한 뒤에만 보호된 scope 목록 또는 C1 인증 거절을 인정한다. 상태 조회는 다시
+  dispatch하지 않는다. 이 서비스는 내부 Catalog 조립이며 승인 발급 화면/운영 timer 진입점이 아니다.
 - `kakao_roster_room_capabilities.py`는 채택 inventory를 한 번 대조한 뒤 room ID별로
   목록 기반 private capability를 기존 acceptance owner에 발행·재조회한다. 새 방은 수동
   proof인 것처럼 취급하지 않는다. 실제 방 접근 여부·CSV 범위·사진 판단은 기존 recorder의
@@ -44,7 +49,7 @@
   링크는 같은 transaction으로 접수한다. 매 효과 전 현재 권한·채널·정책·adapter·계획 pin을
   확인한다. NAS 읽기, 브라우저 시작, 결과 채택은 window 잠금 안에서 실행하지 않는다.
 - 기존 room run의 종료가 증명되면 다음 순번으로 이동하고, 누락이 있으면 PARTIAL이다.
-  인정된 provider 인증 거절은 같은 순번에서 멈춘다. 현재 slice에는 새 카카오 인증 후
-  재개, 실제 필터·가상 목록과 Catalog의 inventory run 승인·dispatch, 새 방의 자동 등록, 주기 신호·승인의
-  운영 연결이 포함되지 않는다. 목록 기반 단일 방은 기존 early 확인 후 현재 목록만 추가로
-  탐색한다. 다른 scope까지 확인했다는 보장이 없다. 운영 ONE_ROOM을 이 소스만으로 바꾸지 않는다.
+  인정된 provider 인증 거절은 같은 순번에서 멈춘다. 새 카카오 인증·변경된 승인 이후 복구,
+  실방 필터/종료 근거에 묶은 승인 발급, 새 방 등록, 주기 신호 연결은 남아 있다. 목록 기반 단일 방은
+  기존 early 확인 후 현재 목록만 추가로 탐색한다. 다른 scope까지 확인했다는 보장이 없다.
+  운영 ONE_ROOM을 이 소스만으로 바꾸지 않는다.

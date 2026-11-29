@@ -1,6 +1,6 @@
 """Shared current-owner and exact-pin checks for accepted collection preparation."""
 
-from typing import Literal
+from typing import Literal, cast
 
 from eom_catalog_contracts.kakao_capability import CAPABILITY_VERIFICATION_REFS
 from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_ROOM_CAPABILITY_REF
@@ -20,10 +20,30 @@ from .kakao_collection_models import KakaoCollectionTaskRecord as Task
 from .kakao_manual_models import KakaoProfileRuntimeRecord
 from .kakao_periodic_models import KakaoPeriodicRoomRunRecord
 from .kakao_room_models import KakaoRoomRecord
+from .kakao_roster_run_models import KakaoRosterRunRecord
 from .kakao_source_pointers import resolve_pinned_kakao_json_member
 
+type AutoBrowserOwner = KakaoCollectionRunRecord | KakaoRosterRunRecord
 
-def lock_kakao_collection_profile_gate(session: Session, run: KakaoCollectionRunRecord) -> None:
+
+def require_kakao_auto_browser_owner(
+    session: Session,
+    model: type[AutoBrowserOwner],
+    run_id: str,
+    *,
+    lock: bool = False,
+) -> AutoBrowserOwner:
+    # Both mapped owners have the same single-column primary key.
+    row = cast(
+        AutoBrowserOwner | None,
+        session.get(model, run_id, with_for_update=True if lock else None, populate_existing=lock),
+    )
+    if row is None:
+        raise KakaoArchiveError("KAKAO_ARCHIVE_RESOURCE_NOT_FOUND")
+    return row
+
+
+def lock_kakao_collection_profile_gate(session: Session, run: AutoBrowserOwner) -> None:
     binding = session.scalar(
         select(KakaoChannelBindingRecord)
         .where(
@@ -37,14 +57,19 @@ def lock_kakao_collection_profile_gate(session: Session, run: KakaoCollectionRun
     lock_kakao_intent(session, "installed-profile", "manual-start", "primary")
 
 
-def lock_kakao_collection_browser(
+def lock_kakao_auto_browser(
     session: Session, browser_run_id: str, *, profile_id: str
-) -> tuple[KakaoCollectionBrowserRecord, KakaoProfileRuntimeRecord, KakaoCollectionRunRecord]:
+) -> tuple[KakaoCollectionBrowserRecord, KakaoProfileRuntimeRecord, AutoBrowserOwner]:
     """Shared binding→profile→run→browser order; lifecycle checks remain the caller's use case."""
     seed = session.get(KakaoCollectionBrowserRecord, browser_run_id)
-    run = None if seed is None else session.get(KakaoCollectionRunRecord, seed.run_id)
-    if seed is None or run is None:
+    if seed is None:
         raise KakaoArchiveError("KAKAO_ARCHIVE_RESOURCE_NOT_FOUND")
+    parents = (seed.run_id, seed.roster_run_id)
+    owner_model = KakaoCollectionRunRecord if parents[0] is not None else KakaoRosterRunRecord
+    owner_id = parents[0] or parents[1]
+    if owner_id is None:
+        raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_FENCE_STALE")
+    run = require_kakao_auto_browser_owner(session, owner_model, owner_id)
     lock_kakao_collection_profile_gate(session, run)
     profile = session.scalar(
         select(KakaoProfileRuntimeRecord)
@@ -54,19 +79,25 @@ def lock_kakao_collection_browser(
     )
     if profile is None or profile.profile_id != profile_id or seed.profile_id != profile_id:
         raise KakaoArchiveError("KAKAO_ARCHIVE_REMOTE_PROFILE_UNAVAILABLE")
-    run = session.scalar(
-        select(KakaoCollectionRunRecord)
-        .where(KakaoCollectionRunRecord.run_id == run.run_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
+    run = require_kakao_auto_browser_owner(session, owner_model, owner_id, lock=True)
     row = session.scalar(
         select(KakaoCollectionBrowserRecord)
         .where(KakaoCollectionBrowserRecord.browser_run_id == browser_run_id)
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    assert row is not None and run is not None
+    assert row is not None
+    if (row.run_id, row.roster_run_id) != parents:
+        raise KakaoArchiveError("KAKAO_ARCHIVE_COLLECTION_FENCE_STALE")
+    return row, profile, run
+
+
+def lock_kakao_collection_browser(
+    session: Session, browser_run_id: str, *, profile_id: str
+) -> tuple[KakaoCollectionBrowserRecord, KakaoProfileRuntimeRecord, KakaoCollectionRunRecord]:
+    row, profile, run = lock_kakao_auto_browser(session, browser_run_id, profile_id=profile_id)
+    if not isinstance(run, KakaoCollectionRunRecord):
+        raise KakaoArchiveError("KAKAO_ARCHIVE_RESOURCE_NOT_FOUND")
     return row, profile, run
 
 

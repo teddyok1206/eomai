@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/roster-coverage-approval/1.0",
+  "title": "Private Catalog approval for one verified roster capability",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "approved_by", "source_binding_id", "profile_id", "space_key", "channel_key", "capability_revision_id", "adapter_release_sha256", "capability_sha256", "approved_at"],
+  "properties": {
+    "schema_version": {"const": "kakao-roster-coverage-approval/1.0"},
+    "approved_by": {"type": "string", "pattern": "^operator_[0-9a-f]{32}$"},
+    "source_binding_id": {"type": "string", "pattern": "^kakaobinding_[0-9a-f]{32}$"},
+    "profile_id": {"type": "string", "pattern": "^kakaoprofile_[0-9a-f]{32}$"},
+    "space_key": {"$ref": "#/$defs/key"},
+    "channel_key": {"$ref": "#/$defs/key"},
+    "capability_revision_id": {"type": "string", "pattern": "^kakaocapabilityrev_[0-9a-f]{32}$"},
+    "adapter_release_sha256": {"$ref": "#/$defs/hash"},
+    "capability_sha256": {"$ref": "#/$defs/hash"},
+    "approved_at": {"type": "string", "format": "date-time", "pattern": "(?:Z|\\+00:00)$"}
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "key": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+  }
+}

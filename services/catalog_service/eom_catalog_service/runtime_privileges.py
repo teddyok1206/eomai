@@ -29,6 +29,7 @@ READ_TABLES: Final[tuple[str, ...]] = (
     "kakao_collection_tasks",
     "kakao_periodic_windows",
     "kakao_periodic_room_runs",
+    "kakao_roster_runs",
     "kakao_exports",
     "kakao_export_requests",
     "kakao_export_attempts",
@@ -227,6 +228,7 @@ INSERT_TABLES: Final[tuple[str, ...]] = (
     "kakao_collection_tasks",
     "kakao_periodic_windows",
     "kakao_periodic_room_runs",
+    "kakao_roster_runs",
     "kakao_capability_acceptances",
     "kakao_manual_channel_pins",
     "kakao_exports",
@@ -505,6 +507,17 @@ COLUMN_PRIVILEGES: Final[tuple[tuple[str, str, tuple[str, ...]], ...]] = (
         ("current_browser_run_id", "resource_version", "updated_at", "state"),
     ),
     ("UPDATE", "kakao_collection_tasks", ("state",)),
+    (
+        "UPDATE",
+        "kakao_roster_runs",
+        (
+            "state",
+            "finished_at",
+            "result_artifact_id",
+            "result_artifact_revision_id",
+            "result_sha256",
+        ),
+    ),
     (
         "UPDATE",
         "kakao_periodic_windows",

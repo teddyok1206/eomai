@@ -197,6 +197,29 @@ inventory 모드는 동일 headless 프로필을 사용하되 다운로드 자�
 결과가 나왔더라도 현재 인가와 실제 종료는 Catalog가 따로 증명한다. 룸 V1/V2의 바이트,
 기존 파일·timeout·실패 이력은 변경하지 않는다.
 
+### Catalog의 전체 목록 실행 기록
+
+방을 고르기 전에 인벤토리를 만드는 작업은 특정 방이나 기존 수집 task로 가장하지 않는다.
+별도 목록 run에 owner, binding version, 정책, 설치 adapter 및 불변 scope 승인 Artifact를
+pin한다. 승인에는 profile/채널/공간과 canonical C1 coverage SHA가 포함된다. artifact는
+설치 adapter와 검증된 채널 외에는 효력이 없고 권한을 확장하지 않는다. 목록 결과는 기존
+Artifact publisher로 발행하며 DB에는 참조와 상태만 저장한다.
+
+기존 browser row에 목록 run을 대체 parent로 연결한다. 정확히 하나의 parent만 존재할 수
+있게 DB에서 constraint를 추가한다. 수동, 한 방, 목록이 같은 binding→profile→run→browser
+잠금 순서와 표준 OS 관측·종료 이력, 실행 중 프로필 포인터를 공유한다. 실행 이력에 별도
+프로필/임시 방/두 번째 lock을 만들지 않는다. 기존 ROOM 전용 코드가 목록 browser를 조회하면
+거절한다. 목록 run은 승인 입력과 동일 키의 재접수, 정확한 browser pin·결과 재조회가 주
+접근이다. binding당 활성 run, 논리 작업당 browser 하나를 인덱스로 지킨다. O(1) 크기의
+접수·결과 메타데이터 외에는 원본 bytes를 복제하지 않는다.
+
+같은 키의 다른 승인/정책은 충돌, 중단 뒤의 재조회는 기존 epoch만 관측한다. worker의
+결과 파일이나 timeout만 보고 종료를 추정하지 않는다. 종료가 증명돼도 원래 pin과 범위의
+불변 결과 또는 공식 AUTH_REQUIRED만 채택한다. 계정/정책 철회는 새 효과를 금지하되 기존
+정확한 실행을 안전하게 닫을 수 있다. 권한과 증거 재확인, OS·NAS 효과의 transaction 분리,
+말풍선·파일 다운로드 없는 범위는 그대로다. 새로운 예정시각 정책, 실제 provider 승인 또는
+운영 자동 활성화에 이 예약 기능만을 사용하지 않는다.
+
 ## 대화 CSV의 방 식별 — successor 설계
 
 최근 운영의 대화 CSV는 채널·방 suffix가 있는 단일 대화 popup에서 수신됐고 서로 다른

@@ -1,0 +1,386 @@
+"""Durable roster ownership and exact recovery on guarded disposable PostgreSQL."""
+
+import os
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from pathlib import Path
+from threading import Barrier
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
+from eom_catalog_contracts.kakao_roster_coverage import (
+    ROSTER_COVERAGE_APPROVAL_ARTIFACT,
+    ROSTER_COVERAGE_APPROVAL_REF,
+    KakaoRosterCoverageApproval,
+)
+from eom_catalog_contracts.kakao_source import CAPTURE_REF
+from eom_catalog_service import kakao_roster_inventory_publication
+from eom_catalog_service.artifacts import CatalogArtifactService
+from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
+from eom_catalog_service.kakao_collection_browser_models import KakaoCollectionBrowserRecord
+from eom_catalog_service.kakao_collection_browser_service import KakaoCollectionBrowserService
+from eom_catalog_service.kakao_one_roster_collection import KakaoOneRosterCollection
+from eom_catalog_service.kakao_room_service import KakaoRoomService
+from eom_catalog_service.kakao_roster_run_models import KakaoRosterRunRecord
+from eom_catalog_service.kakao_roster_run_service import KakaoRosterRunService
+from eom_identifiers import canonical_json_bytes, sha256_bytes
+from eom_kakao_archive_collector.auto_room_browser import write_auto_auth_refusal
+from eom_kakao_archive_contracts.capture import ROOM_AUTH_REFUSAL_NAME
+from eom_kakao_archive_contracts.room_inventory_observation import ROSTER_OBSERVATION_FILE
+from eom_orchestrator.file_set_control_artifacts import (
+    ControlFileSetMember,
+    ControlFileSetPublisher,
+)
+from eom_orchestrator.kakao_collection_browser_runtime import KakaoCollectionBrowserRuntimeError
+from eom_orchestrator.models import Base, JobRecord
+from eom_orchestrator.settings import Settings
+from eom_protocol.artifact_members import ArtifactMemberPointer
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import DBAPIError, ProgrammingError
+from sqlalchemy.orm import Session
+
+from tests.integration.test_catalog_artifact_created_recovery import _settings
+from tests.integration.test_content_planning_runtime_role import catalog_role as catalog_role
+from tests.integration.test_kakao_archive_storage import make_actor
+from tests.integration.test_kakao_collection_browser_storage import browser as browser
+from tests.integration.test_kakao_collection_browser_storage import closed, observation, reserve
+from tests.integration.test_kakao_collection_storage import cap as cap
+from tests.integration.test_kakao_collection_storage import collection as collection
+from tests.integration.test_kakao_collection_storage import h as h
+from tests.integration.test_kakao_collection_storage import intake as intake
+from tests.unit.test_kakao_capture_contracts import capability, change
+from tests.unit.test_kakao_roster_inventory import roster_fixture
+
+pytestmark = [pytest.mark.integration, pytest.mark.api_integration]
+
+
+@pytest.fixture
+def roster_run(browser, tmp_path, catalog_role):
+    h = browser.h
+    staging = tmp_path / "roster"
+    staging.mkdir()
+    settings = _settings(staging)
+    artifacts = CatalogArtifactService(catalog_role, settings)
+    publisher = ControlFileSetPublisher(
+        catalog_role,
+        Settings(
+            staging_root=settings.staging_root,
+            nas_artifact_root=settings.nas_artifact_root,
+        ),
+    )
+    runs = KakaoRosterRunService(
+        catalog_role,
+        artifacts=artifacts,
+        profile_id=h.profile,
+        adapter_release_sha256=browser.service.adapter_sha256,
+        clock=lambda: h.now,
+    )
+    browser.service = KakaoCollectionBrowserService(
+        catalog_role,
+        profile_id=h.profile,
+        adapter_release_sha256=browser.service.adapter_sha256,
+        clock=lambda: h.now,
+    )
+    binding = browser.collection.command.source_binding_id
+    approved_capability = capability(
+        source_binding_id=binding,
+        capability_revision_id="kakaocapabilityrev_" + uuid4().hex,
+        adapter_release_sha256=browser.service.adapter_sha256,
+        room_identity="stable_source_id",
+    )
+
+    def publish_approval(*, channel="channel-one"):
+        bodies = (
+            (
+                "approval.json",
+                KakaoRosterCoverageApproval(
+                    approved_by=h.actor.operator_id,
+                    source_binding_id=binding,
+                    profile_id=h.profile,
+                    space_key="space-one",
+                    channel_key=channel,
+                    capability_revision_id=approved_capability.capability_revision_id,
+                    adapter_release_sha256=approved_capability.adapter_release_sha256,
+                    capability_sha256=sha256_bytes(
+                        canonical_json_bytes(approved_capability.model_dump(mode="json"))
+                    ),
+                    approved_at=h.now,
+                ),
+                ROSTER_COVERAGE_APPROVAL_REF,
+            ),
+            ("capability.json", approved_capability, CAPTURE_REF),
+        )
+        stage = tmp_path / uuid4().hex
+        stage.mkdir()
+        members = []
+        for name, value, ref in bodies:
+            raw = canonical_json_bytes(value.model_dump(mode="json"))
+            path = stage / name
+            path.write_bytes(raw)
+            members.append(
+                ControlFileSetMember(
+                    name,
+                    path,
+                    sha256_bytes(raw),
+                    len(raw),
+                    ref,
+                    "application/json",
+                )
+            )
+        stored = publisher.publish_first_observation(
+            members=tuple(members),
+            primary_file="approval.json",
+            artifact_type=ROSTER_COVERAGE_APPROVAL_ARTIFACT,
+            manifest_version="catalog-file-set/1.0",
+            idempotency_key="synthetic-roster-approval:" + uuid4().hex,
+            source_commit="a" * 40,
+        )
+        return ArtifactMemberPointer(
+            artifact_id=stored.artifact_id,
+            artifact_revision_id=stored.artifact_revision_id,
+            member_path=stored.primary_file,
+            schema_ref=ROSTER_COVERAGE_APPROVAL_REF,
+            media_type="application/json",
+            sha256=stored.primary_sha256,
+        )
+
+    approval = publish_approval()
+    key = "synthetic-roster-run:" + uuid4().hex
+
+    def accept(*, idempotency_key=key, evidence=approval):
+        return runs.accept(
+            h.actor,
+            binding_id=binding,
+            expected_binding_version=browser.collection.command.expected_binding_version,
+            approval=evidence,
+            idempotency_key=idempotency_key,
+        )
+
+    return SimpleNamespace(
+        browser=browser,
+        h=h,
+        runs=runs,
+        accept=accept,
+        publisher=publisher,
+        artifacts=artifacts,
+        catalog_engine=catalog_role,
+        publish_approval=publish_approval,
+        binding=binding,
+    )
+
+
+def test_concurrent_admission_replays_and_reservation_excludes_legacy_room(roster_run):
+    fixture = roster_run
+    browser, h = fixture.browser, fixture.h
+    entered = Barrier(2)
+
+    def accept():
+        entered.wait(timeout=5)
+        return fixture.accept()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.submit(accept), pool.submit(accept)
+        status = first.result(timeout=20)
+        assert second.result(timeout=20) == status
+    assert fixture.accept() == status
+    with pytest.raises(KakaoArchiveError, match="ROSTER_ALREADY_PENDING"):
+        fixture.accept(idempotency_key="synthetic-another-roster")
+    with pytest.raises(KakaoArchiveError, match=r"PERMISSION_DENIED|RESOURCE_NOT_FOUND"):
+        fixture.runs.status(make_actor(h.engine), status.run_id)
+    first = browser.service.reserve_roster_browser(status.run_id, observe_profile=h.profile_proof)
+    assert (
+        browser.service.reserve_roster_browser(
+            status.run_id,
+            observe_profile=lambda: pytest.fail("must not reread profile for replay"),
+        )
+        == first
+    )
+    with pytest.raises(KakaoArchiveError, match="PROFILE_BUSY"):
+        reserve(browser)
+    with (
+        Session(h.engine) as session,
+        pytest.raises(DBAPIError, match="KAKAO_ROSTER_RUN_IMMUTABLE"),
+    ):
+        session.execute(
+            update(KakaoRosterRunRecord)
+            .where(
+                KakaoRosterRunRecord.run_id == status.run_id,
+            )
+            .values(state="FAILED", finished_at=h.now)
+        )
+    browser.service.request_stop(first.browser_run_id)
+    browser.service.accept_closed(
+        first.browser_run_id, observe_stopped=lambda i: closed(browser, i)
+    )
+    accepted = fixture.runs.prepare(status.run_id, first.browser_run_id, phase="CLOSED")
+    assert fixture.runs.finish(h.actor, accepted, "FAILED").state == "FAILED"
+    assert reserve(browser).run_id == browser.accepted.run_id
+
+
+def test_unapproved_channel_cannot_create_roster_run(roster_run):
+    f = roster_run
+    with pytest.raises(KakaoArchiveError, match="ROSTER_PIN_STALE"):
+        f.accept(evidence=f.publish_approval(channel="other"))
+    with Session(f.h.engine) as session:
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(KakaoRosterRunRecord)
+                .where(
+                    KakaoRosterRunRecord.source_binding_id == f.binding,
+                )
+            )
+            == 0
+        )
+
+
+@pytest.mark.parametrize("exit_kind", ["inventory", "missing", "auth", "wrong-auth", "conflict"])
+def test_exact_fenced_output_survives_recovery_without_new_claim(
+    roster_run, exit_kind, monkeypatch
+):
+    f = roster_run
+    run = f.accept()
+    h = f.h
+    browser = f.browser
+    # The existing MANUAL fixture closes at an advanced UTC time. Use that
+    # same clock for observations and acceptance, never the wall clock.
+    monkeypatch.setattr(
+        kakao_roster_inventory_publication, "datetime", SimpleNamespace(now=lambda _: h.now)
+    )
+    staged = []
+    started = []
+    alive = True
+    handle = object()
+
+    def start(intent, *, assert_current, resolve_predecessor):
+        assert_current(intent)
+        started.append(intent)
+        return handle
+
+    def current(_):
+        if not alive:
+            raise KakaoCollectionBrowserRuntimeError("ATTEMPT_CLOSED")
+        return handle
+
+    def stage(actual, command, *, assert_current):
+        assert actual is handle
+        assert_current()
+        staged.append(command)
+
+    runtime = SimpleNamespace(
+        ensure_started=start,
+        running_handle=current,
+        observe_running=lambda i: observation(browser, i),
+        close=lambda i: closed(browser, i),
+        browser=SimpleNamespace(stage_auto_inventory=stage),
+    )
+    with tempfile.TemporaryDirectory(prefix="kakao-roster-run-", dir=Path.home() / ".cache") as d:
+        root = Path(d)
+        root.chmod(0o2750)
+        workflow = KakaoOneRosterCollection(
+            engine=h.engine,
+            runs=f.runs,
+            browsers=browser.service,
+            runtime=runtime,
+            observe_profile=h.profile_proof,
+            directory=KakaoRoomService(f.catalog_engine),
+            publisher=f.publisher,
+            source_commit="a" * 40,
+            output_root=root,
+            worker_uid=os.getuid(),
+            control_gid=os.getgid(),
+        )
+        assert workflow.advance(h.actor, run.run_id) == run
+        assert workflow.advance(h.actor, run.run_id) == run
+        assert len(started) == 1 and len(staged) == 2 and staged[0] == staged[1]
+        command = staged[0].command
+        prepared = f.runs.prepare(run.run_id, command.browser_run_id, phase="RUNNING")
+        with pytest.raises(KakaoArchiveError, match="FENCE_STALE"):
+            f.runs.finish(h.actor, prepared, "FAILED")
+        alive = False
+        with Session(h.engine) as session:
+            assert (
+                session.scalar(
+                    select(KakaoCollectionBrowserRecord.phase).where(
+                        KakaoCollectionBrowserRecord.roster_run_id == run.run_id,
+                    )
+                )
+                == "RUNNING"
+            )
+        if exit_kind != "missing":
+            directory = root / command.execution.attempt_id
+            directory.mkdir(mode=0o750)
+            directory.chmod(0o750)
+            outputs = directory / "outputs"
+            outputs.mkdir(mode=0o750)
+            outputs.chmod(0o750)
+            if exit_kind != "inventory":
+                auth_command = (
+                    change(command, run_id="kakaorun_" + uuid4().hex)
+                    if exit_kind == "wrong-auth"
+                    else command
+                )
+                write_auto_auth_refusal(auth_command, outputs)
+                (outputs / ROOM_AUTH_REFUSAL_NAME).chmod(0o640)
+            if exit_kind in {"inventory", "conflict"}:
+                fixture, _ = roster_fixture(
+                    f.binding,
+                    at=command.issued_at,
+                    step=timedelta(0),
+                    space_key=staged[0].space_key,
+                    channel_key=staged[0].channel_key,
+                    rooms=("room-one",),
+                    profile_id=command.profile_id,
+                    browser_run_id=command.browser_run_id,
+                    run_id=run.run_id,
+                    execution=command.execution,
+                    capability_revision_id=command.capability_revision_id,
+                    capability=command.capability,
+                    adapter_release_sha256=command.adapter_release_sha256,
+                    inventory_revision_id=command.inventory_revision_id,
+                )
+                raw = fixture.encoded()
+                out = directory / ROSTER_OBSERVATION_FILE
+                out.write_bytes(raw)
+                out.chmod(0o640)
+        result = workflow.advance(h.actor, run.run_id)
+        expected = {"inventory": "COMPLETED", "auth": "AUTH_REQUIRED"}.get(exit_kind, "FAILED")
+        assert result.state == expected
+        assert (result.inventory is not None) == (expected == "COMPLETED")
+        assert workflow.advance(h.actor, run.run_id) == result
+        assert f.runs.status(h.actor, run.run_id) == f.accept() == result
+        assert len(started) == 1 and len(staged) == 2
+        key = "kakao:roster-inventory:" + command.inventory_revision_id
+        with Session(h.engine) as session:
+            assert session.scalar(
+                select(func.count()).select_from(JobRecord).where(JobRecord.idempotency_key == key)
+            ) == int(expected == "COMPLETED")
+
+
+def test_roster_migration_matches_its_models_and_owner_role_cannot_rewrite_pins(
+    creative_engine,
+    catalog_role,
+):
+    tables = {"kakao_roster_runs", "kakao_collection_browsers"}
+
+    def include(obj, name, type_, reflected, compare_to):
+        if type_ == "table":
+            return name in tables
+        parent = getattr(obj, "table", None)
+        return parent is None or parent.name in tables
+
+    with creative_engine.connect() as connection:
+        context = MigrationContext.configure(connection, opts={"include_object": include})
+        assert compare_metadata(context, Base.metadata) == []
+    for sql in (
+        "UPDATE kakao_roster_runs SET channel_sha256 = channel_sha256 WHERE FALSE",
+        "UPDATE kakao_collection_browsers SET roster_run_id = roster_run_id WHERE FALSE",
+        "DELETE FROM kakao_roster_runs WHERE FALSE",
+    ):
+        with catalog_role.connect() as connection, pytest.raises(ProgrammingError) as denied:
+            connection.exec_driver_sql(sql)
+        assert denied.value.orig.sqlstate == "42501"

@@ -31,6 +31,16 @@ class KakaoCollectionBrowserRecord(Base):
             ondelete="RESTRICT",
         ),
         ForeignKeyConstraint(
+            ["owner_operator_id", "source_binding_id", "roster_run_id"],
+            [
+                "kakao_roster_runs.owner_operator_id",
+                "kakao_roster_runs.source_binding_id",
+                "kakao_roster_runs.run_id",
+            ],
+            name="fk_kakao_collection_browser_roster",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
             ["owner_operator_id", "profile_id"],
             ["kakao_profile_runtime.owner_operator_id", "kakao_profile_runtime.profile_id"],
             name="fk_kakao_collection_browser_profile",
@@ -45,6 +55,11 @@ class KakaoCollectionBrowserRecord(Base):
         ),
         UniqueConstraint("profile_id", "fence_epoch", name="uq_kakao_collection_browser_fence"),
         UniqueConstraint("run_id", "epoch_number", name="uq_kakao_collection_browser_epoch"),
+        UniqueConstraint("roster_run_id", name="uq_kakao_collection_browser_roster"),
+        CheckConstraint(
+            "(run_id IS NULL) <> (roster_run_id IS NULL)",
+            name="ck_kakao_collection_browser_owner_kind",
+        ),
         CheckConstraint(
             "browser_run_id ~ '^kakaobrowserrun_[0-9a-f]{32}$' AND "
             "command_sha256 ~ '^sha256:[0-9a-f]{64}$' AND "
@@ -97,7 +112,8 @@ class KakaoCollectionBrowserRecord(Base):
         ),
     )
     browser_run_id: Mapped[str] = mapped_column(String(48), primary_key=True)
-    run_id: Mapped[str] = mapped_column(String(41), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(String(41))
+    roster_run_id: Mapped[str | None] = mapped_column(String(41))
     owner_operator_id: Mapped[str] = mapped_column(String(41), nullable=False)
     source_binding_id: Mapped[str] = mapped_column(String(45), nullable=False)
     profile_id: Mapped[str] = mapped_column(String(45), nullable=False)

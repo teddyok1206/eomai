@@ -28,6 +28,7 @@ import eom_catalog_service.kakao_question_models
 import eom_catalog_service.kakao_report_batch_models
 import eom_catalog_service.kakao_room_intake_models
 import eom_catalog_service.kakao_room_models
+import eom_catalog_service.kakao_roster_run_models
 import eom_catalog_service.kakao_source_models
 import eom_catalog_service.kakao_student_models
 import eom_catalog_service.kakao_study_models
