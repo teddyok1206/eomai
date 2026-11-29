@@ -3,6 +3,7 @@ import {createKakaoStudents} from "./kakao-students.js";
 import {createKakaoRoster} from "./kakao-roster.js";
 import {createKakaoRooms} from "./kakao-rooms.js";
 import {createKakaoRoomCollection} from "./kakao-room-collection.js";
+import {createKakaoPeriodicRecovery} from "./kakao-periodic-recovery.js";
 import {createKakaoManual} from "./kakao-manual.js";
 import {createKakaoSupervisedRoom} from "./kakao-supervised-room.js";
 import {createKakaoCaptures} from "./kakao-captures.js";
@@ -79,9 +80,10 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     }});
   const supervised = createKakaoSupervisedRoom({document, api, explainError, schedule, unschedule,
     onReceived: () => captures.refresh(), onBindingStale: refreshSupervisedBinding});
+  const periodic = createKakaoPeriodicRecovery({document, api, explainError});
   const manual = createKakaoManual({document, api, explainError, schedule, unschedule, onViewerChange: lease => {
     supervised.setLease(lease); roomCollection.setViewing(Boolean(lease));
-  }});
+  }, onConnectionChange: periodic.setManualOpen});
   const publications = createKakaoPublications({document, api, explainError, setStateStatus, schedule, unschedule,
     onSelectionChange: count => {
       nodes.pdfCount.textContent = count ? `질문 ${count}개` : "";
@@ -120,9 +122,10 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     empty(nodes.questions, "이 대화방의 질문을 불러오고 있습니다.");
     void loadQuestions(token).catch(error => { if (live(token)) message(explainError(error), true); });
   }});
-  const captures = createKakaoCaptures({document, api, explainError, onReceivedSources: supervised.setRetainedPhotos, onConfirmed: async row => {
+  const captures = createKakaoCaptures({document, api, explainError, onReceivedSources: supervised.setRetainedPhotos, onConfirmed: async (row, key) => {
     const token = generation;
     if (!live(token) || row.source_binding_id !== binding?.source_binding_id) return;
+    periodic.confirmRoom(row.source_binding_id, key);
     await rooms.refresh();
     if (live(token) && row.source_binding_id === binding?.source_binding_id) await rooms.select(row.room_id);
   }});
@@ -182,6 +185,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
   }
   function clearSelection() {
     binding = null; run = null; currentRoom = null; runGeneration++; questionListGeneration++;
+    periodic.setScope(null, null, false);
     void rooms.setBinding(null); questionRows.clear(); questionButtons.clear();
     void manual.setBinding(null);
     captures.setBinding(null);
@@ -322,6 +326,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     nodes.run = node("section", undefined, "panel kakao-panel kakao-run"); nodes.run.setAttribute("aria-label", "수집 진행");
     nodes.manual = node("section", undefined, "panel kakao-panel");
     const windowControls = node("div"); supervised.install(windowControls); manual.install(nodes.manual, windowControls);
+    const periodicPanel = node("section", undefined, "panel kakao-panel"); periodic.install(periodicPanel);
     nodes.captures = node("section", undefined, "panel kakao-panel"); captures.install(nodes.captures);
     const roomPanel = workPanel("대화방", "kakao-rooms");
     nodes.rooms = node("div"); nodes.rooms.dataset.kakao = "rooms";
@@ -330,7 +335,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
     roomPanel.section.append(nodes.rooms, nodes.selectedRoomCollection);
     const collectionGrid = node("div", undefined, "kakao-collection-grid");
     collectionGrid.append(roomPanel.section, nodes.captures);
-    collection.append(nodes.manual, nodes.collectionAction, nodes.run, collectionGrid);
+    collection.append(nodes.manual, nodes.collectionAction, nodes.run, periodicPanel, collectionGrid);
 
     const questions = areas.get("questions").panel;
     const scope = node("div", undefined, "kakao-question-context");
@@ -541,6 +546,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
       composer.setBinding(detail);
       candidates.setBinding(detail);
       if (!live(token)) return;
+      periodic.setScope(owner, detail.source_binding_id, mayManage() && Boolean(readReady()));
       nodes.connection.replaceChildren();
       if (detail.state === "RETIRED") nodes.connection.append(node("strong", detail.display_name));
       nodes.connection.append(status(detail.state));
@@ -555,7 +561,7 @@ export function createKakaoArchive({document, api, setStateStatus, explainError 
           nodes.bindingRetirement.append(label, retire);
         }
         nodes.bindingTechnical.append(technicalDetails([["연결", value], ["설정 버전", detail.resource_version], ["수집 정책", detail.policy_revision.policy_revision_id]]));
-        if (!retired) nodes.collectionAction.append(node("p", "채널 전체 자동 수집은 꺼져 있습니다. 등록된 방을 선택해 방별 수집 기능을 확인하세요.", "muted-label"));
+        if (!retired) nodes.collectionAction.append(node("p", "등록된 방을 선택하면 방별 수집 기능을 확인할 수 있습니다.", "muted-label"));
         syncBootstrapControls();
         message(retired ? "연결 준비를 해제했습니다." : prepared ? "채널 연결 준비만 저장했습니다. 수집은 시작되지 않았습니다." : "");
         if (!retired) {

@@ -228,9 +228,11 @@ from eom_catalog_contracts.kakao_capture_rpc import (
 from eom_catalog_contracts.kakao_collection import KakaoCollectionStatus, KakaoCollectionStatusView
 from eom_catalog_contracts.kakao_collection_rpc import (
     CollectionRequest,
+    GetKakaoPeriodicWindowRequest,
     GetKakaoRoomCollectionRequest,
     GetKakaoRoomCollectionViewRequest,
     KakaoRoomCollectionFailure,
+    ResumeKakaoPeriodicWindowRequest,
     StartKakaoRoomCollectionRequest,
     check_collection_reply,
     parse_collection_reply,
@@ -273,6 +275,7 @@ from eom_catalog_contracts.kakao_manual_rpc import (
     parse_kakao_manual_reply,
     parse_kakao_manual_request,
 )
+from eom_catalog_contracts.kakao_periodic_resume import KakaoPeriodicResume, KakaoPeriodicWindowView
 from eom_catalog_contracts.kakao_question_candidates import (
     KakaoCandidateFailure,
     KakaoQuestionCandidatePage,
@@ -595,9 +598,31 @@ class CatalogApplicationClient:
         assert isinstance(result, KakaoCollectionStatusView)
         return result
 
+    def get_kakao_periodic_window(
+        self, source_binding_id: str, *, actor: ActorContext
+    ) -> KakaoPeriodicWindowView:
+        result = self._request_kakao_collection(
+            GetKakaoPeriodicWindowRequest.model_validate(
+                {**self._kakao_identity(actor), "source_binding_id": source_binding_id}
+            )
+        )
+        assert isinstance(result, KakaoPeriodicWindowView)
+        return result
+
+    def resume_kakao_periodic_window(
+        self, command: KakaoPeriodicResume, *, actor: ActorContext
+    ) -> KakaoPeriodicWindowView:
+        result = self._request_kakao_collection(
+            ResumeKakaoPeriodicWindowRequest.model_validate(
+                {**self._kakao_identity(actor), "command": command}
+            )
+        )
+        assert isinstance(result, KakaoPeriodicWindowView)
+        return result
+
     def _request_kakao_collection(
         self, request: CollectionRequest
-    ) -> KakaoCollectionStatus | KakaoCollectionStatusView:
+    ) -> KakaoCollectionStatus | KakaoCollectionStatusView | KakaoPeriodicWindowView:
         try:
             validated = parse_collection_request(request.model_dump(mode="json"))
             reply = parse_collection_reply(

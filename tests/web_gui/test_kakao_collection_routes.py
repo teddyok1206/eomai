@@ -1,9 +1,13 @@
 """Studio cookie and CSRF boundary plus exact downstream identity checks."""
 
+import json
+
 import httpx
 import pytest
 from eom_web_gui.gateways import GatewayError
 from eom_web_gui.kakao_collection_contracts import (
+    PeriodicResume,
+    PeriodicWindowView,
     RoomCollectionStart,
     RoomCollectionStatus,
     RoomCollectionStatusView,
@@ -39,6 +43,25 @@ VIEW = dict(
     collection=VALUE | {"state": "FAILED"},
     failure_reason="KAKAO_LOGIN_REQUIRED",
 )
+WINDOW = dict(
+    window_key="sha256:" + "1" * 64,
+    state="AUTH_REQUIRED",
+    room_count=3,
+    next_ordinal=1,
+    unresolved_rooms=0,
+    resource_version=8,
+)
+PERIODIC = dict(
+    schema_version="kakao-periodic-window-view/1.0", source_binding_id=BINDING_ID, window=WINDOW
+)
+RECOVERY = dict(
+    schema_version="kakao-periodic-resume/1.0",
+    source_binding_id=BINDING_ID,
+    window_key=WINDOW["window_key"],
+    expected_window_version=8,
+    confirmation_idempotency_key="actual-confirmation-key",
+)
+RECOVERED = PERIODIC | {"window": WINDOW | {"state": "OPEN", "resource_version": 9}}
 
 
 class CollectionGateway(FakeGateway):
@@ -58,6 +81,14 @@ class CollectionGateway(FakeGateway):
             return RoomCollectionStatusView.model_validate(VIEW)
         self.calls.append(("get", binding, run_id))
         return RoomCollectionStatus.model_validate(VALUE)
+
+    async def kakao_periodic_window(self, session, binding):
+        self.calls.append(("window", binding))
+        return PeriodicWindowView.model_validate(PERIODIC)
+
+    async def kakao_periodic_resume(self, session, command, if_match):
+        self.calls.append(("resume", command, if_match))
+        return PeriodicWindowView.model_validate(RECOVERED)
 
 
 @pytest.mark.parametrize("roles, expected", [(["ADMIN"], 202), (["VIEWER"], 403)])
@@ -96,6 +127,61 @@ def test_studio_collection_post_requires_admin_cookie_csrf_and_original_pins(rol
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.mark.parametrize("roles, expected", [(["ADMIN"], 200), (["VIEWER"], 403)])
+def test_periodic_studio_admin_only_with_csrf_on_explicit_resume(roles, expected):
+    gateway = CollectionGateway(roles=roles)
+    client, _ = make_client(gateway=gateway)
+    with client:
+        params = {"source_binding_id": BINDING_ID}
+        assert client.get(ROOT + "/periodic/active", params=params).status_code == 401
+        session = login(client)
+        active = client.get(ROOT + "/periodic/active", params=params)
+        assert active.status_code == expected
+        if expected == 200:
+            assert active.json() == PERIODIC
+            assert active.headers["cache-control"] == "no-store"
+        headers = {"If-Match": '"v8"'}
+        assert (
+            client.post(ROOT + "/periodic/resume", json=RECOVERY, headers=headers).status_code
+            == 403
+        )
+        headers["X-CSRF-Token"] = session["csrf_token"]
+        result = client.post(ROOT + "/periodic/resume", json=RECOVERY, headers=headers)
+        assert result.status_code == expected, result.text
+        if expected == 200:
+            assert result.json() == RECOVERED
+            assert result.headers["cache-control"] == "no-store"
+            assert gateway.calls == [
+                ("window", BINDING_ID),
+                ("resume", PeriodicResume.model_validate(RECOVERY), '"v8"'),
+            ]
+        else:
+            assert not gateway.calls
+
+
+@pytest.mark.anyio
+async def test_periodic_gateway_forwards_pins_and_rejects_another_window():
+    replies = iter((RECOVERED, RECOVERED | {"window": None}))
+
+    def handle(request):
+        assert request.method == "POST"
+        assert request.url.path == "/api/v1/kakao-archive/collections/periodic/resume"
+        assert request.headers["If-Match"] == '"v8"'
+        assert request.headers["Idempotency-Key"] == RECOVERY["confirmation_idempotency_key"]
+        assert json.loads(request.content) == RECOVERY
+        return httpx.Response(200, json=_single(next(replies)))
+
+    gateway = http_gateway(handle)
+    command = PeriodicResume.model_validate(RECOVERY)
+    try:
+        result = await gateway.kakao_periodic_resume(_session(), command, '"v8"')
+        assert result.model_dump(mode="json") == RECOVERED
+        with pytest.raises(GatewayError, match="APPLICATION_API_RESPONSE_INVALID"):
+            await gateway.kakao_periodic_resume(_session(), command, '"v8"')
+    finally:
+        await gateway.close()
 
 
 @pytest.mark.anyio

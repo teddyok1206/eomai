@@ -479,6 +479,7 @@ def serve() -> int:
             kakao_captures=captures,
             kakao_supervised_sources=supervised_sources,
             kakao_collections=collection.collection.collections if collection is not None else None,
+            kakao_periodic_windows=collection.periodic_windows if collection is not None else None,
             document_review_evidence=DocumentReviewEvidenceService(
                 engine,
                 retrieval=knowledge_retrieval,

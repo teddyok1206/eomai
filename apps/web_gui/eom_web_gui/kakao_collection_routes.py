@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, Header, Query, Response
 
 from .contracts import StudioIdempotencyKey
 from .gateways import ApplicationGateway
-from .kakao_collection_contracts import BindingId, RoomCollectionStart, RunId
+from .kakao_collection_contracts import BindingId, PeriodicResume, RoomCollectionStart, RunId
 from .sessions import WebSession
 
 
@@ -15,6 +15,7 @@ def install_kakao_collection_routes(
     app: FastAPI,
     gateway: ApplicationGateway,
     require_session: Callable[..., WebSession],
+    require_admin_session: Callable[..., WebSession],
     require_admin_csrf: Callable[..., WebSession],
 ) -> None:
     prefix = "/studio/api/v1/kakao-archive/collections"
@@ -28,6 +29,27 @@ def install_kakao_collection_routes(
         if_match: Annotated[str, Header(alias="If-Match", pattern=r'^"v[1-9][0-9]*"$')],
     ) -> dict[str, object]:
         result = await gateway.kakao_collection_start(session, body, idempotency_key, if_match)
+        response.headers["Cache-Control"] = "no-store"
+        return result.model_dump(mode="json")
+
+    @app.get(prefix + "/periodic/active")
+    async def read_periodic_window(
+        response: Response,
+        source_binding_id: Annotated[BindingId, Query()],
+        session: Annotated[WebSession, Depends(require_admin_session)],
+    ) -> dict[str, object]:
+        result = await gateway.kakao_periodic_window(session, source_binding_id)
+        response.headers["Cache-Control"] = "no-store"
+        return result.model_dump(mode="json")
+
+    @app.post(prefix + "/periodic/resume")
+    async def resume_periodic_window(
+        response: Response,
+        body: PeriodicResume,
+        session: Annotated[WebSession, Depends(require_admin_csrf)],
+        if_match: Annotated[str, Header(alias="If-Match", pattern=r'^"v[1-9][0-9]*"$')],
+    ) -> dict[str, object]:
+        result = await gateway.kakao_periodic_resume(session, body, if_match)
         response.headers["Cache-Control"] = "no-store"
         return result.model_dump(mode="json")
 

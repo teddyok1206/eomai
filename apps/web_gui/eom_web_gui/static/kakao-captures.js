@@ -146,7 +146,10 @@ export function createKakaoCaptures({document, api, explainError, onReceivedSour
       if (typeof result?.replayed !== "boolean" || result.room?.source_binding_id !== current.body.source_binding_id || !/^kakaoroom_[a-f0-9]{32}$/.test(result.room?.room_id || "")) throw new Error("방 저장 결과를 확인하지 못했습니다.");
       current.receipt = result;
       selected = null; nodes.confirm.checked = false;
-      if (live(token)) { message("대화방을 저장했습니다. 대화방 영역에서 학생을 연결해 주세요. 자동 수집은 시작하지 않았습니다."); await onConfirmed(result.room); }
+      if (live(token)) {
+        message("대화방을 저장했습니다. 대화방 영역에서 학생을 연결해 주세요. 자동 수집은 시작하지 않았습니다.");
+        await onConfirmed(result.room, current.key);
+      }
     } catch (error) {
       if (!live(token) || intent !== current) return;
       if (current.receipt) message("방 저장은 완료됐습니다. 대화방 목록을 새로고침해 주세요.", true);

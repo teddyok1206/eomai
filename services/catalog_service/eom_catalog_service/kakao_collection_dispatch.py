@@ -1,7 +1,9 @@
 """Accept one durable collection intent or observe status without executing work."""
 
+from __future__ import annotations
+
 from contextlib import suppress
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from eom_catalog_contracts.kakao_archive_rpc import RequestId
 from eom_catalog_contracts.kakao_collection import KakaoCollectionStatus, KakaoCollectionStatusView
@@ -10,14 +12,20 @@ from eom_catalog_contracts.kakao_collection_rpc import (
     KAKAO_COLLECTION_OPERATIONS,
     CollectionReply,
     ErrorCode,
+    GetKakaoPeriodicWindowRequest,
     GetKakaoRoomCollectionViewRequest,
     KakaoRoomCollectionFailure,
     KakaoRoomCollectionReply,
     Operation,
+    ResumeKakaoPeriodicWindowRequest,
     StartKakaoRoomCollectionRequest,
     check_collection_reply,
     parse_collection_reply,
     parse_collection_request,
+)
+from eom_catalog_contracts.kakao_periodic_resume import (
+    KakaoPeriodicCheckpoint,
+    KakaoPeriodicWindowView,
 )
 from eom_identifiers import canonical_json_bytes
 from eom_operator_identity import ActorContext, ActorSource, ActorType
@@ -27,9 +35,47 @@ from pydantic import TypeAdapter
 from .kakao_archive_authorization import KakaoArchiveError
 from .kakao_collection_service import KakaoCollectionService
 
+if TYPE_CHECKING:
+    from .kakao_periodic_window_service import KakaoPeriodicWindowService
+    from .kakao_room_intake import KakaoRoomIntakeService
+
+
+def _periodic_result(
+    actor: ActorContext,
+    request: GetKakaoPeriodicWindowRequest | ResumeKakaoPeriodicWindowRequest,
+    periodic: KakaoPeriodicWindowService | None,
+    intake: KakaoRoomIntakeService | None,
+) -> KakaoPeriodicWindowView:
+    if periodic is None or intake is None:
+        raise KakaoArchiveError("KAKAO_ARCHIVE_PERIODIC_DISABLED")
+    if isinstance(request, GetKakaoPeriodicWindowRequest):
+        binding = request.source_binding_id
+        state = periodic.get_active_window(actor, binding)
+    else:
+        binding = request.command.source_binding_id
+        try:
+            state = periodic.resume_after_manual_confirmation(actor, request.command, intake=intake)
+        except KakaoArchiveError as error:
+            if error.code in {
+                "KAKAO_ARCHIVE_ADMISSION_EVIDENCE_INVALID",
+                "KAKAO_ARCHIVE_MANUAL_CAPTURE_UNCONFIRMED",
+                "KAKAO_ARCHIVE_MANUAL_CAPTURE_STALE",
+                "KAKAO_ARCHIVE_PERIODIC_CHANNEL_UNVERIFIED",
+            }:
+                raise KakaoArchiveError("KAKAO_ARCHIVE_PERIODIC_REAUTH_UNVERIFIED") from None
+            raise
+    checkpoint = (
+        KakaoPeriodicCheckpoint.model_validate(state, from_attributes=True) if state else None
+    )
+    return KakaoPeriodicWindowView(source_binding_id=binding, window=checkpoint)
+
 
 def dispatch_kakao_collection(
-    service: KakaoCollectionService | None, value: dict[str, object]
+    service: KakaoCollectionService | None,
+    value: dict[str, object],
+    *,
+    periodic: KakaoPeriodicWindowService | None = None,
+    intake: KakaoRoomIntakeService | None = None,
 ) -> bytes:
     operation = value.get("operation")
     if not isinstance(operation, str) or operation not in KAKAO_COLLECTION_OPERATIONS:
@@ -55,13 +101,6 @@ def dispatch_kakao_collection(
         reply = failure("KAKAO_ARCHIVE_REQUEST_INVALID")
     else:
         try:
-            if service is None:
-                return (
-                    canonical_json_bytes(
-                        failure("CATALOG_APPLICATION_UNAVAILABLE").model_dump(mode="json")
-                    )
-                    + b"\n"
-                )
             actor = ActorContext(
                 actor_type=ActorType.OPERATOR,
                 operator_id=request.actor_id,
@@ -71,8 +110,14 @@ def dispatch_kakao_collection(
                 permissions=frozenset(),
                 source=ActorSource.APPLICATION_API,
             )
-            result: KakaoCollectionStatus | KakaoCollectionStatusView
-            if isinstance(request, StartKakaoRoomCollectionRequest):
+            result: KakaoCollectionStatus | KakaoCollectionStatusView | KakaoPeriodicWindowView
+            if isinstance(
+                request, (GetKakaoPeriodicWindowRequest, ResumeKakaoPeriodicWindowRequest)
+            ):
+                result = _periodic_result(actor, request, periodic, intake)
+            elif service is None:
+                raise KakaoArchiveError("CATALOG_APPLICATION_UNAVAILABLE")
+            elif isinstance(request, StartKakaoRoomCollectionRequest):
                 result = service.start_registered_room(
                     actor,
                     request.selection,

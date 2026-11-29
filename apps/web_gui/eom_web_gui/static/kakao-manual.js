@@ -23,7 +23,7 @@ function checked(value, bindingId, leaseId = null) {
 }
 
 export function createKakaoManual({document, api, explainError = () => "잠시 후 다시 확인해 주세요.",
-  schedule = setTimeout, unschedule = clearTimeout, now = Date.now, remoteViewEnabled = null, onViewerChange = null}) {
+  schedule = setTimeout, unschedule = clearTimeout, now = Date.now, remoteViewEnabled = null, onViewerChange = null, onConnectionChange = null}) {
   let root, owner = null, active = false, binding = null, lease = null;
   let roles = new Set(), permissions = new Set(), generation = 0, timer = null, expiryTimer = null;
   let intent = null, busy = false, message = "", failed = false, frame = null;
@@ -73,6 +73,7 @@ export function createKakaoManual({document, api, explainError = () => "잠시 �
       frame.setAttribute("sandbox", "allow-scripts allow-same-origin"); nodes.viewport.append(frame);
     }
     onViewerChange?.(view ? current : null);
+    onConnectionChange?.(Boolean(available() && (busy || pending || current && current.phase !== "ENDED")));
     nodes.unavailable.hidden = viewEnabled || !current?.ready;
     if (available() && current?.ready && !expired) {
       const token = generation;

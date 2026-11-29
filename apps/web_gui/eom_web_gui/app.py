@@ -298,7 +298,9 @@ def create_app(
     install_item_variation_list_routes(app, actual.gateway, require_session, require_csrf)
     install_kakao_archive_routes(app, actual.gateway, require_session, require_admin_csrf)
     install_kakao_capture_routes(app, actual.gateway, require_admin_session, require_admin_csrf)
-    install_kakao_collection_routes(app, actual.gateway, require_session, require_admin_csrf)
+    install_kakao_collection_routes(
+        app, actual.gateway, require_session, require_admin_session, require_admin_csrf
+    )
     install_kakao_student_routes(app, actual.gateway, require_session, require_csrf)
     install_kakao_roster_routes(app, actual.gateway, require_csrf)
     install_kakao_room_routes(app, actual.gateway, require_session, require_csrf)

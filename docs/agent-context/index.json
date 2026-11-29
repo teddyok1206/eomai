@@ -363,6 +363,7 @@
         "schemas/kakao-archive/auto-room-command-v3.schema.json",
         "schemas/kakao-archive/periodic-plan-v1.schema.json",
         "schemas/kakao-archive/periodic-resume-v1.schema.json",
+        "schemas/kakao-archive/catalog-kakao-periodic-recovery-v1.schema.json",
         "schemas/kakao-archive/room-inventory-observation-v1.schema.json",
         "schemas/kakao-archive/roster-room-capability-v1.schema.json",
         "schemas/kakao-archive/roster-room-capability-v2.schema.json",
@@ -380,6 +381,8 @@
         "services/catalog_service/eom_catalog_service/kakao_periodic_models.py",
         "services/catalog_service/eom_catalog_service/kakao_periodic_window_service.py",
         "services/catalog_service/eom_catalog_service/kakao_collection_continuation.py",
+        "apps/application_api/eom_api/routers/kakao_collections.py",
+        "apps/web_gui/eom_web_gui/static/kakao-periodic-recovery.js",
         "migrations/versions/20261129_0108_kakao_periodic_roster_link.py",
         "migrations/versions/20261129_0109_kakao_roster_due.py",
         "migrations/versions/20261129_0110_kakao_periodic_resume.py"
@@ -397,7 +400,10 @@
         "tests/integration/test_kakao_periodic_publication.py",
         "tests/integration/test_kakao_roster_inventory_publication.py",
         "tests/integration/test_kakao_roster_run_storage.py",
-        "tests/integration/test_kakao_periodic_window_storage.py"
+        "tests/integration/test_kakao_periodic_window_storage.py",
+        "tests/api/test_kakao_collection_routes.py",
+        "tests/web_gui/test_kakao_collection_routes.py",
+        "tests/web_gui/kakao_periodic_recovery_browser_checks.mjs"
       ],
       "reference_paths": [
         "docs/architecture/KAKAO_COLLECTION_EXECUTION_BOUNDARY.md",

@@ -7,7 +7,7 @@ import {createRequire} from "node:module";
 const require = createRequire(import.meta.url);
 const {chromium} = require(process.env.EOM_WEB_PLAYWRIGHT_MODULE);
 const root = new URL("../../apps/web_gui/eom_web_gui/static/", import.meta.url);
-const assets = new Map(await Promise.all(["styles.css", "kakao-archive.css", "kakao-archive.js", "kakao-roster.js", "kakao-reports.js", "kakao-publications.js", "kakao-study-editor.js", "kakao-concept-picker.js", "kakao-question-composer.js", "kakao-question-candidates.js", "kakao-students.js", "kakao-rooms.js", "kakao-room-collection.js", "kakao-manual.js", "kakao-supervised-room.js", "kakao-captures.js", "kakao-received-sources.js"].map(async name => [name, await readFile(new URL(name, root), "utf8")])));
+const assets = new Map(await Promise.all(["styles.css", "kakao-archive.css", "kakao-archive.js", "kakao-roster.js", "kakao-reports.js", "kakao-publications.js", "kakao-study-editor.js", "kakao-concept-picker.js", "kakao-question-composer.js", "kakao-question-candidates.js", "kakao-students.js", "kakao-rooms.js", "kakao-room-collection.js", "kakao-periodic-recovery.js", "kakao-manual.js", "kakao-supervised-room.js", "kakao-captures.js", "kakao-received-sources.js"].map(async name => [name, await readFile(new URL(name, root), "utf8")])));
 const policy = {include_images:true,interval_minutes:1440,question_rule_version:"turn_v1",source_timezone:"unknown"};
 const policyHash = "sha256:" + createHash("sha256").update(JSON.stringify(policy)).digest("hex");
 const app = `
@@ -19,6 +19,7 @@ const fresh=(name,digit='1')=>({schema_version:'kakao-source-binding/1.0',source
     sha256:${JSON.stringify(policyHash)},policy:${JSON.stringify(policy)},created_at:'2026-11-16T00:00:00Z'},
   schedule_enabled:false,capability_state:'NOT_VERIFIED',created_at:'2026-11-16T00:00:00Z',updated_at:'2026-11-16T00:00:00Z'});
 const api=async(path,options={})=>{
+  if(path.startsWith('/kakao-archive/collections/periodic/active?'))throw {code:'KAKAO_ARCHIVE_PERIODIC_DISABLED'};
   fixture.calls.push({path,method:options.method||'GET',body:options.body,headers:options.headers,mutation:options.mutation});
   if(path.startsWith('/kakao-archive/students?'))return {items:[],next_cursor:null};
   if(path.startsWith('/kakao-archive/rooms?'))return {items:[],next_cursor:null};

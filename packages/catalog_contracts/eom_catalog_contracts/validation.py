@@ -184,6 +184,12 @@ CATALOG_SCHEMA_RESOURCES: Mapping[str, CatalogSchemaResource] = MappingProxyType
             "1.0",
             "sha256:c23180ee7bbd8000a6ca6703660c873b5484bd5967e08260c8d7187ffb78d13b",
         ),
+        "catalog-kakao-periodic-recovery-v1": CatalogSchemaResource(
+            "schemas/kakao-archive/catalog-kakao-periodic-recovery-v1.schema.json",
+            "resources/kakao-archive/catalog-kakao-periodic-recovery-v1.schema.json",
+            "1.0",
+            "sha256:6efb328cfede53b010840480da7a1fb6665d0875711c096af279d90019585a3e",
+        ),
         "kakao-manual-room-intake-v1": CatalogSchemaResource(
             "schemas/kakao-archive/manual-room-intake-v1.schema.json",
             "resources/kakao-archive/manual-room-intake-v1.schema.json",

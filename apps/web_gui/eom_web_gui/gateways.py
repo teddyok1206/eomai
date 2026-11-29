@@ -200,6 +200,8 @@ from eom_web_gui.kakao_capture_contracts import (
     SupervisedSourceScope,
 )
 from eom_web_gui.kakao_collection_contracts import (
+    PeriodicResume,
+    PeriodicWindowView,
     RoomCollectionStart,
     RoomCollectionStatus,
     RoomCollectionStatusView,
@@ -640,6 +642,14 @@ class ApplicationGateway(Protocol):
         *,
         include_failure_reason: bool = False,
     ) -> RoomCollectionStatus | RoomCollectionStatusView: ...
+
+    async def kakao_periodic_window(
+        self, session: WebSession, source_binding_id: str
+    ) -> PeriodicWindowView: ...
+
+    async def kakao_periodic_resume(
+        self, session: WebSession, command: PeriodicResume, if_match: str
+    ) -> PeriodicWindowView: ...
 
     async def kakao_manual_start(
         self, session: WebSession, value: ManualStart, idempotency_key: str
@@ -1817,6 +1827,49 @@ class HttpApplicationGateway:
             return result
         except ValueError as error:
             raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
+
+    @staticmethod
+    def _kakao_periodic_result(
+        data: object, source_binding_id: str, command: PeriodicResume | None = None
+    ) -> PeriodicWindowView:
+        try:
+            view = PeriodicWindowView.model_validate(data)
+            if view.source_binding_id != source_binding_id:
+                raise ValueError("different collection binding")
+            if command is not None:
+                state = view.window
+                if state is None or (state.window_key, state.state, state.resource_version) != (
+                    command.window_key,
+                    "OPEN",
+                    command.expected_window_version + 1,
+                ):
+                    raise ValueError("different recovery checkpoint")
+            return view
+        except ValueError as error:
+            raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
+
+    async def kakao_periodic_window(
+        self, session: WebSession, source_binding_id: str
+    ) -> PeriodicWindowView:
+        response = await self._authorized(
+            session,
+            "GET",
+            "/api/v1/kakao-archive/collections/periodic/active",
+            params={"source_binding_id": source_binding_id},
+        )
+        return self._kakao_periodic_result(self._data(response), source_binding_id)
+
+    async def kakao_periodic_resume(
+        self, session: WebSession, command: PeriodicResume, if_match: str
+    ) -> PeriodicWindowView:
+        response = await self._authorized(
+            session,
+            "POST",
+            "/api/v1/kakao-archive/collections/periodic/resume",
+            headers={"If-Match": if_match, "Idempotency-Key": command.confirmation_idempotency_key},
+            json=command.model_dump(mode="json"),
+        )
+        return self._kakao_periodic_result(self._data(response), command.source_binding_id, command)
 
     async def kakao_collection_start(
         self, session: WebSession, value: RoomCollectionStart, idempotency_key: str, if_match: str

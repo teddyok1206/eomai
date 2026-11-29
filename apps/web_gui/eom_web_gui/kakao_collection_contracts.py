@@ -62,3 +62,32 @@ class RoomCollectionStatusView(WebModel):
         if self.failure_reason is not None and self.collection.state != "FAILED":
             raise ValueError("failure reason without a failed collection")
         return self
+
+
+class PeriodicResume(WebModel):
+    schema_version: Literal["kakao-periodic-resume/1.0"]
+    source_binding_id: BindingId
+    window_key: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    expected_window_version: int = Field(strict=True, ge=1, le=2147483646)
+    confirmation_idempotency_key: str = Field(pattern=r"^[!-~]{16,128}$", repr=False)
+
+
+class PeriodicWindow(WebModel):
+    window_key: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    state: Literal["OPEN", "AUTH_REQUIRED"]
+    next_ordinal: int = Field(strict=True, ge=0)
+    room_count: int = Field(strict=True, ge=1, le=10000)
+    unresolved_rooms: int = Field(strict=True, ge=0)
+    resource_version: int = Field(strict=True, ge=1, le=2147483647)
+
+    @model_validator(mode="after")
+    def valid_cursor(self) -> Self:
+        if not self.unresolved_rooms <= self.next_ordinal < self.room_count:
+            raise ValueError("invalid periodic progress")
+        return self
+
+
+class PeriodicWindowView(WebModel):
+    schema_version: Literal["kakao-periodic-window-view/1.0"]
+    source_binding_id: BindingId
+    window: PeriodicWindow | None

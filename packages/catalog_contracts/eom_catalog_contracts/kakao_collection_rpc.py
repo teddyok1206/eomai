@@ -9,11 +9,16 @@ from .kakao_archive_binding import KakaoPolicyRevisionId
 from .kakao_archive_rpc import IdempotencyKey, RequestId
 from .kakao_capability import ConfirmKakaoCapability
 from .kakao_collection import KakaoCollectionStatus, KakaoCollectionStatusView, KakaoRunId
+from .kakao_periodic_resume import KakaoPeriodicResume, KakaoPeriodicWindowView
 from .models import FrozenModel, UtcDatetime
 from .validation import validate_contract
 
 type Operation = Literal[
-    "START_KAKAO_ROOM_COLLECTION", "GET_KAKAO_ROOM_COLLECTION", "GET_KAKAO_ROOM_COLLECTION_VIEW"
+    "START_KAKAO_ROOM_COLLECTION",
+    "GET_KAKAO_ROOM_COLLECTION",
+    "GET_KAKAO_ROOM_COLLECTION_VIEW",
+    "GET_KAKAO_PERIODIC_WINDOW",
+    "RESUME_KAKAO_PERIODIC_WINDOW",
 ]
 type ErrorCode = Literal[
     "KAKAO_ARCHIVE_REQUEST_INVALID",
@@ -26,6 +31,9 @@ type ErrorCode = Literal[
     "KAKAO_ARCHIVE_COLLECTION_ALREADY_PENDING",
     "KAKAO_ARCHIVE_COLLECTION_CAPABILITY_MISMATCH",
     "KAKAO_ARCHIVE_CAPABILITY_EVIDENCE_INVALID",
+    "KAKAO_ARCHIVE_PERIODIC_DISABLED",
+    "KAKAO_ARCHIVE_PERIODIC_PLAN_STALE",
+    "KAKAO_ARCHIVE_PERIODIC_REAUTH_UNVERIFIED",
     "CATALOG_APPLICATION_UNAVAILABLE",
     "CATALOG_APPLICATION_INTERNAL_ERROR",
 ]
@@ -60,11 +68,21 @@ class GetKakaoRoomCollectionViewRequest(_CollectionIdentity):
     operation: Literal["GET_KAKAO_ROOM_COLLECTION_VIEW"] = "GET_KAKAO_ROOM_COLLECTION_VIEW"
 
 
+class GetKakaoPeriodicWindowRequest(_Identity):
+    operation: Literal["GET_KAKAO_PERIODIC_WINDOW"] = "GET_KAKAO_PERIODIC_WINDOW"
+    source_binding_id: KakaoBindingId
+
+
+class ResumeKakaoPeriodicWindowRequest(_Identity):
+    operation: Literal["RESUME_KAKAO_PERIODIC_WINDOW"] = "RESUME_KAKAO_PERIODIC_WINDOW"
+    command: KakaoPeriodicResume
+
+
 class KakaoRoomCollectionReply(FrozenModel):
     operation: Operation
     request_id: RequestId
     status: Literal["OK"] = "OK"
-    result: KakaoCollectionStatus | KakaoCollectionStatusView
+    result: KakaoCollectionStatus | KakaoCollectionStatusView | KakaoPeriodicWindowView
     error_code: None = None
 
 
@@ -79,7 +97,9 @@ class KakaoRoomCollectionFailure(FrozenModel):
 type CollectionRequest = Annotated[
     StartKakaoRoomCollectionRequest
     | GetKakaoRoomCollectionRequest
-    | GetKakaoRoomCollectionViewRequest,
+    | GetKakaoRoomCollectionViewRequest
+    | GetKakaoPeriodicWindowRequest
+    | ResumeKakaoPeriodicWindowRequest,
     Field(discriminator="operation"),
 ]
 type CollectionReply = Annotated[
@@ -90,8 +110,11 @@ _REPLY: TypeAdapter[CollectionReply] = TypeAdapter(CollectionReply)
 
 
 def _wire_schema(value: dict[str, object]) -> str:
-    if value.get("operation") == "GET_KAKAO_ROOM_COLLECTION_VIEW":
+    operation = value.get("operation")
+    if operation == "GET_KAKAO_ROOM_COLLECTION_VIEW":
         return "catalog-kakao-collection-view-v1"
+    if operation in ("GET_KAKAO_PERIODIC_WINDOW", "RESUME_KAKAO_PERIODIC_WINDOW"):
+        return "catalog-kakao-periodic-recovery-v1"
     return "catalog-kakao-collection-v1"
 
 
@@ -111,6 +134,28 @@ def check_collection_reply(request: CollectionRequest, reply: CollectionReply) -
     if isinstance(reply, KakaoRoomCollectionFailure):
         return
     result = reply.result
+    if isinstance(request, (GetKakaoPeriodicWindowRequest, ResumeKakaoPeriodicWindowRequest)):
+        binding_id = (
+            request.source_binding_id
+            if isinstance(request, GetKakaoPeriodicWindowRequest)
+            else request.command.source_binding_id
+        )
+        if (
+            not isinstance(result, KakaoPeriodicWindowView)
+            or result.source_binding_id != binding_id
+        ):
+            raise ValueError("KAKAO_ARCHIVE_RESULT_INVALID")
+        if isinstance(request, ResumeKakaoPeriodicWindowRequest):
+            window, command = result.window, request.command
+            if window is None or (window.window_key, window.state, window.resource_version) != (
+                command.window_key,
+                "OPEN",
+                command.expected_window_version + 1,
+            ):
+                raise ValueError("KAKAO_ARCHIVE_RESULT_INVALID")
+        return
+    if isinstance(result, KakaoPeriodicWindowView):
+        raise ValueError("KAKAO_ARCHIVE_RESULT_INVALID")
     if isinstance(request, GetKakaoRoomCollectionViewRequest) != isinstance(
         result, KakaoCollectionStatusView
     ):

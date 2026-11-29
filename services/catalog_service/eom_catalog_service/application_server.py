@@ -338,6 +338,7 @@ _LOGGER = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from eom_catalog_service.kakao_capture_intake_service import KakaoCaptureIntakeService
     from eom_catalog_service.kakao_collection_service import KakaoCollectionService
+    from eom_catalog_service.kakao_periodic_window_service import KakaoPeriodicWindowService
     from eom_catalog_service.kakao_report_workspace import KakaoReportWorkspace
     from eom_catalog_service.kakao_supervised_source_workspace import KakaoSupervisedSourceWorkspace
 CATALOG_APPLICATION_SOCKET = Path(CATALOG_APPLICATION_SOCKET_PATH)
@@ -395,7 +396,15 @@ class _CatalogApplicationHandler(socketserver.StreamRequestHandler):
                 self.wfile.flush()
                 return
             if isinstance(raw_operation, str) and raw_operation in KAKAO_COLLECTION_OPERATIONS:
-                self.wfile.write(dispatch_kakao_collection(self.server.kakao_collections, value))
+                captures = self.server.kakao_captures
+                self.wfile.write(
+                    dispatch_kakao_collection(
+                        self.server.kakao_collections,
+                        value,
+                        periodic=self.server.kakao_periodic_windows,
+                        intake=captures.intake if captures is not None else None,
+                    )
+                )
                 self.wfile.flush()
                 return
             if isinstance(raw_operation, str) and raw_operation in KAKAO_STUDENT_OPERATIONS:
@@ -2218,6 +2227,7 @@ class CatalogApplicationServer(_ThreadingUnixServer):
         kakao_captures: KakaoCaptureIntakeService | None = None,
         kakao_supervised_sources: KakaoSupervisedSourceWorkspace | None = None,
         kakao_collections: KakaoCollectionService | None = None,
+        kakao_periodic_windows: KakaoPeriodicWindowService | None = None,
         chat_knowledge: ChatKnowledgeResolutionService | None = None,
         chat_rag: ChatRagResolutionService | None = None,
         inference_transfer_metadata: CatalogInferenceTransferMetadataService | None = None,
@@ -2274,6 +2284,7 @@ class CatalogApplicationServer(_ThreadingUnixServer):
         self.kakao_captures = kakao_captures
         self.kakao_supervised_sources = kakao_supervised_sources
         self.kakao_collections = kakao_collections
+        self.kakao_periodic_windows = kakao_periodic_windows
         self.chat_knowledge = chat_knowledge
         self.chat_rag = chat_rag
         self.inference_transfer_metadata = inference_transfer_metadata

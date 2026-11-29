@@ -554,6 +554,24 @@ class KakaoPeriodicWindowService:
                 raise KakaoArchiveError("KAKAO_ARCHIVE_RESOURCE_NOT_FOUND")
             return _status(row)
 
+    def get_active_window(
+        self, actor: ActorContext, binding_id: str
+    ) -> PeriodicWindowStatus | None:
+        """Owned active cursor only; no artifact materialization or scheduler side effects."""
+        with self._sessions.begin() as session:
+            binding = self._operator(session, actor, binding_id, lock=False)
+            row = session.scalar(
+                select(Window).where(
+                    Window.source_binding_id == binding.source_binding_id,
+                    Window.owner_operator_id == binding.owner_operator_id,
+                    Window.state.in_((literal_column("'OPEN'"), literal_column("'AUTH_REQUIRED'"))),
+                )
+            )
+            if row is None:
+                return None
+            self._owner(session, row, lock=False)
+            return _status(row)
+
     def pending_for_stopped_profile(self, profile_id: str) -> str | None:
         """One indexed active window for the installed profile, never a browser claim."""
         with self._sessions.begin() as session:

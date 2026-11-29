@@ -19,6 +19,7 @@ import pytest
         ("kakao_reports_browser_checks.mjs", "KAKAO_REPORTS_BROWSER=PASS"),
         ("kakao_rooms_browser_checks.mjs", "KAKAO_ROOMS_BROWSER=PASS"),
         ("kakao_room_collection_browser_checks.mjs", "KAKAO_ROOM_COLLECTION_BROWSER=PASS"),
+        ("kakao_periodic_recovery_browser_checks.mjs", "KAKAO_PERIODIC_RECOVERY_BROWSER=PASS"),
         ("kakao_manual_browser_checks.mjs", "KAKAO_MANUAL_BROWSER=PASS"),
         ("kakao_supervised_browser_checks.mjs", "KAKAO_SUPERVISED_BROWSER=PASS"),
         ("kakao_captures_browser_checks.mjs", "KAKAO_CAPTURES_BROWSER=PASS"),

@@ -38,6 +38,10 @@ class KakaoCollectionContinuation:
         self._scope: tuple[str, str, tuple[str, str], RoomNavigation] | None = None
         self._dispatched: str | None = None
 
+    @property
+    def periodic_windows(self) -> KakaoPeriodicWindowService | None:
+        return self._periodic
+
     def advance_once(self) -> Progress:
         if not self._tick.acquire(blocking=False):
             return "WAITING"

@@ -8,6 +8,8 @@ from eom_api_contracts import SingleResponse
 from eom_api_contracts.kakao_collection import (
     KakaoCollectionStatus,
     KakaoCollectionStatusView,
+    KakaoPeriodicResume,
+    KakaoPeriodicWindowView,
     KakaoRoomCollectionSelection,
 )
 from eom_operator_identity import PermissionKey
@@ -32,6 +34,9 @@ ERROR_STATUS = {
     "KAKAO_ARCHIVE_COLLECTION_ALREADY_PENDING": 409,
     "KAKAO_ARCHIVE_COLLECTION_CAPABILITY_MISMATCH": 409,
     "KAKAO_ARCHIVE_CAPABILITY_EVIDENCE_INVALID": 409,
+    "KAKAO_ARCHIVE_PERIODIC_DISABLED": 404,
+    "KAKAO_ARCHIVE_PERIODIC_PLAN_STALE": 409,
+    "KAKAO_ARCHIVE_PERIODIC_REAUTH_UNVERIFIED": 409,
 }
 
 
@@ -74,6 +79,63 @@ def start_collection(
             expected_policy_revision_id=body.expected_policy_revision_id,
             actor=request.state.request_context.actor(),
             idempotency_key=idempotency_key,
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return one(request, result)
+
+
+@router.get(
+    "/periodic/active",
+    operation_id="kakao_periodic_window",
+    response_model=SingleResponse[KakaoPeriodicWindowView],
+    dependencies=[Depends(COLLECT)],
+    openapi_extra={"x-eom-additional-permissions": [PermissionKey.KAKAO_ARCHIVE_READ.value]},
+)
+def read_periodic_window(
+    request: Request,
+    response: Response,
+    authentication: Auth,
+    source_binding_id: Annotated[str, Query(pattern=r"^kakaobinding_[0-9a-f]{32}$")],
+) -> SingleResponse[KakaoPeriodicWindowView]:
+    READ(request, authentication)
+    with _boundary():
+        result = request.app.state.services.catalog_application.get_kakao_periodic_window(
+            source_binding_id, actor=request.state.request_context.actor()
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return one(request, result)
+
+
+@router.post(
+    "/periodic/resume",
+    operation_id="kakao_periodic_resume",
+    response_model=SingleResponse[KakaoPeriodicWindowView],
+    dependencies=[Depends(COLLECT)],
+    openapi_extra={"x-eom-additional-permissions": [PermissionKey.KAKAO_ARCHIVE_READ.value]},
+)
+def resume_periodic_window(
+    request: Request,
+    response: Response,
+    body: KakaoPeriodicResume,
+    authentication: Auth,
+    idempotency_key: IdempotencyKey,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+) -> SingleResponse[KakaoPeriodicWindowView]:
+    READ(request, authentication)
+    if if_match != etag(body.expected_window_version):
+        raise ApiError(
+            412, "API_PRECONDITION_FAILED", "Precondition failed", "The window ETag must match."
+        )
+    if idempotency_key != body.confirmation_idempotency_key:
+        raise ApiError(
+            422,
+            "KAKAO_ARCHIVE_REQUEST_INVALID",
+            "Invalid recovery request",
+            "The confirmation key must match the request header.",
+        )
+    with _boundary():
+        result = request.app.state.services.catalog_application.resume_kakao_periodic_window(
+            body, actor=request.state.request_context.actor()
         )
     response.headers["Cache-Control"] = "no-store"
     return one(request, result)

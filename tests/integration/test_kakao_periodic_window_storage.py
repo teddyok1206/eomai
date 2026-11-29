@@ -1,5 +1,6 @@
 """Existing room runtime boundary and durable periodic cursors, disposable PostgreSQL only."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -25,6 +26,7 @@ from eom_catalog_service.kakao_archive_service import KakaoArchiveService
 from eom_catalog_service.kakao_capability_service import KakaoCapabilityService
 from eom_catalog_service.kakao_collection_attempt_service import KakaoCollectionAttemptService
 from eom_catalog_service.kakao_collection_browser_service import KakaoCollectionBrowserService
+from eom_catalog_service.kakao_collection_dispatch import dispatch_kakao_collection
 from eom_catalog_service.kakao_collection_input_publication import prepare_kakao_registered_room
 from eom_catalog_service.kakao_collection_models import KakaoCollectionRunRecord as Run
 from eom_catalog_service.kakao_collection_service import KakaoCollectionService
@@ -816,6 +818,30 @@ def test_periodic_resume_preserves_previous_room_and_replays_exact_checkpoint(
         read_download=lambda *_: pytest.fail("recovery must not read the original download"),
     )
     windows = KakaoPeriodicWindowService(catalog_role, collections=collections)
+    identity = dict(
+        actor_id=h.actor.operator_id,
+        session_id=h.actor.session_id,
+        request_id="periodic-archive-test",
+        authentication_time=h.actor.authentication_time.isoformat(),
+    )
+
+    def rpc(operation, **payload):
+        return json.loads(
+            dispatch_kakao_collection(
+                collections,
+                dict(operation=operation, **identity, **payload),
+                periodic=windows,
+                intake=intake,
+            )
+        )
+
+    def active():
+        return rpc("GET_KAKAO_PERIODIC_WINDOW", source_binding_id=h.binding)["result"]["window"]
+
+    def remote_resume(body):
+        return rpc("RESUME_KAKAO_PERIODIC_WINDOW", command=body.model_dump(mode="json"))
+
+    assert active()["state"] == "AUTH_REQUIRED"
     prior = KakaoPeriodicResume(
         source_binding_id=h.binding,
         window_key=key,
@@ -824,6 +850,7 @@ def test_periodic_resume_preserves_previous_room_and_replays_exact_checkpoint(
     )
     with pytest.raises(KakaoArchiveError, match="REAUTH_UNVERIFIED"):
         windows.resume_after_manual_confirmation(h.actor, prior, intake=intake)
+    assert remote_resume(prior)["error_code"] == "KAKAO_ARCHIVE_PERIODIC_REAUTH_UNVERIFIED"
     with (
         pytest.raises(DBAPIError, match="KAKAO_PERIODIC_WINDOW_TRANSITION_INVALID"),
         catalog_role.begin() as connection,
@@ -891,6 +918,7 @@ def test_periodic_resume_preserves_previous_room_and_replays_exact_checkpoint(
         1,
         1,
     )
+    assert active()["resource_version"] == paused.resource_version + 1
     with pytest.raises(KakaoArchiveError, match="IDEMPOTENCY_CONFLICT"):
         windows.resume_after_manual_confirmation(h.actor, prior, intake=intake)
     with Session(scheduled.engine) as session:
@@ -922,6 +950,12 @@ def test_periodic_resume_preserves_previous_room_and_replays_exact_checkpoint(
         )
         assert (
             windows.resume_after_manual_confirmation(h.actor, command, intake=intake) == reopened[0]
+        )
+        replay = remote_resume(command)["result"]["window"]
+        assert (replay["state"], replay["resource_version"], replay["next_ordinal"]) == (
+            "OPEN",
+            paused.resource_version + 1,
+            paused.next_ordinal,
         )
 
     # A fresh AUTO login refusal pauses again; a consumed lease cannot start a third attempt.
