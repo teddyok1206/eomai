@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from typing import cast
 from uuid import uuid4
@@ -186,6 +186,60 @@ class KakaoRoomService:
         return row
 
     @staticmethod
+    def _by_provider_identity(
+        session: Session,
+        owner: str,
+        binding_id: str,
+        digests: Collection[str],
+        *,
+        lock: bool = False,
+    ) -> dict[str, KakaoRoomRecord]:
+        if not digests:
+            return {}
+        query = select(KakaoRoomRecord).where(
+            KakaoRoomRecord.owner_operator_id == owner,
+            KakaoRoomRecord.source_binding_id == binding_id,
+            KakaoRoomRecord.identity_level.in_(("SOURCE_VERIFIED", "MANUAL_CONFIRMED")),
+            KakaoRoomRecord.source_identity_sha256.in_(digests),
+        )
+        if lock:
+            query = query.with_for_update(read=True)
+        rooms: dict[str, KakaoRoomRecord] = {}
+        for room in session.scalars(query):
+            if room.source_identity_sha256 in rooms:
+                # Legacy aliases need an explicit decision; choosing either loses lineage.
+                raise KakaoArchiveError("KAKAO_ARCHIVE_ROOM_IDENTITY_AMBIGUOUS")
+            rooms[room.source_identity_sha256] = room
+        return rooms
+
+    def resolve_inventory_room_ids(
+        self,
+        actor: ActorContext,
+        binding_id: str,
+        *,
+        expected_binding_version: int,
+        identity_digests: Collection[str],
+    ) -> dict[str, str]:
+        """Resolve a roster's canonical active Room IDs, without granting collection authority."""
+        if len(identity_digests) > 10000 or any(
+            not isinstance(digest, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None
+            for digest in identity_digests
+        ):
+            raise KakaoArchiveError("KAKAO_ARCHIVE_REQUEST_INVALID")
+        digests = frozenset(identity_digests)
+        with self._sessions.begin() as session:
+            owner = self._authorize(session, actor, PermissionKey.KAKAO_ARCHIVE_COLLECT)
+            binding = self._binding(session, owner, binding_id, mutate=True)
+            if binding.resource_version != expected_binding_version:
+                raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+            rooms = self._by_provider_identity(session, owner, binding_id, digests)
+            if rooms.keys() != digests:
+                raise KakaoArchiveError("KAKAO_ARCHIVE_ROOM_NOT_REGISTERED")
+            if any(room.state != "ACTIVE" for room in rooms.values()):
+                raise KakaoArchiveError("KAKAO_ARCHIVE_ROOM_RETIRED")
+            return {digest: room.room_id for digest, room in rooms.items()}
+
+    @staticmethod
     def _mapped_view(session: Session, room: KakaoRoomRecord, revision_id: str) -> KakaoRoom:
         row = session.execute(
             select(KakaoRoomMappingRevisionRecord, KakaoStudentDisplayRevisionRecord)
@@ -313,18 +367,15 @@ class KakaoRoomService:
                 session,
                 owner,
                 "room-identity/" + observation.source_binding_id,
-                observation.identity_level + ":" + observation.source_identity_sha256,
+                observation.source_identity_sha256,
             )
-            room = session.scalar(
-                select(KakaoRoomRecord)
-                .where(
-                    KakaoRoomRecord.owner_operator_id == owner,
-                    KakaoRoomRecord.source_binding_id == observation.source_binding_id,
-                    KakaoRoomRecord.identity_level == observation.identity_level,
-                    KakaoRoomRecord.source_identity_sha256 == observation.source_identity_sha256,
-                )
-                .with_for_update(read=True)
-            )
+            room = self._by_provider_identity(
+                session,
+                owner,
+                observation.source_binding_id,
+                (observation.source_identity_sha256,),
+                lock=True,
+            ).get(observation.source_identity_sha256)
             now = datetime.now(UTC)
             if room is None:
                 room = KakaoRoomRecord(

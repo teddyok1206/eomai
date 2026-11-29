@@ -69,6 +69,7 @@ def observed_manual_room_keys(document_path: str, download_path: str) -> tuple[s
 
 
 def manual_room_identity_sha256(channel_key: str, room_key: str) -> str:
+    """Stable provider identity shared by manual and roster evidence; not a proof hash."""
     return sha256_bytes(
         canonical_json_bytes(
             dict(provider="KAKAO_CHANNEL_ADMIN", channel_key=channel_key, room_key=room_key)

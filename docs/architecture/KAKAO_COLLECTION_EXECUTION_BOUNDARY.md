@@ -90,6 +90,37 @@ O(1)이다. 별도 파일 index나 실행 queue 없이 기존 run/task의 실제
   room status와 run 결과를 복제하거나 완료 때 과거 run 전부를 다시 세는 방식 대신 위
   연결과 O(1) 진행을 사용한다. 실제 timer 및 전체 목록의 채택은 각각 별도 통과 조건이다.
 
+### 확인된 목록을 정본 방과 연결하는 경계
+
+- Catalog의 방 디렉터리가 방 ID·학생 mapping의 정본이다. 수동 확인과 목록 확인은 서로
+  다른 검증 경로지만 같은 `(binding, provider channel key, provider room key)`의 근거다.
+  이름·화면 순번으로 병합하지 않는다. 같은 provider digest가 이미 두 정본과 연결된 경우
+  정리를 요구하며 어떤 이력도 자동 선택·삭제하지 않는다.
+- 새 roster 근거는 고정 `INVENTORY` 명령의 binding·profile epoch·실행 ID에 연결된 두
+  독립 순회만 받는다. catalog가 공급한 검증된 capability의 scope 및 channel과 일치하고,
+  각 scope에 명시적인 끝과 완료된 로딩이 있어야 한다. 열린 방 하나를 전체 범위로 승격하지
+  않는다. 권한·고정 capability 및 증거의 파일 종류/크기/hash는 실제 채택 owner가 다시
+  확인한다. 합성 입력은 이 규칙만 검증하며 실제 채널의 scope를 인가하지 않는다.
+- 전환 중에는 수동 방의 identity level·최초 등록 근거·매핑 revision을 수정하지 않는다.
+  같은 provider digest에는 기존 Room ID를 사용한다. 새 방은 사용자가 학생을 연결하기 전
+  `UNMAPPED`다. C1 inventory는 순회 관측과 room mapping을 구별하며 방을 논리 ID로만
+  나열한다. 모든 검증된 방의 정본을 확인하지 못하면 새 완전 인벤토리는 발행하지 않는다.
+- scope별 cursor 순서와 집합 비교에는 map/set을 사용한다. 두 회차에 각각 최대 1,000
+  페이지·50,000 관측, 최대 10,000 고유 방만 인정한다. 하나의 정합 근거를 C1 member
+  pointer로 공유하며 방마다 전체 목록 bytes를 복제하지 않는다. 방 등록은 binding의
+  동일 digest lock 및 기존 unique 인덱스를 사용한다. 동급·교차 근거 등록을 직렬화하고,
+  과거 정본이 이미 충돌한 경우에는 fail-closed한다.
+- Collector는 조회 전용 화면 관측값을 자신에게 배정된 local workspace에만 제출한다.
+  Catalog는 명령→관측→정본 방 ID→C1 형식의 변환만 수행하고, 채택/권한 관리·Artifact
+  발행은 기존 owner 경계를 사용한다. NAS I/O를 방 등록 잠금 안으로 옮기지 않는다.
+  증거 fingerprint가 같은 요청의 재전송은 최초 mapping revision을 반환한다. 같은 이름을
+  연결하거나 등록된 방 목록을 전체 scope로 가정하는 방식은 누락/학생 혼입을 막지 못한다.
+- 완전 인벤토리의 발행은 기존 control Artifact owner에 한 쌍(`inventory.json`, 원래 순회
+  증거)을 한 번에 저장한다. immutable inventory revision별 같은 파일 집합만 재전송하며
+  누락된 방·binding version 밀림·현재 프로필/권한 철회를 명시적으로 거절한다. 권한과 정본
+  방 목록은 파일 I/O 전후에서 검사한다. 발행 뒤 응답이 끊겼다고 재수집하지 않는다. 실제
+  checkpoint가 붙기 전에 발행된 포인터 자체는 브라우저나 다음 수집을 열 권한이 아니다.
+
 ### 실제 목록의 제한된 관측
 
 초기 실방 검증에서만 승인된 MANUAL 프로필·정확한 채널 목록·UTC 종료 시각을 pin한

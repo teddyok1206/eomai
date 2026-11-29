@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import pytest
 from eom_catalog_contracts.kakao_archive_binding import KakaoBindingRetire
+from eom_catalog_contracts.kakao_room_intake import manual_room_identity_sha256
 from eom_catalog_contracts.kakao_rooms import (
     ROOM_OBSERVATION_REF,
     KakaoRoomMap,
@@ -30,6 +31,7 @@ from eom_catalog_service.kakao_room_models import (
     KakaoRoomRecord,
 )
 from eom_catalog_service.kakao_room_service import KakaoRoomService
+from eom_catalog_service.kakao_roster_inventory import reconcile_roster_observation
 from eom_catalog_service.kakao_student_models import KakaoStudentRecord
 from eom_catalog_service.kakao_student_service import KakaoStudentService
 from eom_identifiers import canonical_json_bytes, sha256_bytes
@@ -42,6 +44,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
 from tests.integration.test_kakao_archive_storage import create, make_actor
+from tests.unit.test_kakao_roster_inventory import roster_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.api_integration]
 
@@ -117,13 +120,15 @@ def store_evidence(engine: Engine, raw: bytes, *, kind: str, member: str, schema
 
 
 def observed(engine: Engine, binding_id: str, **changes):
-    source = store_evidence(
-        engine,
-        b'{"synthetic_source":true}',
-        kind="test-kakao-source",
-        member="source.json",
-        schema="eom://schemas/test-kakao-source/1.0",
-    )
+    source = changes.pop("source_evidence", None)
+    if source is None:
+        source = store_evidence(
+            engine,
+            b'{"synthetic_source":true}',
+            kind="test-kakao-source",
+            member="source.json",
+            schema="eom://schemas/test-kakao-source/1.0",
+        )
     value = dict(
         source_binding_id=binding_id,
         proposed_room_id="kakaoroom_" + uuid4().hex,
@@ -249,6 +254,154 @@ def test_concurrent_admission_one_room_and_one_initial_mapping(
             )
             == 1
         )
+
+
+def test_inventory_reuses_mapped_manual_room_and_accepts_a_distinct_unmapped_room(
+    creative_engine, room_context
+):
+    actor, binding, service = room_context
+    observation, pins = roster_fixture(binding.source_binding_id)
+    candidate = reconcile_roster_observation(observation.encoded(), **pins)
+    known = manual_room_identity_sha256(observation.channel_key, "old-room")
+    new = manual_room_identity_sha256(observation.channel_key, "new-room")
+    digests = (known, new)
+
+    def resolve(**overrides):
+        return service.resolve_inventory_room_ids(
+            actor,
+            binding.source_binding_id,
+            **(
+                {"expected_binding_version": binding.resource_version, "identity_digests": digests}
+                | overrides
+            ),
+        )
+
+    room = admit(
+        creative_engine,
+        room_context,
+        values=observed(creative_engine, binding.source_binding_id, source_identity_sha256=known),
+    )[0].room
+    _, mapping = student_and_map(creative_engine, actor, room)
+    mapped = service.command_room(
+        actor,
+        binding.source_binding_id,
+        room.room_id,
+        mapping,
+        idempotency_key="map-roster-room-" + uuid4().hex,
+    ).room
+    with pytest.raises(KakaoArchiveError, match="ROOM_NOT_REGISTERED"):
+        resolve()
+    evidence = store_evidence(
+        creative_engine,
+        observation.encoded(),
+        kind="test-roster",
+        member="roster.json",
+        schema="eom://schemas/kakao-archive/room-inventory-observation/1.0",
+    )
+
+    def acceptance(digest):
+        return observed(
+            creative_engine,
+            binding.source_binding_id,
+            identity_level="SOURCE_VERIFIED",
+            source_identity_sha256=digest,
+            source_evidence=evidence,
+        )
+
+    assert admit(creative_engine, room_context, values=acceptance(known))[0].room == mapped
+    values = acceptance(new)
+    novel = admit(creative_engine, room_context, values=values)[0].room
+    assert novel.identity_level == "SOURCE_VERIFIED" and novel.mapping.state == "UNMAPPED"
+    assert novel.display_name == mapped.display_name and novel.room_id != mapped.room_id
+    directory = resolve()
+    assert directory == {known: mapped.room_id, new: novel.room_id}
+    assert [room.room_id for room in candidate.inventory(directory).rooms] == [
+        mapped.room_id,
+        novel.room_id,
+    ]
+    with pytest.raises(KakaoArchiveError, match="PRECONDITION_FAILED"):
+        resolve(expected_binding_version=binding.resource_version + 1)
+    with pytest.raises(KakaoArchiveError, match="RESOURCE_NOT_FOUND"):
+        service.resolve_inventory_room_ids(
+            make_actor(creative_engine),
+            binding.source_binding_id,
+            expected_binding_version=binding.resource_version,
+            identity_digests=digests,
+        )
+
+
+def test_distinct_admission_authorities_cannot_race_to_make_duplicate_room(
+    creative_engine, room_context
+):
+    _, binding, _ = room_context
+    same_digest = manual_room_identity_sha256("fixture-channel", "same-room")
+    manual, roster = (
+        observed(
+            creative_engine,
+            binding.source_binding_id,
+            identity_level=level,
+            source_identity_sha256=same_digest,
+        )
+        for level in ("MANUAL_CONFIRMED", "SOURCE_VERIFIED")
+    )
+    barrier = Barrier(2)
+
+    def run(values):
+        barrier.wait(timeout=20)
+        return admit(creative_engine, room_context, values=values)[0].room
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = list(pool.map(run, (manual, roster)))
+    assert first == second and first.mapping.state == "UNMAPPED"
+    with Session(creative_engine) as session:
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(KakaoRoomRecord)
+                .where(
+                    KakaoRoomRecord.source_binding_id == binding.source_binding_id,
+                    KakaoRoomRecord.source_identity_sha256 == same_digest,
+                )
+            )
+            == 1
+        )
+
+
+def test_inventory_refuses_ambiguous_legacy_room_alias_without_mutating_either(
+    creative_engine, room_context
+):
+    actor, binding, service = room_context
+    manual, values = admit(creative_engine, room_context)
+    verified = admit(
+        creative_engine,
+        room_context,
+        values=observed(
+            creative_engine, binding.source_binding_id, identity_level="SOURCE_VERIFIED"
+        ),
+    )[0]
+    digest = values[0].source_identity_sha256
+    with Session(creative_engine) as session, session.begin():
+        session.execute(
+            update(KakaoRoomRecord)
+            .where(
+                KakaoRoomRecord.room_id == verified.room.room_id,
+            )
+            .values(source_identity_sha256=digest)
+        )
+
+    with pytest.raises(KakaoArchiveError, match="ROOM_IDENTITY_AMBIGUOUS"):
+        service.resolve_inventory_room_ids(
+            actor,
+            binding.source_binding_id,
+            expected_binding_version=binding.resource_version,
+            identity_digests=(digest,),
+        )
+    with pytest.raises(KakaoArchiveError, match="ROOM_IDENTITY_AMBIGUOUS"):
+        admit(creative_engine, room_context, values=values)
+    assert service.get_room(actor, binding.source_binding_id, manual.room.room_id) == manual.room
+    assert (
+        service.get_room(actor, binding.source_binding_id, verified.room.room_id) == verified.room
+    )
 
 
 def test_map_unmap_keeps_exact_history_after_student_rename(creative_engine, room_context):
