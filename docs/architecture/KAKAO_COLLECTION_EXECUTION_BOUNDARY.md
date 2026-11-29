@@ -40,6 +40,30 @@
 카카오 목록 마크업을 운영 탐색 규칙에 추가하거나 기존 `ONE_ROOM`을 전체 수집으로
 바꾸지 않는다. 실제 범위 확인, 전용 계획 저장, 재시도/스케줄 연결은 각각 별도 증거를 남긴다.
 
+주기 계획의 입력은 owner가 다시 권한 검사하고 실제 bytes를 확인한 complete C1 inventory와
+그 Artifact member pointer다. 선택 한 방의 scope 또는 결과 통계를 그대로 승격하지 않는다.
+계획 SHA에 inventory 논리 revision 및 정확한 Artifact pointer 차이를 포함한다. 재기동
+후 같은 room ID 목록만으로 다른 인벤토리로 갈아끼우지 않는다. 계획은 첫 관측이 속한 UTC
+창에 속하며, 순회 중 창 경계를 지났다고 그 계획을 다음 창으로 옮기지 않는다. 앱 세션
+쿠키나 비밀번호는 저장하지 않는다. 이 pure 계획 검사는 Artifact/owner의 실제 인가·채택을
+대신하지 않는다.
+
+방별 수집 owner가 정식 종료를 확정한 `PARTIAL`/`FAILED`는 누락을 남기고 이후 방의
+수집을 막지 않는다. `AUTH_REQUIRED`는 같은 방을 유지한다. 아직 종료나 실제 수신 여부를
+모르는 브라우저 시도는 완료/실패로 소비하지 않는다. 이후 저장 경로는 방별 원래 receipt를
+그대로 두고 실행 cursor를 원자적으로 전진시킨다. 빠진 방이 있으면 창을 `PARTIAL`로
+종료하며 재조회가 원래 child 실행을 다시 만들거나 누락을 `COMPLETED`로 바꾸지 않는다.
+
+재시작에는 worker output을 복제하지 않고 기존 control Artifact owner가 `plan.json` 한
+파일을 발행한다. 등록된 방은 기존 수집 command reference만 갖고, 전체 본문·사진·CSV는
+들어가지 않는다. `window_key`는 binding/정책/UTC 창을 식별하고, plan bytes의 SHA와
+Artifact logical/revision은 별도다. 활성 창 저장소는 그 pointer와 작은 cursor만 가지게
+한다. 고정 key에서 내용이 달라지면 충돌이며 첫 계획을 바꾸지 않는다. 발행 뒤 중단은
+동일 key로만 복구하고, 조회는 latest를 사용하지 않는다. 증거/권한 검사는 기존 owner가
+입출력 전후에 수행한다. DB lock 안에서 NAS 읽기·발행을 하지 않는다. 계획 한 건은 최대
+10,000 commands이며 byte 크기에도 제한을 둔다. 파일을 한 번 해석하고 cursor lookup은
+O(1)이다. 별도 파일 index나 실행 queue 없이 기존 run/task의 실제 결과를 재사용한다.
+
 ### 실제 목록의 제한된 관측
 
 초기 실방 검증에서만 승인된 MANUAL 프로필·정확한 채널 목록·UTC 종료 시각을 pin한

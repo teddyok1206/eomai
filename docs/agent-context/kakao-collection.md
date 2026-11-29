@@ -51,7 +51,9 @@ lifetime과 원래 실행 pin을 저장한다. 기존 `kakao_profile_runtime`을
 
 `kakao_periodic_plan.py`는 아직 연결하지 않은 전체 방 인벤토리·UTC 실행창 계산이다.
 두 독립 순회의 scope별 membership을 비교하며 동일한 개수·전체 집합만으로 통과시키지
-않는다. 같은 실행창의 재조회·로그인 만료·부분 회차가 진행 위치를 바꾸지 않는지 확인한다.
+않는다. C1 완료 inventory와 exact Artifact/policy를 plan SHA에 고정한다. 같은 실행창의
+재조회·로그인 만료는 cursor를 진행시키지 않고, 확정된 방별 부분/실패는 다음 방으로
+진행하되 전체 종료를 PARTIAL로 남긴다.
 수집기의 `room_list_observation.py`는 기존 navigator와 같은 방 행 구조의 읽기 전용
 목록 관측이다. exact 채널 목록에서 내부 방 key와 스크롤/로딩 표시만 반환한다. 스크롤
 끝이나 로딩 표시 부재만으로 scope 완료를 선언하지 않는다. 가상 목록은 모의 Chromium으로

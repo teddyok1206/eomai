@@ -6,8 +6,16 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from eom_catalog_contracts.kakao_archive_binding import KakaoCollectionPolicyRevision
 from eom_catalog_contracts.kakao_collection import KakaoRoomCollectionCreate
+from eom_catalog_contracts.kakao_source import CAPTURE_REF
 from eom_identifiers import canonical_json_bytes, sha256_bytes
+from eom_kakao_archive_contracts.capture import (
+    CaptureCapability,
+    CaptureInventory,
+    validate_capture_contract,
+)
+from eom_protocol.artifact_members import ArtifactMemberPointer
 
 _MAX_OBSERVATIONS = 50_000
 _MAX_PAGES = 1_000
@@ -128,6 +136,11 @@ def reconcile_room_inventory(
 class PeriodicCollectionPlan:
     window_key: str
     plan_sha256: str
+    inventory_revision_id: str
+    inventory: ArtifactMemberPointer
+    coverage_capability_revision_id: str
+    policy_revision_id: str
+    policy_sha256: str
     rooms: tuple[KakaoRoomCollectionCreate, ...]
 
     def room_key(self, ordinal: int) -> str:
@@ -141,47 +154,83 @@ class PeriodicCollectionPlan:
 
 def plan_periodic_collection(
     *,
-    binding: str,
-    policy_revision: str,
+    inventory: CaptureInventory,
+    inventory_pointer: ArtifactMemberPointer,
+    coverage: CaptureCapability,
+    policy: KakaoCollectionPolicyRevision,
     now: datetime,
-    interval_minutes: int,
-    room_keys: tuple[str, ...],
     room_commands: Mapping[str, KakaoRoomCollectionCreate],
 ) -> PeriodicCollectionPlan:
+    """Build from the owner's accepted C1 inventory, not a UI or worker authority claim."""
+    if now.utcoffset() != timedelta(0):
+        raise ValueError("KAKAO_PERIODIC_SCHEDULE_INVALID")
+    payload = inventory.model_dump(mode="json")
+    validate_capture_contract("inventory", payload)
+    inventory = CaptureInventory.model_validate(payload)
     if (
-        now.utcoffset() != timedelta(0)
-        or type(interval_minutes) is not int
-        or not 1 <= interval_minutes <= 31 * 24 * 60
+        not inventory.inventory_complete
+        or inventory.reconciliation_pass_at is None
+        or inventory.reconciliation_pass_at > now
+        or inventory.source_binding_id != coverage.source_binding_id
+        or not coverage.channel_verified
+        or coverage.room_identity != "stable_source_id"
+        or "MANUAL_SELECTED_ROOM" in coverage.visible_scope_ids
+        or set(coverage.visible_scope_ids) != {scope.scope_id for scope in inventory.scopes}
+        or any(room.identity_level != "stable_source_id" for room in inventory.rooms)
     ):
-        raise ValueError("KAKAO_PERIODIC_SCHEDULE_INVALID")
-    interval = interval_minutes * 60
+        raise ValueError("KAKAO_PERIODIC_INVENTORY_UNCONFIRMED")
+    if (
+        inventory_pointer.schema_ref != CAPTURE_REF
+        or inventory_pointer.media_type != "application/json"
+        or inventory_pointer.member_path != "inventory.json"
+        or inventory_pointer.sha256 != sha256_bytes(canonical_json_bytes(payload))
+    ):
+        raise ValueError("KAKAO_PERIODIC_INVENTORY_PIN_INVALID")
+    binding = inventory.source_binding_id
+    if binding != policy.source_binding_id or policy.created_at > inventory.inventory_started_at:
+        raise ValueError("KAKAO_PERIODIC_POLICY_MISMATCH")
+    interval = policy.policy.interval_minutes * 60
     epoch = datetime(1970, 1, 1, tzinfo=UTC)
-    if now < epoch:
+    if inventory.inventory_started_at < epoch:
         raise ValueError("KAKAO_PERIODIC_SCHEDULE_INVALID")
-    window = (now - epoch) // timedelta(seconds=interval)
-    window_key = sha256_bytes(canonical_json_bytes([binding, policy_revision, interval, window]))
+    window = (inventory.inventory_started_at - epoch) // timedelta(seconds=interval)
+    window_key = sha256_bytes(
+        canonical_json_bytes([binding, policy.policy_revision_id, interval, window])
+    )
     rooms = []
-    unique: set[str] = set()
-    for opaque in room_keys:
-        command = room_commands.get(opaque)
+    for room in inventory.rooms:
+        command = room_commands.get(room.room_id)
         if command is None:
             raise ValueError("KAKAO_PERIODIC_ROOM_NOT_REGISTERED")
         if (command.source_binding_id, command.expected_policy_revision_id) != (
             binding,
-            policy_revision,
+            policy.policy_revision_id,
         ):
             raise ValueError("KAKAO_PERIODIC_ROOM_SCOPE_MISMATCH")
-        if command.room_id in unique:
+        if command.room_id != room.room_id:
             raise ValueError("KAKAO_PERIODIC_ROOM_ALIAS_CONFLICT")
-        unique.add(command.room_id)
         rooms.append(command)
     if len({command.expected_binding_version for command in rooms}) > 1:
         raise ValueError("KAKAO_PERIODIC_ROOM_SCOPE_MISMATCH")
     return PeriodicCollectionPlan(
         window_key,
         sha256_bytes(
-            canonical_json_bytes([window_key, [row.model_dump(mode="json") for row in rooms]])
+            canonical_json_bytes(
+                [
+                    window_key,
+                    inventory.inventory_revision_id,
+                    inventory_pointer.model_dump(mode="json"),
+                    coverage.capability_revision_id,
+                    policy.sha256,
+                    [row.model_dump(mode="json") for row in rooms],
+                ]
+            )
         ),
+        inventory.inventory_revision_id,
+        inventory_pointer,
+        coverage.capability_revision_id,
+        policy.policy_revision_id,
+        policy.sha256,
         tuple(rooms),
     )
 
@@ -190,17 +239,21 @@ def plan_periodic_collection(
 class PeriodicCheckpoint:
     plan_sha256: str
     next_ordinal: int = 0
+    unresolved_rooms: int = 0
 
     def _verify(self, plan: PeriodicCollectionPlan) -> None:
-        if self.plan_sha256 != plan.plan_sha256 or not 0 <= self.next_ordinal <= len(plan.rooms):
+        if (
+            self.plan_sha256 != plan.plan_sha256
+            or not 0 <= self.unresolved_rooms <= self.next_ordinal <= len(plan.rooms)
+        ):
             raise ValueError("KAKAO_PERIODIC_CHECKPOINT_MISMATCH")
 
     def next(
         self, plan: PeriodicCollectionPlan, *, authorized_session: bool
-    ) -> Literal["COMPLETED", "AUTH_REQUIRED"] | tuple[str, KakaoRoomCollectionCreate]:
+    ) -> Literal["COMPLETED", "PARTIAL", "AUTH_REQUIRED"] | tuple[str, KakaoRoomCollectionCreate]:
         self._verify(plan)
         if self.next_ordinal == len(plan.rooms):
-            return "COMPLETED"
+            return "PARTIAL" if self.unresolved_rooms else "COMPLETED"
         if not authorized_session:
             return "AUTH_REQUIRED"
         return (plan.room_key(self.next_ordinal), plan.rooms[self.next_ordinal])
@@ -213,9 +266,14 @@ class PeriodicCheckpoint:
         key: str,
         outcome: Literal["COMPLETED", "PARTIAL", "AUTH_REQUIRED", "FAILED"],
     ) -> "PeriodicCheckpoint":
+        """Record a durable terminal room outcome; auth loss keeps that room pending."""
         self._verify(plan)
         if key != plan.room_key(ordinal) or ordinal > self.next_ordinal:
             raise ValueError("KAKAO_PERIODIC_CHECKPOINT_MISMATCH")
-        if ordinal < self.next_ordinal or outcome != "COMPLETED":
+        if ordinal < self.next_ordinal or outcome == "AUTH_REQUIRED":
             return self
-        return replace(self, next_ordinal=ordinal + 1)
+        return replace(
+            self,
+            next_ordinal=ordinal + 1,
+            unresolved_rooms=self.unresolved_rooms + int(outcome != "COMPLETED"),
+        )
