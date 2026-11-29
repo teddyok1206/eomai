@@ -54,6 +54,9 @@ lifetime과 원래 실행 pin을 저장한다. 기존 `kakao_profile_runtime`을
 않는다. C1 완료 inventory와 exact Artifact/policy를 plan SHA에 고정한다. 같은 실행창의
 재조회·로그인 만료는 cursor를 진행시키지 않고, 확정된 방별 부분/실패는 다음 방으로
 진행하되 전체 종료를 PARTIAL로 남긴다.
+`kakao_periodic_publication.py`는 `kakao-periodic-plan/1.0`을 기존 control Artifact에
+발행하고 exact revision으로 복구한다. 동일 창의 새 plan은 충돌이다. authority를 읽기·쓰기
+전후로 재확인하지만 이 파일 자체는 실행 인가나 스케줄 활성화 근거가 아니다.
 수집기의 `room_list_observation.py`는 기존 navigator와 같은 방 행 구조의 읽기 전용
 목록 관측이다. exact 채널 목록에서 내부 방 key와 스크롤/로딩 표시만 반환한다. 스크롤
 끝이나 로딩 표시 부재만으로 scope 완료를 선언하지 않는다. 가상 목록은 모의 Chromium으로

@@ -2,12 +2,13 @@
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from eom_catalog_contracts.kakao_archive_binding import KakaoCollectionPolicyRevision
 from eom_catalog_contracts.kakao_collection import KakaoRoomCollectionCreate
+from eom_catalog_contracts.kakao_periodic import KakaoPeriodicPlan
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_kakao_archive_contracts.capture import (
@@ -134,14 +135,22 @@ def reconcile_room_inventory(
 
 @dataclass(frozen=True, slots=True)
 class PeriodicCollectionPlan:
-    window_key: str
-    plan_sha256: str
-    inventory_revision_id: str
-    inventory: ArtifactMemberPointer
-    coverage_capability_revision_id: str
-    policy_revision_id: str
-    policy_sha256: str
-    rooms: tuple[KakaoRoomCollectionCreate, ...]
+    spec: KakaoPeriodicPlan
+    plan_sha256: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "plan_sha256", sha256_bytes(self.encoded()))
+
+    def encoded(self) -> bytes:
+        return canonical_json_bytes(self.spec.model_dump(mode="json"))
+
+    @property
+    def window_key(self) -> str:
+        return self.spec.window_key
+
+    @property
+    def rooms(self) -> tuple[KakaoRoomCollectionCreate, ...]:
+        return self.spec.rooms
 
     def room_key(self, ordinal: int) -> str:
         if ordinal < 0 or ordinal >= len(self.rooms):
@@ -202,36 +211,20 @@ def plan_periodic_collection(
         command = room_commands.get(room.room_id)
         if command is None:
             raise ValueError("KAKAO_PERIODIC_ROOM_NOT_REGISTERED")
-        if (command.source_binding_id, command.expected_policy_revision_id) != (
-            binding,
-            policy.policy_revision_id,
-        ):
-            raise ValueError("KAKAO_PERIODIC_ROOM_SCOPE_MISMATCH")
         if command.room_id != room.room_id:
             raise ValueError("KAKAO_PERIODIC_ROOM_ALIAS_CONFLICT")
         rooms.append(command)
-    if len({command.expected_binding_version for command in rooms}) > 1:
-        raise ValueError("KAKAO_PERIODIC_ROOM_SCOPE_MISMATCH")
     return PeriodicCollectionPlan(
-        window_key,
-        sha256_bytes(
-            canonical_json_bytes(
-                [
-                    window_key,
-                    inventory.inventory_revision_id,
-                    inventory_pointer.model_dump(mode="json"),
-                    coverage.capability_revision_id,
-                    policy.sha256,
-                    [row.model_dump(mode="json") for row in rooms],
-                ]
-            )
-        ),
-        inventory.inventory_revision_id,
-        inventory_pointer,
-        coverage.capability_revision_id,
-        policy.policy_revision_id,
-        policy.sha256,
-        tuple(rooms),
+        KakaoPeriodicPlan(
+            window_key=window_key,
+            source_binding_id=binding,
+            inventory_revision_id=inventory.inventory_revision_id,
+            inventory=inventory_pointer,
+            coverage_capability_revision_id=coverage.capability_revision_id,
+            policy_revision_id=policy.policy_revision_id,
+            policy_sha256=policy.sha256,
+            rooms=tuple(rooms),
+        )
     )
 
 

@@ -23,7 +23,11 @@
 - 주기 계획은 정확한 C1 완료 inventory·Artifact member SHA·동일 binding의 정책 revision을
   요구한다. fixture에서는 목록 포인터 교체, 긴 순회로 UTC 창이 바뀌는 경우, 부분·실패 방 이후
   진행과 AUTH_REQUIRED에서 같은 방 유지까지 확인했다. 이 계획과 cursor 계산은 소스 단계다.
-  실제 전체 범위 채택, durable 예약/재개와 운영 전환은 아직 남아 있다.
+- 기존 control Artifact를 이용하는 계획 발행과 읽기를 격리 PostgreSQL 및 임시 파일시스템으로
+  검증했다. 동시 발행·발행 뒤 응답 손실에서 같은 Artifact revision을 반환했고 같은 UTC 창의
+  다른 목록 계획, 다른 binding, 권한 철회, 잘못된 revision/SHA를 거부했다. 실제 NAS·카카오 계정은
+  쓰지 않았다. 계획 저장 경로는 미배포다. 실제 전체 목록 범위 채택과 durable 예약/재개 및 실방
+  실행 검증은 아직 남아 있다.
 
 ## 수신 표시·연결 갱신·동일 PDF 복구 — 2026-11-27 16:28 UTC, 운영 반영
 
