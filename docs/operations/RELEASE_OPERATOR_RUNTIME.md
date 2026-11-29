@@ -1,5 +1,28 @@
 # Protected release-operator adapter
 
+## 2026-11-29 Kakao periodic inspection and recovery successor / source 0111
+
+Context/admission 1.36 extends the existing four-wheel closure. Its sole upgrade
+is `MIGRATION_UPGRADE_0111_FROM_0105` (`20261126_0105` → `20261129_0111`) through
+the reviewed 0106–0111 chain. `MIGRATION_VERIFY_0111` and an already-0111 replay
+are read-only. Intermediate, earlier and unknown heads are refused. Older contexts,
+receipts and callbacks remain byte-for-byte compatible.
+
+The design boundary below applies unchanged: the reviewed commit/tree/archive and
+wheel member hashes are canonical; the small immutable context and fixed callback
+key only select a previously admitted release. No new runtime dependency, queue,
+pointer store, migration framework, privilege target or scheduler activation is
+introduced. Alembic and the existing role reconcilers still own the transaction and
+grants. A timeout remains unknown until exact read-only verification. Recovery
+keeps history on 0111 with compatible packages and the existing collection mode;
+do not drop the new tables or substitute an arbitrary predecessor.
+
+Keep deployment and provider activation separate. The initial compatible release
+must preserve the existing one-room mode and all existing report/PDF and numerical
+runtime pins. Do not supply periodic approval pins or activate a provider adapter
+until the real administrator's scopes and end conditions have been verified.
+This source revision is not evidence of a production upgrade or provider access.
+
 ## 2026-11-26 Kakao roster and student archive successor / source 0105
 
 Context/admission 1.35 pins `20261126_0105` to the existing four-wheel closure.

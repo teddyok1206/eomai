@@ -55,11 +55,6 @@ def test_admitted_and_historical_contexts_are_distinct(archive_stage):
     cli = (ROOT / "scripts/api/migrate_release.sh").read_text()
     assert f'--upgrade-0105) run_release_operator {UPGRADE} "${{EXPECTED_COMMIT}}"' in cli
     assert f'--verify-0105) run_release_operator {VERIFY} "${{EXPECTED_COMMIT}}"' in cli
-    assert (
-        f'run_release_operator {VERIFY} "${{COMMIT}}"'
-        in (ROOT / "scripts/api/deploy_release.sh").read_text()
-    )
-
     operator.admit(path, context, digest)
     operator.verify_admission(path, context, digest)
     receipt = json.loads((path.parent / "operator-admission.json").read_bytes())
