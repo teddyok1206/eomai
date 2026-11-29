@@ -1,5 +1,21 @@
 # KakaoTalk 구현 체크포인트
 
+## 기존 프로필 실행기의 목록 명령 진입점 — 2026-11-29 UTC, 검토 브랜치
+
+- `4463614c`: 기존 fence별 단일 보호 명령 파일에서 ROOM V1/V2와 INVENTORY를
+  구분한다. 다른 효력/바이트의 재전송을 거절한다. 권한과 만료를 실제 파일 발행 직전
+  검사하고 같은 파일을 새로 만들지 않는다. 목록 모드는 다운로드를 끄고 채널을 매번
+  확인한다. 승인된 provider adapter 부재 시 staging/Chromium 시작 전 거절한다.
+- 격리 Chromium의 두 모의 scope를 각각 두 번 순회해 닫힌 결과를 받았다. 흐름에
+  클릭·폼 제출·다운로드는 없었다. 계정 화면과 임의 이동을 구분했고, 도중 채널이
+  바뀌면 그 목록을 읽지 않았다. 테스트는 실제 Kakao adapter의 관측이 아니다.
+- 독립 wheel 빌드·임시 import 환경으로 worker entrypoint와 package schema를 검증했다.
+  소스·브라우저 회귀 425건과 임시 DB의 기존 한 방·순회 수락·주기 cursor 회귀 38건을
+  통과했고 formatter/lint/type 검사도 통과했다.
+- 운영 연결·실제 카카오 계정·정본·GPU/출제는 변경하지 않았다. 다음은 Catalog가 실제
+  inventory 실행을 durable하게 예약·종료·회수하도록 같은 profile gate를 연결하는 일이다.
+  그 뒤 실제 목록 표시를 확인한 adapter를 승인하고 due tick을 검증해야 한다.
+
 ## 전체 목록 순회와 보호된 인계 — 2026-11-29 UTC, 검토 브랜치
 
 - `86cf3f18`: 하나의 AUTO 실행·정확한 채널·scope·adapter와 만료에 묶인 INVENTORY
