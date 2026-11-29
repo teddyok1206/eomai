@@ -82,13 +82,35 @@ O(1)이다. 별도 파일 index나 실행 queue 없이 기존 run/task의 실제
   기존 run을 다시 만들지 않는다. 기존 공개 수동 요청에서는 내부 periodic key를 사용하지
   않는다. 작업 소비자는 기존 profile lock·채널·소스 검사와 쓰기 금지를 계속 지킨다.
 - 브라우저 종료가 확인된 카카오 인증 거절만 `AUTH_REQUIRED`로 보존한다. 기존 실패 run은
-  다시 열지 않는다. 향후 재개는 현재 owner의 명시적 의도와 해당 채널·프로필의 새 인증
+  다시 열지 않는다. 재개는 현재 owner의 명시적 의도와 해당 채널·프로필의 새 인증
   증거를 얻어, 동일 방의 다음 회차로 넘어가야 한다. Linux·Studio 로그인만으로 카카오
   재인증을 대신하지 않는다. 이 증거 없이는 자동으로 새 시도를 만들지 않는다.
 - 테이블 수명주기는 ADD-only migration이다. 운영 롤백은 기능 조립을 끄고 이전 읽기
   경로로 되돌린다. 저장 이력이 있으면 migration downgrade로 없애지 않는다. 단일 표에
   room status와 run 결과를 복제하거나 완료 때 과거 run 전부를 다시 세는 방식 대신 위
   연결과 O(1) 진행을 사용한다. 실제 timer 및 전체 목록의 채택은 각각 별도 통과 조건이다.
+
+#### 실제 카카오 접근 확인 뒤 같은 방에서 재개
+
+- Catalog 순서 owner의 명시적 재개 명령만 받는다. 정본은 원래 window/계획과 C1에서
+  받은 원 AUTH_REQUIRED 실행, 현재 ADMIN/READ/COLLECT owner가 기존 방 확인 절차로
+  채택한 새 MANUAL 수신 증거다. 명령의 window version과 기존 방 확인 요청 키는 조회용이다.
+  새 Studio 로그인·원격 창 열기·보호된 진단 샘플만으로는 카카오 접근을 증명하지 않는다.
+- 현재 채널·연결·정책·profile과 동일하고, 실패한 AUTO의 정상 종료와 window 정지 뒤에
+  시작한 같은 채널 MANUAL의 실제 수신 근거를 확인한다. 해당 MANUAL 창도 운영 owner가
+  정상 종료해야 한다. 현재 profile fence는 그 창과 같고 배타 작업이 없으며, 동일 방을
+  다시 열 새 AUTO는 기존 스케줄러가 연다. 인증이 실제로 이어지지 않을 경우 다시 멈춘다.
+- 작은 불변 재개 receipt에 원 window version, 기존 실패 run, 사용한 MANUAL lease,
+  이미 승인된 관측/증거의 Artifact revision·SHA, 요청 hash와 checkpoint만 pin한다.
+  (window, expected version) PK에서 같은 명령을 재조회하며, 같은 lease를 다시
+  소비하지 못한다. 기존 계획/파일·완료 순번·실패/원본을 복사하거나 수정하지 않는다.
+- Artifact bytes는 잠금 밖에서 확인한다. binding→profile→window 순으로 잠그고 각각의
+  현재 권한·버전·포인터·종료와 현재 child를 다시 본다. receipt와 OPEN/인증 회차 증가를
+  같은 transaction으로 저장한다. 고정 PK/FK로 O(1) 관계만 검사한다(작은 메타데이터).
+- DB는 receipt 없이 전환하지 못하게 하고, 실패 run과 다른 순번/계획 변경을 거절한다.
+  성공한 이전 방 수나 누락 수를 바꾸지 않는다. 동시 요청과 중단은 최초 결과를 회수하고,
+  다른 증거/옛 lease·다른 scope는 새 시도를 만들지 않는다. 짧은 boolean 인증 플래그나
+  기존 실패를 재개하는 방식은 현 권한·실제 접근·중복 방지 근거를 남기지 못한다.
 
 ### 확인된 목록을 정본 방과 연결하는 경계
 
