@@ -155,27 +155,30 @@ def validate_kakao_collection_pins(
     )
 
 
-def collection_login_required(session: Session, row: KakaoCollectionRunRecord) -> bool:
-    """A terminal, accepted browser refusal, never an inference from a wait or exit."""
-    return (
-        row.state == "FAILED"
-        and row.current_browser_run_id is None
-        and session.scalar(
-            select(Attempt.attempt_id)
-            .join(Task, Task.task_id == Attempt.task_id)
-            .where(
-                Task.run_id == row.run_id,
-                Task.ordinal == 1,
-                Task.room_id == row.anchor_room_id,
-                Task.state == "FAILED",
-                Attempt.state == "RESULT_ACCEPTED",
-                Attempt.result_status == "FAILED",
-                Attempt.error_code == "AUTH_REQUIRED",
-            )
-            .limit(1)
+def collection_auth_refusal_browser(session: Session, row: KakaoCollectionRunRecord) -> str | None:
+    """The browser of an accepted refusal, never an inference from a wait or exit."""
+    if row.state != "FAILED" or row.current_browser_run_id is not None:
+        return None
+    return session.scalar(
+        select(Attempt.browser_run_id)
+        .join(Task, Task.task_id == Attempt.task_id)
+        .where(
+            Task.run_id == row.run_id,
+            Task.ordinal == 1,
+            Task.room_id == row.anchor_room_id,
+            Task.state == "FAILED",
+            Attempt.run_id == Task.run_id,
+            Attempt.room_id == Task.room_id,
+            Attempt.state == "RESULT_ACCEPTED",
+            Attempt.result_status == "FAILED",
+            Attempt.error_code == "AUTH_REQUIRED",
         )
-        is not None
+        .limit(1)
     )
+
+
+def collection_login_required(session: Session, row: KakaoCollectionRunRecord) -> bool:
+    return collection_auth_refusal_browser(session, row) is not None
 
 
 def authorize_kakao_collection_preparation(

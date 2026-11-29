@@ -362,6 +362,7 @@
         "schemas/kakao-archive/auto-room-inventory-command-v1.schema.json",
         "schemas/kakao-archive/auto-room-command-v3.schema.json",
         "schemas/kakao-archive/periodic-plan-v1.schema.json",
+        "schemas/kakao-archive/periodic-resume-v1.schema.json",
         "schemas/kakao-archive/room-inventory-observation-v1.schema.json",
         "schemas/kakao-archive/roster-room-capability-v1.schema.json",
         "schemas/kakao-archive/roster-room-capability-v2.schema.json",
@@ -380,10 +381,12 @@
         "services/catalog_service/eom_catalog_service/kakao_periodic_window_service.py",
         "services/catalog_service/eom_catalog_service/kakao_collection_continuation.py",
         "migrations/versions/20261129_0108_kakao_periodic_roster_link.py",
-        "migrations/versions/20261129_0109_kakao_roster_due.py"
+        "migrations/versions/20261129_0109_kakao_roster_due.py",
+        "migrations/versions/20261129_0110_kakao_periodic_resume.py"
       ],
       "test_paths": [
         "tests/unit/test_kakao_periodic_plan.py",
+        "tests/unit/test_kakao_periodic_resume_contract.py",
         "tests/unit/test_kakao_room_list_observation.py",
         "tests/unit/test_kakao_room_list_probe.py",
         "tests/unit/test_kakao_room_list_traversal.py",

@@ -11,7 +11,11 @@ from uuid import uuid4
 import pytest
 from eom_catalog_contracts.kakao_archive_binding import KakaoBindingUpdatePolicy
 from eom_catalog_contracts.kakao_manual import KakaoManualEnd
-from eom_catalog_contracts.kakao_room_intake import manual_room_identity_sha256
+from eom_catalog_contracts.kakao_periodic_resume import KakaoPeriodicResume
+from eom_catalog_contracts.kakao_room_intake import (
+    ConfirmKakaoManualRoom,
+    manual_room_identity_sha256,
+)
 from eom_catalog_contracts.kakao_roster_room_capability import (
     KakaoScopedRosterRoomCapabilityVerification,
 )
@@ -24,29 +28,36 @@ from eom_catalog_service.kakao_collection_browser_service import KakaoCollection
 from eom_catalog_service.kakao_collection_input_publication import prepare_kakao_registered_room
 from eom_catalog_service.kakao_collection_models import KakaoCollectionRunRecord as Run
 from eom_catalog_service.kakao_collection_service import KakaoCollectionService
+from eom_catalog_service.kakao_periodic_models import KakaoPeriodicResumeRecord as Resume
 from eom_catalog_service.kakao_periodic_models import KakaoPeriodicRoomRunRecord as Link
 from eom_catalog_service.kakao_periodic_models import KakaoPeriodicWindowRecord as Window
 from eom_catalog_service.kakao_periodic_plan import PeriodicCollectionPlan, plan_periodic_collection
 from eom_catalog_service.kakao_periodic_publication import publish_periodic_plan
 from eom_catalog_service.kakao_periodic_window_service import KakaoPeriodicWindowService
+from eom_catalog_service.kakao_room_intake import KakaoRoomIntakeService
 from eom_catalog_service.kakao_room_service import KakaoRoomService
 from eom_catalog_service.kakao_roster_inventory import reconcile_roster_observation
 from eom_catalog_service.kakao_roster_inventory_publication import publish_roster_inventory
 from eom_catalog_service.kakao_roster_room_capabilities import roster_room_selections
+from eom_catalog_service.kakao_source_models import KakaoSourceHeadRecord
 from eom_catalog_service.runtime_privileges import catalog_runtime_privileges_ready
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_identity_service.models import ApiSessionRecord, OperatorRecord
 from eom_kakao_archive_contracts.auto_room_command import AutoRosterRoomCommand
 from eom_kakao_archive_contracts.capture import ROSTER_SELECTED_SCOPE, CsvMember, InventoryRoom
+from eom_kakao_archive_contracts.manual_download import ManualDownloadResult
+from eom_kakao_archive_contracts.manual_observation import ManualPageObservation
 from eom_kakao_archive_contracts.open_room_download import OpenRoomDownloadReceipt
 from eom_kakao_archive_contracts.room_inventory_observation import RoomInventoryObservation
 from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
-from sqlalchemy import select, update
+from eom_orchestrator.kakao_download_inputs import ReceivedKakaoDownload
+from sqlalchemy import insert, select, update
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from tests.integration.test_content_planning_runtime_role import catalog_role as catalog_role
 from tests.integration.test_kakao_archive_storage import create as create_binding
+from tests.integration.test_kakao_archive_storage import make_actor
 from tests.integration.test_kakao_capability_storage import cap as cap
 from tests.integration.test_kakao_collection_attempt_storage import (
     publish,
@@ -669,6 +680,263 @@ def test_periodic_window_observes_closed_child_results_without_rewriting_history
     assert [child.state for child in linked(scheduled)] == ["PARTIAL", "FAILED"]
 
 
+def _close_with_refusal(attempt):
+    data = result_input(attempt, status="FAILED", error="AUTH_REQUIRED")
+    attempt.service.accept_result(data.reserved.attempt_id, data.pointer)
+    browser = attempt.browser
+    browser.h.now = max(browser.h.now, datetime.now(UTC))
+    browser.service.request_stop(attempt.active.browser_run_id)
+    browser.service.accept_closed(
+        attempt.active.browser_run_id, observe_stopped=lambda i: closed(browser, i)
+    )
+    assert attempt.service.finalize_one_room_auth_refusal(data.reserved.attempt_id)
+
+
+def _accept_fresh_manual_confirmation(scheduled):
+    h = scheduled.collection.cap.intake.h
+    h.now = max(h.now, datetime.now(UTC))
+    fresh = h.ready()
+    occurred_at = max(h.now, datetime.now(UTC))
+    raw = b"synthetic protected payload; never a live account"
+    common = dict(
+        capture_id="kakaodownload_" + uuid4().hex,
+        profile_id=fresh.profile_id,
+        browser_run_id=fresh.browser_run_id,
+        fence_epoch=fresh.fence_epoch,
+        page_instance_id="kakaopage_" + uuid4().hex,
+    )
+    receipt = ManualDownloadResult.model_validate(
+        dict(
+            **common,
+            phase="RECEIVED",
+            started_at=occurred_at,
+            completed_at=occurred_at,
+            error_code=None,
+            suggested_filename="fixture.bin",
+            member=dict(relative_path="payload.bin", size_bytes=len(raw), sha256=sha256_bytes(raw)),
+        )
+    )
+    observation = ManualPageObservation.model_validate(
+        dict(
+            **common,
+            observed_at=occurred_at,
+            error_code=None,
+            status="OBSERVED",
+            target=dict(
+                kind="SAME_ORIGIN_PATH", path="/api/profiles/channel-one/chats/room-one/a/b/image"
+            ),
+            document=dict(
+                origin="https://business.kakao.com",
+                path="/space/workspace/channel/channel-one/chats",
+                truncated=False,
+                nodes=[],
+            ),
+        )
+    )
+    downloaded = ReceivedKakaoDownload(
+        receipt,
+        raw,
+        observation,
+        canonical_json_bytes(receipt.model_dump(mode="json")),
+        canonical_json_bytes(observation.model_dump(mode="json", by_alias=True)),
+    )
+
+    def read(fence, capture):
+        assert (fence.browser_run_id, capture) == (fresh.browser_run_id, receipt.capture_id)
+        return downloaded
+
+    intake = KakaoRoomIntakeService(
+        scheduled.engine,
+        artifacts=scheduled.artifacts,
+        rooms=KakaoRoomService(scheduled.engine),
+        read_download=read,
+    )
+    key = "periodic-reauth-proof-" + uuid4().hex
+    result = intake.confirm_room(
+        h.actor,
+        ConfirmKakaoManualRoom(
+            source_binding_id=h.binding,
+            manual_lease_id=fresh.lease_id,
+            capture_id=receipt.capture_id,
+            expected_channel_key="channel-one",
+            expected_room_key="room-one",
+            display_name="합성 관측 방",
+            expected_binding_version=scheduled.commands[0].expected_binding_version,
+        ),
+        idempotency_key=key,
+    )
+    assert result.room.room_id == scheduled.commands[0].room_id
+    return key, fresh
+
+
+def test_periodic_resume_preserves_previous_room_and_replays_exact_checkpoint(
+    scheduled, catalog_role, monkeypatch
+):
+    h = scheduled.collection.cap.intake.h
+    intake_writer = scheduled.collection.cap.intake.service
+    old_key = "periodic-old-proof-" + uuid4().hex
+    intake_writer.confirm_room(
+        h.actor,
+        scheduled.collection.cap.original,
+        idempotency_key=old_key,
+    )
+    key = accept(scheduled).window_key
+    assert scheduled.service.advance(key) == "ROOM_QUEUED"
+    (before,) = linked(scheduled)
+    first = start_simulated_browser(scheduled, before.run_id, 0)
+    data = result_input(first)
+    first.service.accept_result(data.reserved.attempt_id, data.pointer)
+    stored = publish_and_admit(first, data)
+    browser = first.browser
+    browser.h.now = max(browser.h.now, datetime.now(UTC))
+    browser.service.request_stop(first.active.browser_run_id)
+    browser.service.accept_closed(
+        first.active.browser_run_id, observe_stopped=lambda i: closed(browser, i)
+    )
+    first.service.finalize_one_room(data.reserved.attempt_id)
+    assert scheduled.service.advance(key) == "ADVANCED"
+    assert scheduled.service.advance(key) == "ROOM_QUEUED"
+    _, failing = linked(scheduled)
+    _close_with_refusal(start_simulated_browser(scheduled, failing.run_id, 1))
+    assert scheduled.service.advance(key) == "AUTH_REQUIRED"
+    paused = scheduled.service.get_status(h.actor, binding_id=h.binding, window_key=key)
+    assert (paused.next_ordinal, paused.unresolved_rooms) == (1, 1)
+
+    artifacts = CatalogArtifactService(catalog_role, scheduled.artifacts.settings)
+    capabilities = KakaoCapabilityService(
+        catalog_role,
+        artifacts=artifacts,
+        adapter_release_sha256=scheduled.collection.cap.service.adapter_sha256,
+    )
+    collections = KakaoCollectionService(catalog_role, capabilities=capabilities)
+    intake = KakaoRoomIntakeService(
+        catalog_role,
+        artifacts=artifacts,
+        rooms=KakaoRoomService(catalog_role),
+        read_download=lambda *_: pytest.fail("recovery must not read the original download"),
+    )
+    windows = KakaoPeriodicWindowService(catalog_role, collections=collections)
+    prior = KakaoPeriodicResume(
+        source_binding_id=h.binding,
+        window_key=key,
+        expected_window_version=paused.resource_version,
+        confirmation_idempotency_key=old_key,
+    )
+    with pytest.raises(KakaoArchiveError, match="REAUTH_UNVERIFIED"):
+        windows.resume_after_manual_confirmation(h.actor, prior, intake=intake)
+    with (
+        pytest.raises(DBAPIError, match="KAKAO_PERIODIC_WINDOW_TRANSITION_INVALID"),
+        catalog_role.begin() as connection,
+    ):
+        connection.execute(
+            update(Window)
+            .where(Window.window_key == key)
+            .values(
+                state="OPEN",
+                recovery_number=1,
+                resource_version=paused.resource_version + 1,
+            )
+        )
+    proof_key, fresh = _accept_fresh_manual_confirmation(scheduled)
+    command = prior.model_copy(update={"confirmation_idempotency_key": proof_key})
+    with pytest.raises(KakaoArchiveError, match="REAUTH_UNVERIFIED"):
+        windows.resume_after_manual_confirmation(h.actor, command, intake=intake)
+    other = make_actor(scheduled.engine)
+    with pytest.raises(KakaoArchiveError, match="RESOURCE_NOT_FOUND"):
+        windows.resume_after_manual_confirmation(other, command, intake=intake)
+
+    h.now = max(h.now, datetime.now(UTC))
+    h.service.end_session(
+        h.actor,
+        fresh.lease_id,
+        KakaoManualEnd(expected_resource_version=fresh.resource_version),
+        idempotency_key="periodic-reauth-close-" + uuid4().hex,
+    )
+    h.service.accept_closed(fresh.lease_id, observe_stopped=h.close)
+
+    # Simulate a process exception after staging its receipt but before changing the cursor.
+    original_flush = Session.flush
+    staged_values = {}
+
+    def interrupt(session, *args, **kwargs):
+        receipt = next((row for row in session.new if isinstance(row, Resume)), None)
+        original_flush(session, *args, **kwargs)
+        if receipt is not None:
+            staged_values.update(
+                {column.key: getattr(receipt, column.key) for column in Resume.__table__.columns}
+            )
+            raise RuntimeError("test interruption after writing recovery receipt")
+
+    with monkeypatch.context() as changed:
+        changed.setattr(Session, "flush", interrupt)
+        with pytest.raises(RuntimeError, match="interruption after writing"):
+            windows.resume_after_manual_confirmation(h.actor, command, intake=intake)
+    with Session(scheduled.engine) as session:
+        assert session.get(Resume, (key, paused.resource_version)) is None
+    assert windows.get_status(h.actor, binding_id=h.binding, window_key=key) == paused
+    with (
+        pytest.raises(DBAPIError, match="KAKAO_PERIODIC_RESUME_IMMUTABLE_OR_UNCONSUMED"),
+        catalog_role.begin() as connection,
+    ):
+        connection.execute(insert(Resume).values(staged_values))
+
+    reopened = parallel_pair(
+        lambda: KakaoPeriodicWindowService(
+            catalog_role, collections=collections
+        ).resume_after_manual_confirmation(h.actor, command, intake=intake)
+    )
+    assert reopened[0] == reopened[1]
+    assert (reopened[0].state, reopened[0].next_ordinal, reopened[0].unresolved_rooms) == (
+        "OPEN",
+        1,
+        1,
+    )
+    with pytest.raises(KakaoArchiveError, match="IDEMPOTENCY_CONFLICT"):
+        windows.resume_after_manual_confirmation(h.actor, prior, intake=intake)
+    with Session(scheduled.engine) as session:
+        proof = session.get(Resume, (key, paused.resource_version))
+        assert (
+            proof.manual_lease_id,
+            proof.failed_run_id,
+            proof.ordinal,
+            proof.recovery_number,
+        ) == (
+            fresh.lease_id,
+            failing.run_id,
+            1,
+            1,
+        )
+        assert session.get(Run, before.run_id).state == "PARTIAL"
+        assert session.get(Run, failing.run_id).state == "FAILED"
+    assert set(parallel_pair(lambda: windows.advance(key))) == {"ROOM_QUEUED", "WAITING"}
+    first_again, stopped, new = linked(scheduled)
+    assert (first_again.run_id, stopped.run_id) == (before.run_id, failing.run_id)
+    assert (new.ordinal, new.anchor_room_id, new.state) == (1, failing.anchor_room_id, "QUEUED")
+    assert new.run_id != stopped.run_id
+    with Session(scheduled.engine) as session:
+        first_source = session.get(KakaoSourceHeadRecord, before.anchor_room_id)
+        assert first_source.current_source_revision_id == stored.resolution.source_revision_id
+    with monkeypatch.context() as changed:
+        changed.setattr(
+            intake, "get_confirmation", lambda *_a, **_kw: pytest.fail("replay read proof")
+        )
+        assert (
+            windows.resume_after_manual_confirmation(h.actor, command, intake=intake) == reopened[0]
+        )
+
+    # A fresh AUTO login refusal pauses again; a consumed lease cannot start a third attempt.
+    _close_with_refusal(start_simulated_browser(scheduled, new.run_id, 1))
+    assert windows.advance(key) == "AUTH_REQUIRED"
+    paused_again = windows.get_status(h.actor, binding_id=h.binding, window_key=key)
+    with pytest.raises(KakaoArchiveError, match="REAUTH_UNVERIFIED"):
+        windows.resume_after_manual_confirmation(
+            h.actor,
+            command.model_copy(update={"expected_window_version": paused_again.resource_version}),
+            intake=intake,
+        )
+    assert collections.next_pending_room() is None and len(linked(scheduled)) == 3
+
+
 def test_periodic_window_confirmed_empty_finishes_and_database_rejects_history_changes(scheduled):
     plan, pointer = scheduled.new_plan(participants=(), offset_buckets=1)
     status = accept(scheduled, plan=plan, pointer=pointer)
@@ -763,7 +1031,8 @@ def test_periodic_catalog_role_can_only_write_the_window_checkpoint(scheduled, c
     )
     for sql in (
         "UPDATE app.kakao_periodic_windows SET plan_sha256 = plan_sha256 WHERE false",
-        "UPDATE app.kakao_periodic_windows SET recovery_number = recovery_number WHERE false",
+        "UPDATE app.kakao_periodic_resumes SET request_sha256 = request_sha256 WHERE false",
+        "DELETE FROM app.kakao_periodic_resumes WHERE false",
         "UPDATE app.kakao_periodic_room_runs SET ordinal = ordinal WHERE false",
         "DELETE FROM app.kakao_periodic_windows WHERE false",
     ):

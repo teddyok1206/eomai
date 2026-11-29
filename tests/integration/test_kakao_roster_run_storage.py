@@ -749,7 +749,12 @@ def test_roster_migration_matches_its_models_and_owner_role_cannot_rewrite_pins(
     creative_engine,
     catalog_role,
 ):
-    tables = {"kakao_roster_runs", "kakao_collection_browsers", "kakao_periodic_windows"}
+    tables = {
+        "kakao_roster_runs",
+        "kakao_collection_browsers",
+        "kakao_periodic_windows",
+        "kakao_periodic_resumes",
+    }
 
     def include(obj, name, type_, reflected, compare_to):
         if type_ == "table":

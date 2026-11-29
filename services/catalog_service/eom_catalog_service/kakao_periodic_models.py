@@ -141,3 +141,67 @@ class KakaoPeriodicRoomRunRecord(Base):
     owner_operator_id: Mapped[str] = mapped_column(String(41), nullable=False)
     source_binding_id: Mapped[str] = mapped_column(String(45), nullable=False)
     run_id: Mapped[str] = mapped_column(String(41), nullable=False)
+
+
+class KakaoPeriodicResumeRecord(Base):
+    """Exact recovery receipt; the plan, original failure and manual source stay elsewhere."""
+
+    __tablename__ = "kakao_periodic_resumes"
+    __table_args__ = (
+        UniqueConstraint("manual_lease_id", name="uq_kakao_periodic_resume_manual"),
+        UniqueConstraint("failed_run_id", name="uq_kakao_periodic_resume_failed_run"),
+        ForeignKeyConstraint(
+            ["owner_operator_id", "source_binding_id", "window_key"],
+            [
+                "kakao_periodic_windows.owner_operator_id",
+                "kakao_periodic_windows.source_binding_id",
+                "kakao_periodic_windows.window_key",
+            ],
+            name="fk_kakao_periodic_resume_window",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["owner_operator_id", "source_binding_id", "failed_run_id"],
+            [
+                "kakao_collection_runs.owner_operator_id",
+                "kakao_collection_runs.source_binding_id",
+                "kakao_collection_runs.run_id",
+            ],
+            name="fk_kakao_periodic_resume_failed",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["owner_operator_id", "manual_lease_id"],
+            ["kakao_manual_sessions.owner_operator_id", "kakao_manual_sessions.lease_id"],
+            name="fk_kakao_periodic_resume_manual",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["observation_artifact_id", "observation_artifact_revision_id"],
+            ["artifact_revisions.logical_artifact_id", "artifact_revisions.revision_id"],
+            name="fk_kakao_periodic_resume_proof",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "expected_window_version BETWEEN 1 AND 2147483646 AND "
+            "recovery_number BETWEEN 1 AND 2147483646 AND "
+            "0 <= unresolved_rooms AND unresolved_rooms <= ordinal AND ordinal <= 9999 AND "
+            "observation_sha256 ~ '^sha256:[0-9a-f]{64}$' AND "
+            "request_sha256 ~ '^sha256:[0-9a-f]{64}$'",
+            name="ck_kakao_periodic_resume_values",
+        ),
+    )
+    window_key: Mapped[str] = mapped_column(String(71), primary_key=True)
+    expected_window_version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_operator_id: Mapped[str] = mapped_column(String(41), nullable=False)
+    source_binding_id: Mapped[str] = mapped_column(String(45), nullable=False)
+    failed_run_id: Mapped[str] = mapped_column(String(41), nullable=False)
+    manual_lease_id: Mapped[str] = mapped_column(String(49), nullable=False)
+    observation_artifact_id: Mapped[str] = mapped_column(String(41), nullable=False)
+    observation_artifact_revision_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    observation_sha256: Mapped[str] = mapped_column(String(71), nullable=False)
+    request_sha256: Mapped[str] = mapped_column(String(71), nullable=False)
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    recovery_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    unresolved_rooms: Mapped[int] = mapped_column(Integer, nullable=False)
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
