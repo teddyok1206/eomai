@@ -26,6 +26,7 @@ from eom_catalog_service import (
 )
 from eom_catalog_service.artifacts import CatalogArtifactService
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
+from eom_catalog_service.kakao_archive_service import KakaoArchiveService
 from eom_catalog_service.kakao_capability_models import KakaoCapabilityAcceptanceRecord
 from eom_catalog_service.kakao_capability_service import KakaoCapabilityService
 from eom_catalog_service.kakao_collection_browser_models import KakaoCollectionBrowserRecord
@@ -37,16 +38,17 @@ from eom_catalog_service.kakao_periodic_models import (
     KakaoPeriodicRoomRunRecord,
     KakaoPeriodicWindowRecord,
 )
-from eom_catalog_service.kakao_periodic_plan import periodic_window_key
+from eom_catalog_service.kakao_periodic_plan import periodic_window_key, roster_due_window
 from eom_catalog_service.kakao_periodic_window_service import KakaoPeriodicWindowService
 from eom_catalog_service.kakao_room_service import KakaoRoomService
 from eom_catalog_service.kakao_roster_periodic_promotion import KakaoRosterPeriodicPromotion
+from eom_catalog_service.kakao_roster_run_authorization import ScheduledRosterActivation
 from eom_catalog_service.kakao_roster_run_models import KakaoRosterRunRecord
 from eom_catalog_service.kakao_roster_run_service import KakaoRosterRunService
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_identity_service.models import ApiSessionRecord, OperatorRecord
 from eom_kakao_archive_collector.auto_room_browser import write_auto_auth_refusal
-from eom_kakao_archive_contracts.capture import ROOM_AUTH_REFUSAL_NAME
+from eom_kakao_archive_contracts.capture import ROOM_AUTH_REFUSAL_NAME, CaptureResult
 from eom_kakao_archive_contracts.room_inventory_observation import ROSTER_OBSERVATION_FILE
 from eom_orchestrator.file_set_control_artifacts import (
     ControlFileSetMember,
@@ -187,6 +189,11 @@ def roster_run(browser, tmp_path, catalog_role):
         catalog_engine=catalog_role,
         publish_approval=publish_approval,
         binding=binding,
+        activation=ScheduledRosterActivation(
+            binding,
+            browser.collection.command.expected_binding_version,
+            approval,
+        ),
     )
 
 
@@ -253,6 +260,126 @@ def test_unapproved_channel_cannot_create_roster_run(roster_run):
             )
             == 0
         )
+
+
+def _due_slot(f):
+    binding = KakaoArchiveService(f.h.engine).get_binding(f.h.actor, f.binding)
+    return roster_due_window(
+        f.binding,
+        binding.policy_revision.policy_revision_id,
+        binding.policy_revision.policy.interval_minutes,
+        f.h.now,
+    )
+
+
+def test_due_duplicate_tick_and_expired_unstarted_do_not_launch_or_block_next_slot(roster_run):
+    f, h = roster_run, roster_run.h
+    slot = _due_slot(f)
+    with pytest.raises(KakaoArchiveError, match="REQUEST_INVALID"):
+        f.accept(idempotency_key=slot.key)
+    with Session(h.engine) as session, session.begin():
+        session.execute(
+            update(ApiSessionRecord)
+            .where(
+                ApiSessionRecord.api_session_id == h.actor.session_id,
+            )
+            .values(idle_expires_at=datetime.now(UTC) - timedelta(seconds=1))
+        )
+
+    gate = Barrier(2)
+
+    def claim():
+        gate.wait(timeout=5)
+        return KakaoRosterRunService(
+            f.catalog_engine,
+            artifacts=f.artifacts,
+            profile_id=h.profile,
+            adapter_release_sha256=f.browser.service.adapter_sha256,
+            clock=lambda: h.now,
+        ).accept_due(f.activation)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        left, right = pool.submit(claim), pool.submit(claim)
+        original = left.result(timeout=20)
+        assert original is not None and right.result(timeout=20) == original
+    with Session(h.engine) as session:
+        row = session.get(KakaoRosterRunRecord, original.run_id)
+        assert (row.due_window_started_at, row.request_key) == (slot.starts_at, slot.key)
+    assert f.runs.expire_unstarted_due(f.activation, original.run_id) is None
+    h.now = slot.ends_at + timedelta(days=3)
+    assert f.runs.accept_due(f.activation) == original
+    with pytest.raises(KakaoArchiveError, match="ROSTER_DUE_EXPIRED"):
+        f.browser.service.reserve_roster_browser(
+            original.run_id,
+            observe_profile=lambda: pytest.fail("expired request touched browser"),
+        )
+    failed = f.runs.expire_unstarted_due(f.activation, original.run_id)
+    assert (
+        failed.state == "FAILED"
+        and f.runs.expire_unstarted_due(f.activation, original.run_id) == failed
+    )
+    current = f.runs.accept_due(f.activation)
+    assert current.run_id != original.run_id
+    with Session(h.engine) as session:
+        rows = tuple(
+            session.scalars(
+                select(KakaoRosterRunRecord)
+                .where(
+                    KakaoRosterRunRecord.source_binding_id == f.binding,
+                )
+                .order_by(KakaoRosterRunRecord.created_at)
+            )
+        )
+        assert tuple(row.run_id for row in rows) == (original.run_id, current.run_id)
+        assert rows[1].due_window_started_at == h.now
+
+
+def test_due_tick_waits_near_boundary_and_original_command_cannot_cross_it(roster_run):
+    f, h = roster_run, roster_run.h
+    slot = _due_slot(f)
+    h.now = slot.ends_at - timedelta(minutes=4)
+    assert f.runs.accept_due(f.activation) is None
+    h.now = slot.ends_at
+    run = f.runs.accept_due(f.activation)
+    following = _due_slot(f)
+    h.now = following.ends_at - timedelta(seconds=30)
+    prior = f.browser.service.reserve_roster_browser(run.run_id, observe_profile=h.profile_proof)
+    f.browser.service.assert_current_start(prior)
+    actual = f.browser.service.accept_running(
+        prior.browser_run_id,
+        observe_runtime=lambda i: observation(f.browser, i),
+    )
+    request = f.runs.prepare(run.run_id, actual.browser_run_id, phase="RUNNING")
+    assert request.request.expires_at == following.ends_at
+    h.now = following.ends_at
+    assert f.runs.expire_unstarted_due(f.activation, run.run_id) is None
+    assert f.runs.prepare(run.run_id, actual.browser_run_id, phase="RUNNING") == request
+    with pytest.raises(ValueError, match="AUTO_INVENTORY_EXPIRED"):
+        request.request.require_current(request.fence, h.now)
+
+
+def test_provider_auth_refusal_stays_paused_for_the_same_installed_approval(roster_run, tmp_path):
+    f, h = roster_run, roster_run.h
+    slot = _due_slot(f)
+    run = f.runs.accept_due(f.activation)
+    browser = f.browser.service.reserve_roster_browser(run.run_id, observe_profile=h.profile_proof)
+    owned = f.browser.service
+    owned.accept_running(
+        browser.browser_run_id, observe_runtime=lambda i: observation(f.browser, i)
+    )
+    owned.request_stop(browser.browser_run_id)
+    owned.accept_closed(browser.browser_run_id, observe_stopped=lambda i: closed(f.browser, i))
+    prepared = f.runs.prepare(run.run_id, browser.browser_run_id, phase="CLOSED")
+    write_auto_auth_refusal(prepared.request.command, tmp_path)
+    refusal = CaptureResult.model_validate_json((tmp_path / ROOM_AUTH_REFUSAL_NAME).read_bytes())
+    denied = f.runs.finish(h.actor, prepared, refusal)
+    assert denied.state == "AUTH_REQUIRED"
+    h.now = slot.ends_at + timedelta(days=1)
+    assert f.runs.accept_due(f.activation) == denied
+    replacement = ScheduledRosterActivation(
+        f.binding, f.activation.binding_version, f.publish_approval()
+    )
+    assert f.runs.accept_due(replacement).run_id != denied.run_id
 
 
 @pytest.mark.parametrize("exit_kind", ["inventory", "missing", "auth", "wrong-auth", "conflict"])

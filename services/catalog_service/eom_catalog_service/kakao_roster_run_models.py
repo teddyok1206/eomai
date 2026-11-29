@@ -73,11 +73,23 @@ class KakaoRosterRunRecord(Base):
             "result_artifact_revision_id IS NULL AND result_sha256 IS NULL))",
             name="ck_kakao_roster_run_state",
         ),
+        CheckConstraint(
+            "(due_window_started_at IS NULL AND request_key NOT LIKE 'kakao:roster-due:%') OR "
+            "(due_window_started_at IS NOT NULL AND due_window_started_at <= created_at AND "
+            "request_key ~ '^kakao:roster-due:[0-9a-f]{64}$')",
+            name="ck_kakao_roster_due_key",
+        ),
         Index(
             "uq_kakao_roster_run_active",
             "source_binding_id",
             unique=True,
             postgresql_where=text("state = 'QUEUED'"),
+        ),
+        Index(
+            "ix_kakao_roster_due_auth",
+            "source_binding_id",
+            "finished_at",
+            postgresql_where=text("state = 'AUTH_REQUIRED' AND due_window_started_at IS NOT NULL"),
         ),
     )
     run_id: Mapped[str] = mapped_column(String(41), primary_key=True)
@@ -94,6 +106,7 @@ class KakaoRosterRunRecord(Base):
     approval_sha256: Mapped[str] = mapped_column(String(71), nullable=False)
     state: Mapped[str] = mapped_column(String(16), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    due_window_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     result_artifact_id: Mapped[str | None] = mapped_column(String(41))
     result_artifact_revision_id: Mapped[str | None] = mapped_column(String(36))

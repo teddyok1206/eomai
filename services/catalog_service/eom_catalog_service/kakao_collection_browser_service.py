@@ -38,7 +38,10 @@ from .kakao_collection_browser_models import KakaoCollectionBrowserRecord as Bro
 from .kakao_collection_models import KakaoCollectionRunRecord as Run
 from .kakao_collection_models import KakaoCollectionTaskRecord as Task
 from .kakao_manual_models import KakaoProfileRuntimeRecord as Profile
-from .kakao_roster_run_authorization import authorize_kakao_roster_preparation
+from .kakao_roster_run_authorization import (
+    authorize_kakao_roster_preparation,
+    require_roster_launch_window,
+)
 from .kakao_roster_run_models import KakaoRosterRunRecord as Roster
 
 _TERMINAL = frozenset({"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"})
@@ -136,6 +139,8 @@ class KakaoCollectionBrowserService:
         with self._sessions.begin() as session:
             row, profile, run = self._locked(session, intent.browser_run_id)
             self._authorize(session, run)
+            if isinstance(run, Roster):
+                require_roster_launch_window(session, run, self._now())
             if (
                 _intent(row) != intent
                 or intent.phase != "PREPARING"
@@ -174,6 +179,8 @@ class KakaoCollectionBrowserService:
             )
             if prior is not None:
                 return _intent(prior)
+            if isinstance(run, Roster):
+                require_roster_launch_window(session, run, self._now())
         observed = KakaoManualFreshProfile.model_validate(observe_profile().model_dump(mode="json"))
         with self._sessions.begin() as session:
             seed = require_kakao_auto_browser_owner(session, owner_model, run_id)
@@ -189,6 +196,8 @@ class KakaoCollectionBrowserService:
             )
             if prior is not None:
                 return _intent(prior)
+            if isinstance(run, Roster):
+                require_roster_launch_window(session, run, self._now())
             self._fresh(observed.observed_at)
             if (
                 observed.profile_id != self.profile_id

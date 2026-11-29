@@ -36,7 +36,7 @@ from eom_operator_identity import ActorContext, PermissionKey
 from eom_orchestrator.database import build_session_factory
 from eom_protocol.artifact_members import ArtifactMemberPointer
 from pydantic import BaseModel
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, literal_column, select
 from sqlalchemy.orm import Session
 
 from .artifacts import CatalogArtifactService
@@ -51,6 +51,7 @@ from .kakao_archive_service import kakao_policy_revision_view
 from .kakao_collection_browser_models import KakaoCollectionBrowserRecord as Browser
 from .kakao_manual_models import KakaoProfileRuntimeRecord as Profile
 from .kakao_periodic_models import KakaoPeriodicWindowRecord as Window
+from .kakao_periodic_plan import ROSTER_DUE_KEY_PREFIX, RosterDueWindow, roster_due_window
 from .kakao_roster_inventory import (
     ROSTER_INVENTORY_ARTIFACT_TYPE,
     ROSTER_INVENTORY_MEMBER,
@@ -60,8 +61,11 @@ from .kakao_roster_inventory import (
 from .kakao_roster_inventory_publication import PublishedRosterInventory
 from .kakao_roster_run_authorization import (
     CompletedRosterPin,
+    ScheduledRosterActivation,
+    authorize_installed_roster_activation,
     authorize_kakao_roster_preparation,
     completed_roster_pin,
+    pinned_roster_due_window,
     require_current_completed_roster,
     roster_approval_pointer,
     roster_inventory_pointer,
@@ -272,6 +276,8 @@ class KakaoRosterRunService:
     ) -> RosterRunStatus:
         """Trusted Catalog ingress only; an arbitrary capability cannot authorize a scan."""
         key = validate_kakao_idempotency_key(idempotency_key)
+        if key.startswith(ROSTER_DUE_KEY_PREFIX):
+            raise KakaoArchiveError("KAKAO_ARCHIVE_REQUEST_INVALID")
         with self._sessions.begin() as session:
             owner = self._actor(session, actor)
             authorize_kakao_binding_scope(
@@ -325,26 +331,210 @@ class KakaoRosterRunService:
             )
             if policy is None:
                 raise KakaoArchiveError(_INVALID)
-            row = Run(
-                run_id="kakaorun_" + uuid4().hex,
-                owner_operator_id=owner,
-                source_binding_id=binding_id,
-                request_key=key,
-                binding_version=expected_binding_version,
-                policy_revision_id=policy.policy_revision_id,
-                policy_sha256=policy.sha256,
-                adapter_release_sha256=self.adapter_sha256,
-                channel_sha256=channel,
-                approval_artifact_id=approval.artifact_id,
-                approval_artifact_revision_id=approval.artifact_revision_id,
-                approval_sha256=approval.sha256,
-                state="QUEUED",
-                created_at=self._clock(),
+            return self._insert_roster(
+                session,
+                binding,
+                policy,
+                approval,
+                key=key,
+                channel=channel,
+                at=self._clock(),
             )
-            authorize_kakao_roster_preparation(
-                session, row, adapter_release_sha256=self.adapter_sha256
+
+    def _insert_roster(
+        self,
+        session: Session,
+        binding: KakaoChannelBindingRecord,
+        policy: KakaoCollectionPolicyRevisionRecord,
+        approval: ArtifactMemberPointer,
+        *,
+        key: str,
+        channel: str,
+        at: datetime,
+        slot: RosterDueWindow | None = None,
+    ) -> RosterRunStatus:
+        row = Run(
+            run_id="kakaorun_" + uuid4().hex,
+            owner_operator_id=binding.owner_operator_id,
+            source_binding_id=binding.source_binding_id,
+            request_key=key,
+            binding_version=binding.resource_version,
+            policy_revision_id=policy.policy_revision_id,
+            policy_sha256=policy.sha256,
+            adapter_release_sha256=self.adapter_sha256,
+            channel_sha256=channel,
+            approval_artifact_id=approval.artifact_id,
+            approval_artifact_revision_id=approval.artifact_revision_id,
+            approval_sha256=approval.sha256,
+            state="QUEUED",
+            created_at=at,
+            due_window_started_at=slot.starts_at if slot is not None else None,
+        )
+        authorize_kakao_roster_preparation(session, row, adapter_release_sha256=self.adapter_sha256)
+        session.add(row)
+        session.flush()
+        return _status(row)
+
+    def _is_installed_run(self, row: Run, activation: ScheduledRosterActivation) -> bool:
+        return row.due_window_started_at is not None and (
+            row.source_binding_id,
+            row.binding_version,
+            row.adapter_release_sha256,
+            roster_approval_pointer(row),
+        ) == (
+            activation.source_binding_id,
+            activation.binding_version,
+            self.adapter_sha256,
+            activation.approval,
+        )
+
+    def _due_selection(
+        self,
+        session: Session,
+        activation: ScheduledRosterActivation,
+        binding: KakaoChannelBindingRecord,
+        policy: KakaoCollectionPolicyRevisionRecord,
+        now: datetime,
+    ) -> RosterDueWindow | RosterRunStatus | None:
+        pending = session.scalar(
+            select(Run).where(
+                Run.source_binding_id == binding.source_binding_id,
+                Run.state == literal_column("'QUEUED'"),
             )
-            session.add(row)
+        )
+        if pending is not None:
+            return _status(pending) if self._is_installed_run(pending, activation) else None
+        slot = roster_due_window(
+            binding.source_binding_id,
+            policy.policy_revision_id,
+            policy.interval_minutes,
+            now,
+        )
+        prior = session.scalar(
+            select(Run).where(
+                Run.source_binding_id == binding.source_binding_id,
+                Run.request_key == slot.key,
+            )
+        )
+        if prior is not None:
+            return _status(prior) if self._is_installed_run(prior, activation) else None
+        # An explicit new, verified approval is needed after provider login refusal.
+        auth_required = session.scalar(
+            select(Run)
+            .where(
+                Run.source_binding_id == binding.source_binding_id,
+                Run.state == literal_column("'AUTH_REQUIRED'"),
+                Run.due_window_started_at.is_not(None),
+                Run.approval_artifact_id == activation.approval.artifact_id,
+                Run.approval_artifact_revision_id == activation.approval.artifact_revision_id,
+                Run.approval_sha256 == activation.approval.sha256,
+            )
+            .order_by(Run.finished_at.desc())
+            .limit(1)
+        )
+        if auth_required is not None:
+            return _status(auth_required)
+        if now + MAX_INVENTORY_COMMAND_AGE >= slot.ends_at or now < policy.created_at:
+            return None
+        profile = session.get(Profile, "primary", populate_existing=True)
+        if profile is None or (
+            profile.mode,
+            profile.profile_id,
+            profile.source_binding_id,
+            profile.owner_operator_id,
+        ) != ("STOPPED", self.profile_id, binding.source_binding_id, binding.owner_operator_id):
+            return None
+        active_window = (
+            select(Window.window_key)
+            .where(
+                Window.source_binding_id == binding.source_binding_id,
+                Window.state.in_(("OPEN", "AUTH_REQUIRED")),
+            )
+            .exists()
+        )
+        unpromoted = (
+            select(Run.run_id)
+            .where(
+                Run.source_binding_id == binding.source_binding_id,
+                Run.state == "COMPLETED",
+                Run.policy_revision_id == policy.policy_revision_id,
+                Run.adapter_release_sha256 == self.adapter_sha256,
+                ~select(Window.window_key).where(Window.roster_run_id == Run.run_id).exists(),
+            )
+            .exists()
+        )
+        if session.scalar(select(active_window | unpromoted)):
+            return None
+        return slot
+
+    def accept_due(self, activation: ScheduledRosterActivation) -> RosterRunStatus | None:
+        """Installed entry: reserve at most once, with no site or HTTP session."""
+        with self._sessions.begin() as session:
+            binding, policy = authorize_installed_roster_activation(session, activation, lock=False)
+            candidate = self._due_selection(session, activation, binding, policy, self._clock())
+            owner = binding.owner_operator_id
+        if not isinstance(candidate, RosterDueWindow):
+            return candidate
+        verified, _, _ = self._coverage(
+            activation.approval,
+            owner=owner,
+            binding=activation.source_binding_id,
+        )
+        channel = manual_channel_identity_sha256(verified.channel_key)
+        with self._sessions.begin() as session:
+            binding, policy = authorize_installed_roster_activation(session, activation, lock=True)
+            if binding.owner_operator_id != owner:
+                raise KakaoArchiveError(_INVALID)
+            now = self._clock()
+            selected = self._due_selection(session, activation, binding, policy, now)
+            if not isinstance(selected, RosterDueWindow):
+                return selected
+            if selected != candidate:
+                return None  # Another tick must observe the new UTC slot.
+            return self._insert_roster(
+                session,
+                binding,
+                policy,
+                activation.approval,
+                key=selected.key,
+                channel=channel,
+                at=now,
+                slot=selected,
+            )
+
+    def expire_unstarted_due(
+        self,
+        activation: ScheduledRosterActivation,
+        run_id: str,
+    ) -> RosterRunStatus | None:
+        """No capture authority: a timed-out reservation only if no browser was ever assigned."""
+        with self._sessions.begin() as session:
+            binding = session.scalar(
+                select(KakaoChannelBindingRecord)
+                .where(
+                    KakaoChannelBindingRecord.source_binding_id == activation.source_binding_id,
+                )
+                .with_for_update()
+            )
+            row = session.get(Run, run_id, with_for_update=True, populate_existing=True)
+            if binding is None or row is None or not self._is_installed_run(row, activation):
+                raise KakaoArchiveError(_FENCE)
+            if row.state != "QUEUED":
+                return _status(row)
+            slot = pinned_roster_due_window(session, row)
+            assert slot is not None
+            now = self._clock()
+            if (
+                now < slot.ends_at
+                or session.scalar(
+                    select(Browser.browser_run_id).where(
+                        Browser.roster_run_id == run_id,
+                    )
+                )
+                is not None
+            ):
+                return None
+            row.state, row.finished_at = "FAILED", now
             session.flush()
             return _status(row)
 
@@ -445,10 +635,15 @@ class KakaoRosterRunService:
         """Rebuild identical command bytes from the stored parent and exact browser epoch."""
         with self._sessions.begin() as session:
             row, browser, pointer = self._proof(session, run_id, browser_id, phase)
-        return self._rebuild(row, browser, pointer)
+            slot = pinned_roster_due_window(session, row)
+        return self._rebuild(row, browser, pointer, slot)
 
     def _rebuild(
-        self, row: Run, browser: Browser, pointer: ArtifactMemberPointer
+        self,
+        row: Run,
+        browser: Browser,
+        pointer: ArtifactMemberPointer,
+        slot: RosterDueWindow | None,
     ) -> PreparedRosterRun:
         run_id = row.run_id
         approval, coverage, size = self._coverage(
@@ -458,6 +653,11 @@ class KakaoRosterRunService:
         )
         if manual_channel_identity_sha256(approval.channel_key) != row.channel_sha256:
             raise KakaoArchiveError(_INVALID)
+        expires_at = browser.created_at + MAX_INVENTORY_COMMAND_AGE
+        if slot is not None:
+            if not slot.starts_at <= browser.created_at < slot.ends_at:
+                raise KakaoArchiveError(_FENCE)
+            expires_at = min(expires_at, slot.ends_at)
         fence = ProfileFence(
             schema_version="kakao-profile-fence/1.0",
             mode="AUTO",
@@ -499,7 +699,7 @@ class KakaoRosterRunService:
                 command=command,
                 space_key=approval.space_key,
                 channel_key=approval.channel_key,
-                expires_at=browser.created_at + MAX_INVENTORY_COMMAND_AGE,
+                expires_at=expires_at,
             ),
             fence,
             coverage,
@@ -537,7 +737,8 @@ class KakaoRosterRunService:
             if observation is None:
                 raise KakaoArchiveError(_RESULT_INVALID)
             policy_view = kakao_policy_revision_view(policy)
-        original = self._rebuild(row, browser, approval)
+            slot = pinned_roster_due_window(session, row)
+        original = self._rebuild(row, browser, approval, slot)
         request = original.request
         try:
             inv_raw = self._read_roster_member(pin.inventory, 8 * 1024 * 1024)

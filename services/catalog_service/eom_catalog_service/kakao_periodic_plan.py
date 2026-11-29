@@ -167,12 +167,53 @@ class PeriodicCollectionPlan:
 def periodic_window_key(
     binding: str, policy_revision: str, interval_minutes: int, inventory_started_at: datetime
 ) -> str:
+    _, length, window = _utc_window(interval_minutes, inventory_started_at)
+    return _window_digest(binding, policy_revision, length, window)
+
+
+def _window_digest(binding: str, policy_revision: str, length: timedelta, window: int) -> str:
+    return sha256_bytes(
+        canonical_json_bytes([binding, policy_revision, int(length.total_seconds()), window])
+    )
+
+
+def _utc_window(interval_minutes: int, at: datetime) -> tuple[datetime, timedelta, int]:
     epoch = datetime(1970, 1, 1, tzinfo=UTC)
-    if inventory_started_at.utcoffset() != timedelta(0) or inventory_started_at < epoch:
+    if (
+        type(interval_minutes) is not int
+        or not 60 <= interval_minutes <= 10080
+        or at.utcoffset() != timedelta(0)
+        or at < epoch
+    ):
         raise ValueError("KAKAO_PERIODIC_SCHEDULE_INVALID")
-    interval = interval_minutes * 60
-    window = (inventory_started_at - epoch) // timedelta(seconds=interval)
-    return sha256_bytes(canonical_json_bytes([binding, policy_revision, interval, window]))
+    length = timedelta(minutes=interval_minutes)
+    return epoch, length, (at - epoch) // length
+
+
+@dataclass(frozen=True, slots=True)
+class RosterDueWindow:
+    key: str
+    starts_at: datetime
+    ends_at: datetime
+
+
+ROSTER_DUE_KEY_PREFIX = "kakao:roster-due:"
+
+
+def roster_due_window(
+    binding: str,
+    policy_revision: str,
+    interval_minutes: int,
+    at: datetime,
+) -> RosterDueWindow:
+    epoch, length, window = _utc_window(interval_minutes, at)
+    starts_at = epoch + window * length
+    digest = _window_digest(binding, policy_revision, length, window)
+    return RosterDueWindow(
+        ROSTER_DUE_KEY_PREFIX + digest.removeprefix("sha256:"),
+        starts_at,
+        starts_at + length,
+    )
 
 
 def plan_periodic_collection(

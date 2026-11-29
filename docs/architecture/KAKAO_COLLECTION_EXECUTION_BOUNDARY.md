@@ -178,6 +178,32 @@ O(1)이다. 별도 파일 index나 실행 queue 없이 기존 run/task의 실제
   않는다. 이 단계는 이전에 채택한 목록을 넘길 뿐 새로운 목록 예약, 인증 또는 스크롤을
   실행하지 않는다. `DISABLED`와 운영 `ONE_ROOM`은 기존 동작 그대로다.
 
+#### 정해진 시각에 새 목록을 예약하는 권한과 만료
+
+- 기존 Catalog가 보호된 설치 설정에서 동일 binding version과 실제 승인 Artifact의
+  logical/revision/SHA를 모두 받을 때만 주기 예약을 검토한다. 설치 profile, 현재 ADMIN/
+  READ/COLLECT, policy와 서명된 것이 아니라 기존 owner가 채택한 범위 증거를 대조한다.
+  public API/worker가 이 설정이나 owner를 공급하지 않으며 새 로그인·가짜 Actor는 없다.
+  해당 배포의 실방 목록 adapter가 검증되기 전에는 이 설정과 운영 주기 예약을 활성화하지 않는다.
+- 정본은 기존 collection policy와 목록 run이다. UTC 시각에 속한 window의 기존
+  key를 타입이 있는 `RosterDueWindow`로 계산하고, durable run에 창 시작 시각을
+  고정한다. binding+불변 policy+window key의 기존 unique 제약으로 재호출·경합을 막는다.
+  과거 시각을 순회해 새 예약을 만들지 않고, 열린 주기 창 및 기존 목록 예약을 보존한다.
+- 저장된 현재 예약 조회가 새 시각 계산보다 먼저다. 종료 증거가 있으면 이전 시각의
+  exact 출력을 회수할 수 있으나, 기존 창이 끝난 뒤에 새 브라우저/command를 시작하지
+  않는다. command 유효기간 상한은 `min(기존 5분, 기존 UTC 창의 끝)`이다. 끝
+  시각이 얼마 남지 않으면 신규 예약을 만들지 않는다. 따라서 목록의 관측 시각·계획 창이
+  다음 슬롯으로 미끄러지지 않는다. 인증 필요는 같은 승인 설정으로 재시도하지 않는다.
+- 주 접근은 하나의 활성 binding/프로필, 현재 slot unique key, 단일 대기 목록과 최근
+  인증 거절 조회다. 기존 B-tree의 binding prefix/활성 unique 및 목적별 작은 index를
+  사용한다. 화면 읽기·파일 I/O를 DB lock 안에서 하지 않는다. binding→profile→run
+  순서를 기존 browser owner와 공유하고, race는 unique 및 최신 행의 권한 검사로 닫는다.
+- 설치 권한이 바뀌거나 시간이 지난 예약에서 아무 browser도 없었던 경우만 직접
+  FAILED를 기록한다. 실제 browser 행이 있었다면 기존 종료 확인 후에만 FAILED를
+  기록한다. 기존 시도나 실패 이력을 재작성하지 않는다. 캡처 result/정본 증거는
+  기존 권한·저장 경계로 보고한다. 매 시각 반복 무조건 실행 또는 다른 스케줄러와
+  별도 DB 사본은 이 중복·권한 경계를 보존하지 못하므로 추가하지 않는다.
+
 ### 목록으로 확인한 방의 수집 입력
 
 - Catalog가 채택된 완전 목록을 정본 방과 연결한 뒤에만 목록 기반 capability를 발행한다.
