@@ -61,10 +61,14 @@ from .kakao_roster_inventory import (
 from .kakao_roster_inventory_publication import PublishedRosterInventory
 from .kakao_roster_run_authorization import (
     CompletedRosterPin,
+    RosterExecutionPrincipal,
     ScheduledRosterActivation,
+    ScheduledRosterExecution,
     authorize_installed_roster_activation,
     authorize_kakao_roster_preparation,
+    authorize_scheduled_roster_execution,
     completed_roster_pin,
+    matches_scheduled_roster,
     pinned_roster_due_window,
     require_current_completed_roster,
     roster_approval_pointer,
@@ -90,6 +94,14 @@ class RosterRunStatus:
     run_id: str
     state: RosterRunState
     inventory: ArtifactMemberPointer | None
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduledRosterCheckpoint:
+    run_id: str
+    browser_id: str | None
+    deadline: datetime
+    matches_activation: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -376,16 +388,9 @@ class KakaoRosterRunService:
         return _status(row)
 
     def _is_installed_run(self, row: Run, activation: ScheduledRosterActivation) -> bool:
-        return row.due_window_started_at is not None and (
-            row.source_binding_id,
-            row.binding_version,
-            row.adapter_release_sha256,
-            roster_approval_pointer(row),
-        ) == (
-            activation.source_binding_id,
-            activation.binding_version,
-            self.adapter_sha256,
-            activation.approval,
+        return matches_scheduled_roster(
+            row,
+            ScheduledRosterExecution(activation, row.run_id, self.adapter_sha256),
         )
 
     def _due_selection(
@@ -515,6 +520,7 @@ class KakaoRosterRunService:
                     KakaoChannelBindingRecord.source_binding_id == activation.source_binding_id,
                 )
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
             row = session.get(Run, run_id, with_for_update=True, populate_existing=True)
             if binding is None or row is None or not self._is_installed_run(row, activation):
@@ -538,19 +544,111 @@ class KakaoRosterRunService:
             session.flush()
             return _status(row)
 
-    def status(self, actor: ActorContext, run_id: str) -> RosterRunStatus:
+    def pending_scheduled(
+        self,
+        activation: ScheduledRosterActivation,
+    ) -> ScheduledRosterCheckpoint | None:
+        """Exact cleanup/recovery identity; no ability to start a browser or read source."""
         with self._sessions.begin() as session:
-            owner = self._actor(session, actor)
-            row = session.get(Run, run_id)
-            if row is None or row.owner_operator_id != owner:
-                raise KakaoArchiveError("KAKAO_ARCHIVE_RESOURCE_NOT_FOUND")
-            authorize_kakao_binding_scope(
-                session,
-                actor,
-                row.source_binding_id,
-                PermissionKey.KAKAO_ARCHIVE_READ,
-                lock=False,
+            row = session.scalar(
+                select(Run).where(
+                    Run.source_binding_id == activation.source_binding_id,
+                    Run.state == literal_column("'QUEUED'"),
+                    Run.due_window_started_at.is_not(None),
+                )
             )
+            if row is None:
+                return None
+            slot = pinned_roster_due_window(session, row)
+            assert slot is not None
+            browser = session.scalar(select(Browser).where(Browser.roster_run_id == row.run_id))
+            if browser is not None and browser.profile_id != self.profile_id:
+                raise KakaoArchiveError(_FENCE)
+            deadline = (
+                slot.ends_at
+                if browser is None
+                else min(
+                    slot.ends_at,
+                    browser.created_at + MAX_INVENTORY_COMMAND_AGE,
+                )
+            )
+            return ScheduledRosterCheckpoint(
+                row.run_id,
+                None if browser is None else browser.browser_run_id,
+                deadline,
+                self._is_installed_run(row, activation),
+            )
+
+    def finish_unavailable_due(
+        self,
+        activation: ScheduledRosterActivation,
+        run_id: str,
+    ) -> RosterRunStatus | None:
+        """Release a stale reservation without claiming a successful capture or closure."""
+        with self._sessions.begin() as session:
+            binding = session.scalar(
+                select(KakaoChannelBindingRecord)
+                .where(
+                    KakaoChannelBindingRecord.source_binding_id == activation.source_binding_id,
+                )
+                .with_for_update()
+            )
+            row = session.get(Run, run_id, with_for_update=True, populate_existing=True)
+            if (
+                binding is None
+                or row is None
+                or row.due_window_started_at is None
+                or (row.source_binding_id, row.owner_operator_id)
+                != (binding.source_binding_id, binding.owner_operator_id)
+            ):
+                raise KakaoArchiveError(_FENCE)
+            if row.state != "QUEUED":
+                return _status(row)
+            if self._is_installed_run(row, activation):
+                try:
+                    authorize_scheduled_roster_execution(
+                        session,
+                        ScheduledRosterExecution(activation, run_id, self.adapter_sha256),
+                        lock=False,
+                        require_queued=True,
+                    )
+                except KakaoArchiveError:
+                    pass
+                else:
+                    return None  # A still-authorized owner must decide from original output.
+            browser = session.scalar(select(Browser).where(Browser.roster_run_id == run_id))
+            if browser is not None and (
+                browser.profile_id != self.profile_id or browser.phase != "CLOSED"
+            ):
+                return None
+            row.state, row.finished_at = "FAILED", self._clock()
+            session.flush()
+            return _status(row)
+
+    def status(self, actor: RosterExecutionPrincipal, run_id: str) -> RosterRunStatus:
+        with self._sessions.begin() as session:
+            if isinstance(actor, ScheduledRosterExecution):
+                if (actor.run_id, actor.adapter_release_sha256) != (run_id, self.adapter_sha256):
+                    raise KakaoArchiveError(_FENCE)
+                row, _ = authorize_scheduled_roster_execution(
+                    session,
+                    actor,
+                    lock=False,
+                    require_queued=False,
+                )
+            else:
+                owner = self._actor(session, actor)
+                selected = session.get(Run, run_id)
+                if selected is None or selected.owner_operator_id != owner:
+                    raise KakaoArchiveError("KAKAO_ARCHIVE_RESOURCE_NOT_FOUND")
+                row = selected
+                authorize_kakao_binding_scope(
+                    session,
+                    actor,
+                    row.source_binding_id,
+                    PermissionKey.KAKAO_ARCHIVE_READ,
+                    lock=False,
+                )
             result = _status(row)
             if result.inventory is not None:
                 validate_source_pointer_metadata(session, result.inventory)
@@ -815,21 +913,35 @@ class KakaoRosterRunService:
 
     def finish(
         self,
-        actor: ActorContext,
+        actor: RosterExecutionPrincipal,
         prepared: PreparedRosterRun,
         result: PublishedRosterInventory | CaptureResult | Literal["FAILED"],
     ) -> RosterRunStatus:
         command = prepared.request.command
         outcome, inventory = _outcome(prepared, result)
         with self._sessions.begin() as session:
-            owner = self._actor(session, actor)
-            authorize_kakao_binding_scope(
-                session,
-                actor,
-                command.source_binding_id,
-                PermissionKey.KAKAO_ARCHIVE_READ,
-                lock=True,
-            )
+            if isinstance(actor, ScheduledRosterExecution):
+                if (actor.run_id, actor.adapter_release_sha256) != (
+                    command.run_id,
+                    self.adapter_sha256,
+                ):
+                    raise KakaoArchiveError(_FENCE)
+                scheduled, _ = authorize_scheduled_roster_execution(
+                    session,
+                    actor,
+                    lock=True,
+                    require_queued=False,
+                )
+                owner = scheduled.owner_operator_id
+            else:
+                owner = self._actor(session, actor)
+                authorize_kakao_binding_scope(
+                    session,
+                    actor,
+                    command.source_binding_id,
+                    PermissionKey.KAKAO_ARCHIVE_READ,
+                    lock=True,
+                )
             row = session.scalar(
                 select(Run)
                 .where(

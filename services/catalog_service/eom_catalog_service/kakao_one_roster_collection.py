@@ -6,7 +6,6 @@ from pathlib import Path
 
 from eom_catalog_contracts.kakao_manual import KakaoManualFreshProfile
 from eom_kakao_archive_contracts.capture import CaptureResult
-from eom_operator_identity import ActorContext
 from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
 from eom_orchestrator.kakao_capture_inputs import KakaoCaptureInputError, KakaoCaptureOutputReader
 from eom_orchestrator.kakao_collection_browser_runtime import (
@@ -21,6 +20,7 @@ from .kakao_browser_history import closed_kakao_browser_pin
 from .kakao_collection_browser_service import KakaoCollectionBrowserService
 from .kakao_room_service import KakaoRoomService
 from .kakao_roster_inventory_publication import publish_staged_roster_inventory
+from .kakao_roster_run_authorization import RosterExecutionPrincipal
 from .kakao_roster_run_service import KakaoRosterRunService, RosterRunStatus
 
 _CLOSED = "KAKAO_COLLECTION_BROWSER_ATTEMPT_CLOSED"
@@ -62,7 +62,7 @@ class KakaoOneRosterCollection:
     worker_uid: int
     control_gid: int
 
-    def advance(self, actor: ActorContext, run_id: str) -> RosterRunStatus:
+    def advance(self, actor: RosterExecutionPrincipal, run_id: str) -> RosterRunStatus:
         """Advance/recover an accepted operation. No new epoch on polling or process exit."""
         status = self.runs.status(actor, run_id)
         if status.state != "QUEUED":
@@ -95,9 +95,7 @@ class KakaoOneRosterCollection:
                     raise
             else:
                 return status
-        closed = self.browsers.request_stop(browser_id)
-        if closed.phase != "CLOSED":
-            self.browsers.accept_closed(browser_id, observe_stopped=self.runtime.close)
+        self.close(browser_id)
         prepared = self.runs.prepare(run_id, browser_id, phase="CLOSED")
         reader = KakaoCaptureOutputReader(
             self.output_root,
@@ -130,3 +128,8 @@ class KakaoOneRosterCollection:
         else:
             return self.runs.finish(actor, prepared, inventory)
         return self.runs.finish(actor, prepared, "FAILED")
+
+    def close(self, browser_id: str) -> None:
+        intent = self.browsers.request_stop(browser_id)
+        if intent.phase != "CLOSED":
+            self.browsers.accept_closed(browser_id, observe_stopped=self.runtime.close)

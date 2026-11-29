@@ -54,6 +54,11 @@ from eom_catalog_service.kakao_roster_inventory import (
     ROSTER_INVENTORY_MEMBER,
     ReconciledRoster,
 )
+from eom_catalog_service.kakao_roster_run_authorization import (
+    RosterExecutionPrincipal,
+    ScheduledRosterExecution,
+    authorize_scheduled_roster_execution,
+)
 from eom_catalog_service.kakao_source_pointers import (
     validate_source_pointer_metadata,
     validate_source_pointer_metadata_batch,
@@ -386,9 +391,44 @@ class KakaoRoomService:
                 raise KakaoArchiveError("KAKAO_ARCHIVE_ROOM_RETIRED")
             return {digest: room.room_id for digest, room in rooms.items()}
 
+    def _inventory_binding(
+        self,
+        session: Session,
+        actor: RosterExecutionPrincipal,
+        binding_id: str,
+        *,
+        expected_binding_version: int,
+        lock: bool,
+    ) -> tuple[str, KakaoChannelBindingRecord]:
+        if isinstance(actor, ScheduledRosterExecution):
+            if actor.activation.source_binding_id != binding_id:
+                raise KakaoArchiveError(_INVENTORY_INVALID)
+            _, binding = authorize_scheduled_roster_execution(
+                session,
+                actor,
+                lock=lock,
+                require_queued=True,
+            )
+            owner = binding.owner_operator_id
+        else:
+            owner = self._authorize(session, actor, PermissionKey.KAKAO_ARCHIVE_COLLECT)
+            if lock:
+                owner, binding = authorize_kakao_binding_scope(
+                    session,
+                    actor,
+                    binding_id,
+                    PermissionKey.KAKAO_ARCHIVE_COLLECT,
+                    lock=True,
+                )
+            else:
+                binding = self._binding(session, owner, binding_id, mutate=True)
+        if binding.resource_version != expected_binding_version:
+            raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+        return owner, binding
+
     def plan_inventory_room_ids(
         self,
-        actor: ActorContext,
+        actor: RosterExecutionPrincipal,
         roster: ReconciledRoster,
         *,
         expected_binding_version: int,
@@ -396,16 +436,19 @@ class KakaoRoomService:
         """Project existing and new canonical IDs without writing ahead of Artifact validation."""
         binding_id, digests = roster.command.source_binding_id, _inventory_digests(roster)
         with self._sessions.begin() as session:
-            owner = self._authorize(session, actor, PermissionKey.KAKAO_ARCHIVE_COLLECT)
-            binding = self._binding(session, owner, binding_id, mutate=True)
-            if binding.resource_version != expected_binding_version:
-                raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
+            owner, _ = self._inventory_binding(
+                session,
+                actor,
+                binding_id,
+                expected_binding_version=expected_binding_version,
+                lock=False,
+            )
             rooms = self._by_provider_identity(session, owner, binding_id, digests)
             return _inventory_ids(binding_id, digests, rooms)
 
     def accept_inventory_rooms(
         self,
-        actor: ActorContext,
+        actor: RosterExecutionPrincipal,
         roster: ReconciledRoster,
         *,
         expected_binding_version: int,
@@ -430,18 +473,15 @@ class KakaoRoomService:
             sha256=roster.evidence.sha256,
         )
         with self._sessions.begin() as session:
-            self._authorize(session, actor, PermissionKey.KAKAO_ARCHIVE_COLLECT)
             # A binding write lock serializes the batch with manual admissions'
             # existing read lock, without taking one lock per observed room.
-            owner, binding = authorize_kakao_binding_scope(
+            owner, _ = self._inventory_binding(
                 session,
                 actor,
                 binding_id,
-                PermissionKey.KAKAO_ARCHIVE_COLLECT,
+                expected_binding_version=expected_binding_version,
                 lock=True,
             )
-            if binding.resource_version != expected_binding_version:
-                raise KakaoArchiveError("KAKAO_ARCHIVE_PRECONDITION_FAILED")
             authorize_current()
             logical, revision = validate_source_pointer_metadata_batch(
                 session, (inventory, observation)

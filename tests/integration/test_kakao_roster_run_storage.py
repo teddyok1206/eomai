@@ -42,9 +42,13 @@ from eom_catalog_service.kakao_periodic_plan import periodic_window_key, roster_
 from eom_catalog_service.kakao_periodic_window_service import KakaoPeriodicWindowService
 from eom_catalog_service.kakao_room_service import KakaoRoomService
 from eom_catalog_service.kakao_roster_periodic_promotion import KakaoRosterPeriodicPromotion
-from eom_catalog_service.kakao_roster_run_authorization import ScheduledRosterActivation
+from eom_catalog_service.kakao_roster_run_authorization import (
+    ScheduledRosterActivation,
+    ScheduledRosterExecution,
+)
 from eom_catalog_service.kakao_roster_run_models import KakaoRosterRunRecord
 from eom_catalog_service.kakao_roster_run_service import KakaoRosterRunService
+from eom_catalog_service.kakao_scheduled_roster import KakaoScheduledRoster
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_identity_service.models import ApiSessionRecord, OperatorRecord
 from eom_kakao_archive_collector.auto_room_browser import write_auto_auth_refusal
@@ -382,14 +386,65 @@ def test_provider_auth_refusal_stays_paused_for_the_same_installed_approval(rost
     assert f.runs.accept_due(replacement).run_id != denied.run_id
 
 
-@pytest.mark.parametrize("exit_kind", ["inventory", "missing", "auth", "wrong-auth", "conflict"])
+def test_replacing_activation_closes_its_old_running_browser_before_releasing_slot(roster_run):
+    f, h = roster_run, roster_run.h
+    original = f.runs.accept_due(f.activation)
+    browser = f.browser.service.reserve_roster_browser(
+        original.run_id, observe_profile=h.profile_proof
+    )
+    service = f.browser.service
+    service.accept_running(
+        browser.browser_run_id, observe_runtime=lambda i: observation(f.browser, i)
+    )
+    replacement = ScheduledRosterActivation(
+        f.binding, f.activation.binding_version, f.publish_approval()
+    )
+    assert f.runs.finish_unavailable_due(replacement, original.run_id) is None
+    seen = []
+
+    def close_once(browser_id):
+        seen.append(browser_id)
+        service.request_stop(browser_id)
+        service.accept_closed(browser_id, observe_stopped=lambda i: closed(f.browser, i))
+
+    owner = SimpleNamespace(
+        runs=f.runs,
+        close=close_once,
+        advance=lambda *_args: pytest.fail("stale setup collected"),
+    )
+    scheduled = KakaoScheduledRoster(owner, replacement, clock=lambda: h.now)
+    assert scheduled.advance_active(ordinary_room_pending=True) == "FAILED"
+    assert seen == [browser.browser_run_id]
+    assert service.get_intent(browser.browser_run_id).phase == "CLOSED"
+    assert f.runs.status(h.actor, original.run_id).state == "FAILED"
+    assert scheduled.reserve_if_due() == "IDLE"
+
+
+@pytest.mark.parametrize(
+    "exit_kind",
+    ["inventory", "scheduled-inventory", "missing", "auth", "wrong-auth", "conflict"],
+)
 def test_exact_fenced_output_survives_recovery_without_new_claim(
     roster_run, exit_kind, monkeypatch
 ):
     f = roster_run
-    run = f.accept()
     h = f.h
     browser = f.browser
+    scheduled = exit_kind == "scheduled-inventory"
+    complete = exit_kind in {"inventory", "scheduled-inventory"}
+    if scheduled:
+        with Session(h.engine) as session, session.begin():
+            session.execute(
+                update(ApiSessionRecord)
+                .where(
+                    ApiSessionRecord.api_session_id == h.actor.session_id,
+                )
+                .values(idle_expires_at=datetime.now(UTC) - timedelta(seconds=1))
+            )
+        run = f.runs.accept_due(f.activation)
+        actor = ScheduledRosterExecution(f.activation, run.run_id, f.runs.adapter_sha256)
+    else:
+        run, actor = f.accept(), h.actor
     # The existing MANUAL fixture closes at an advanced UTC time. Use that
     # same clock for observations and acceptance, never the wall clock.
     monkeypatch.setattr(
@@ -442,13 +497,19 @@ def test_exact_fenced_output_survives_recovery_without_new_claim(
             worker_uid=os.getuid(),
             control_gid=os.getgid(),
         )
-        assert workflow.advance(h.actor, run.run_id) == run
-        assert workflow.advance(h.actor, run.run_id) == run
+        tick = KakaoScheduledRoster(workflow, f.activation, clock=lambda: h.now)
+        if scheduled:
+            assert tick.advance_active(ordinary_room_pending=True) == "IDLE"
+            assert tick.advance_active(ordinary_room_pending=False) == "WAITING"
+            assert tick.advance_active(ordinary_room_pending=True) == "WAITING"
+        else:
+            assert workflow.advance(actor, run.run_id) == run
+            assert workflow.advance(actor, run.run_id) == run
         assert len(started) == 1 and len(staged) == 2 and staged[0] == staged[1]
         command = staged[0].command
         prepared = f.runs.prepare(run.run_id, command.browser_run_id, phase="RUNNING")
         with pytest.raises(KakaoArchiveError, match="FENCE_STALE"):
-            f.runs.finish(h.actor, prepared, "FAILED")
+            f.runs.finish(actor, prepared, "FAILED")
         alive = False
         with Session(h.engine) as session:
             assert (
@@ -466,7 +527,7 @@ def test_exact_fenced_output_survives_recovery_without_new_claim(
             outputs = directory / "outputs"
             outputs.mkdir(mode=0o750)
             outputs.chmod(0o750)
-            if exit_kind != "inventory":
+            if not complete:
                 auth_command = (
                     change(command, run_id="kakaorun_" + uuid4().hex)
                     if exit_kind == "wrong-auth"
@@ -474,7 +535,7 @@ def test_exact_fenced_output_survives_recovery_without_new_claim(
                 )
                 write_auto_auth_refusal(auth_command, outputs)
                 (outputs / ROOM_AUTH_REFUSAL_NAME).chmod(0o640)
-            if exit_kind in {"inventory", "conflict"}:
+            if complete or exit_kind == "conflict":
                 fixture, _ = roster_fixture(
                     f.binding,
                     at=command.issued_at,
@@ -495,19 +556,27 @@ def test_exact_fenced_output_survives_recovery_without_new_claim(
                 out = directory / ROSTER_OBSERVATION_FILE
                 out.write_bytes(raw)
                 out.chmod(0o640)
-        result = workflow.advance(h.actor, run.run_id)
-        expected = {"inventory": "COMPLETED", "auth": "AUTH_REQUIRED"}.get(exit_kind, "FAILED")
+        if scheduled:
+            assert tick.advance_active(ordinary_room_pending=True) == "STORED"
+            result = f.runs.status(actor, run.run_id)
+            assert tick.advance_active(ordinary_room_pending=True) == "IDLE"
+        else:
+            result = workflow.advance(actor, run.run_id)
+        expected = (
+            "COMPLETED" if complete else ("AUTH_REQUIRED" if exit_kind == "auth" else "FAILED")
+        )
         assert result.state == expected
         assert (result.inventory is not None) == (expected == "COMPLETED")
-        assert workflow.advance(h.actor, run.run_id) == result
-        assert f.runs.status(h.actor, run.run_id) == f.accept() == result
+        assert workflow.advance(actor, run.run_id) == result
+        assert f.runs.status(actor, run.run_id) == result
+        assert (f.runs.accept_due(f.activation) if scheduled else f.accept()) == result
         assert len(started) == 1 and len(staged) == 2
         key = "kakao:roster-inventory:" + command.inventory_revision_id
         with Session(h.engine) as session:
             assert session.scalar(
                 select(func.count()).select_from(JobRecord).where(JobRecord.idempotency_key == key)
             ) == int(expected == "COMPLETED")
-    if exit_kind == "inventory":
+    if complete:
         _check_periodic_promotion_after_restart(f, run.run_id, result.inventory, monkeypatch)
     else:
         with pytest.raises(KakaoArchiveError, match="ROSTER_RESULT_INVALID"):

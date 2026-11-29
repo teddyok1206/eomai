@@ -18,9 +18,12 @@ from .kakao_collection_continuation import KakaoCollectionContinuation
 from .kakao_collection_service import KakaoCollectionService
 from .kakao_manual_composition import ManualRuntimeComposition
 from .kakao_one_room_collection import KakaoOneRoomCollection
+from .kakao_one_roster_collection import KakaoOneRosterCollection
 from .kakao_periodic_window_service import KakaoPeriodicWindowService
+from .kakao_room_service import KakaoRoomService
 from .kakao_roster_periodic_promotion import KakaoRosterPeriodicPromotion
 from .kakao_roster_run_service import KakaoRosterRunService
+from .kakao_scheduled_roster import KakaoScheduledRoster, configured_roster_schedule
 
 
 def build_kakao_collection_continuation(
@@ -66,40 +69,70 @@ def build_kakao_collection_continuation(
     periodic = (
         KakaoPeriodicWindowService(engine, collections=collections) if mode == "PERIODIC" else None
     )
+    roster_runs = (
+        KakaoRosterRunService(
+            engine,
+            artifacts=attempts.artifacts,
+            profile_id=attempts.profile_id,
+            adapter_release_sha256=attempts.adapter_sha256,
+        )
+        if periodic is not None
+        else None
+    )
+    activation = configured_roster_schedule(environment) if periodic is not None else None
+    browsers = KakaoCollectionBrowserService(
+        engine,
+        profile_id=attempts.profile_id,
+        adapter_release_sha256=attempts.adapter_sha256,
+    )
+    fixed = FixedKakaoCollectionBrowserRuntime(runtime.browser, runtime.gateway)
+    downloads = Path("/var/lib/eom-kakao/downloads")
     roster_promotion = (
         KakaoRosterPeriodicPromotion(
-            KakaoRosterRunService(
-                engine,
-                artifacts=attempts.artifacts,
-                profile_id=attempts.profile_id,
-                adapter_release_sha256=attempts.adapter_sha256,
-            ),
+            roster_runs,
             collections.capabilities.roster,
             periodic,
             publisher=publisher,
             source_commit=commit,
         )
-        if periodic is not None
+        if periodic is not None and roster_runs is not None
+        else None
+    )
+    schedule = (
+        KakaoScheduledRoster(
+            KakaoOneRosterCollection(
+                engine=engine,
+                runs=roster_runs,
+                browsers=browsers,
+                runtime=fixed,
+                observe_profile=manual.application.observe_profile,
+                directory=KakaoRoomService(engine),
+                publisher=publisher,
+                source_commit=commit,
+                output_root=downloads,
+                worker_uid=uid,
+                control_gid=gid,
+            ),
+            activation,
+        )
+        if roster_runs is not None and activation is not None
         else None
     )
     return KakaoCollectionContinuation(
         KakaoOneRoomCollection(
             engine=engine,
             collections=collections,
-            browsers=KakaoCollectionBrowserService(
-                engine,
-                profile_id=attempts.profile_id,
-                adapter_release_sha256=attempts.adapter_sha256,
-            ),
+            browsers=browsers,
             attempts=attempts,
-            runtime=FixedKakaoCollectionBrowserRuntime(runtime.browser, runtime.gateway),
+            runtime=fixed,
             observe_profile=manual.application.observe_profile,
             result_publisher=publisher,
             source_commit=commit,
-            output_root=Path("/var/lib/eom-kakao/downloads"),
+            output_root=downloads,
             worker_uid=uid,
             control_gid=gid,
         ),
         periodic=periodic,
         roster_promotion=roster_promotion,
+        scheduled_roster=schedule,
     )

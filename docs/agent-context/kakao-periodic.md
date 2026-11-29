@@ -39,7 +39,12 @@
   연결 버전·채널·정책·프로필·scope capability를 고정한다. `kakao_one_roster_collection.py`는
   기존 MANUAL/AUTO 배타 예약 및 OS 종료 확인을 재사용한다. 같은 호출은 같은 browser/command를
   되찾고, 종료한 뒤에만 보호된 scope 목록 또는 C1 인증 거절을 인정한다. 상태 조회는 다시
-  dispatch하지 않는다. 이 서비스는 내부 Catalog 조립이며 승인 발급 화면/운영 timer 진입점이 아니다.
+  dispatch하지 않는다. 0109의 due run은 UTC 창 시작을 고정한다.
+- `kakao_scheduled_roster.py`는 `PERIODIC`에서 보호된 설치 핀을 모두 제공할 때만
+  Catalog loop에 연결한다. 현재 승인·관리자 권한을 확인하고 같은 UTC 창을 한 번 예약한다.
+  기존 방/열린 창/완료 목록을 먼저 처리하며 이미 프로필을 얻은 목록만 같은 실행으로 회수한다.
+  시각·승인 변경은 기존 실제 종료 경계를 사용한다. 인증 거절은 동일 승인으로 재시도하지 않는다.
+  이 코드는 실제 provider 범위 승인 발급이나 설치 활성화 증거가 아니다.
 - `kakao_roster_room_capabilities.py`는 채택 inventory를 한 번 대조한 뒤 room ID별로
   목록 기반 private capability를 기존 acceptance owner에 발행·재조회한다. 새 방은 수동
   proof인 것처럼 취급하지 않는다. 실제 방 접근 여부·CSV 범위·사진 판단은 기존 recorder의
@@ -52,7 +57,7 @@
   현재 관리자 권한으로 방별 capability를 조금씩 준비하며, 중단 뒤 이미 저장된 receipt를
   한 번에 찾아 건너뛴다. 별도 실행 큐나 Studio 세션을 만들지 않고 기존 plan owner에 넘긴다.
   `kakao_collection_continuation.py`의 `PERIODIC` idle 경로에서만 완성 계획이 없는 목록을
-  선택한다. 이 진입점은 새 목록 예약이나 사이트 접속을 하지 않는다.
+  선택한다. 완료 목록 복구 자체는 새 목록 예약이나 사이트 접속을 하지 않는다.
 - `kakao_periodic_window_service.py`는 0106의 window cursor 및 방별 기존 run link를
   소유한다. 0108은 새 창을 원 목록 run에 불변 연결해 승인 철회가 대기 중인 방의 실행에도
   적용되게 한다. 기존 창은 기존 해석을 유지한다.
@@ -60,8 +65,8 @@
   링크는 같은 transaction으로 접수한다. 매 효과 전 현재 권한·채널·정책·adapter·계획 pin을
   확인한다. NAS 읽기, 브라우저 시작, 결과 채택은 window 잠금 안에서 실행하지 않는다.
 - 기존 room run의 종료가 증명되면 다음 순번으로 이동하고, 누락이 있으면 PARTIAL이다.
-  인정된 provider 인증 거절은 같은 순번에서 멈춘다. 새 카카오 인증·변경된 승인 이후 복구,
-  실방 필터/종료 근거에 묶은 승인 발급, 타이머에서 새 목록을 시작할 due/운영 연결은 남아 있다.
+  인정된 provider 인증 거절은 같은 순번에서 멈춘다. 실행기를 다시 열 인증·승인 교체,
+  실방 필터·끝 표시 및 실제 전체 범위 검증, 운영 설치와 정책 활성화는 남아 있다.
   목록 기반 단일 방은 기존 early 확인 후 현재 목록만 추가로 탐색한다.
   다른 scope까지 확인했다는 보장이 없다.
   운영 ONE_ROOM을 이 소스만으로 바꾸지 않는다.

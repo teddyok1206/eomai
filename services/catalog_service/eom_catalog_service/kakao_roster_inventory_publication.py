@@ -16,7 +16,6 @@ from eom_kakao_archive_contracts.room_inventory_observation import (
     ROSTER_OBSERVATION_FILE,
     ROSTER_OBSERVATION_REF,
 )
-from eom_operator_identity.contracts import ActorContext
 from eom_orchestrator.file_set_control_artifacts import (
     ControlFileSetMember,
     ControlFileSetPublisher,
@@ -32,6 +31,7 @@ from .kakao_roster_inventory import (
     ReconciledRoster,
     reconcile_roster_observation,
 )
+from .kakao_roster_run_authorization import RosterExecutionPrincipal, ScheduledRosterExecution
 
 _MEDIA = "application/json"
 
@@ -47,7 +47,7 @@ def publish_staged_roster_inventory(
     *,
     coverage: CaptureCapability,
     accepted_fence: ProfileFence,
-    actor: ActorContext,
+    actor: RosterExecutionPrincipal,
     expected_binding_version: int,
     directory: KakaoRoomService,
     reader: KakaoCaptureOutputReader,
@@ -94,7 +94,7 @@ def publish_roster_inventory(
     roster: ReconciledRoster,
     observation: bytes,
     *,
-    actor: ActorContext,
+    actor: RosterExecutionPrincipal,
     expected_binding_version: int,
     directory: KakaoRoomService,
     publisher: ControlFileSetPublisher,
@@ -103,6 +103,8 @@ def publish_roster_inventory(
 ) -> PublishedRosterInventory:
     """Catalog only: authorize rechecks the accepted command, runtime and exact capability pins."""
     authorize()
+    if isinstance(actor, ScheduledRosterExecution) and actor.run_id != roster.command.run_id:
+        raise KakaoArchiveError("KAKAO_ARCHIVE_ROSTER_OBSERVATION_CHANGED")
     evidence = roster.evidence
     if not 0 < len(observation) <= MAX_ROSTER_OBSERVATION_BYTES or (
         evidence.relative_path,

@@ -11,7 +11,7 @@ from eom_catalog_contracts.kakao_roster_coverage import (
     ROSTER_COVERAGE_APPROVAL_REF,
 )
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
-from eom_operator_identity import PermissionKey
+from eom_operator_identity import ActorContext, PermissionKey
 from eom_protocol.artifact_members import ArtifactMemberPointer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -49,6 +49,63 @@ class ScheduledRosterActivation:
             != (ROSTER_APPROVAL_MEMBER, ROSTER_COVERAGE_APPROVAL_REF, "application/json")
         ):
             raise ValueError("KAKAO_ARCHIVE_ROSTER_SCHEDULE_CONFIGURATION_INVALID")
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduledRosterExecution:
+    activation: ScheduledRosterActivation
+    run_id: str
+    adapter_release_sha256: str
+
+
+type RosterExecutionPrincipal = ActorContext | ScheduledRosterExecution
+
+
+def matches_scheduled_roster(
+    row: KakaoRosterRunRecord, execution: ScheduledRosterExecution
+) -> bool:
+    config = execution.activation
+    return row.due_window_started_at is not None and (
+        row.run_id,
+        row.source_binding_id,
+        row.binding_version,
+        row.adapter_release_sha256,
+        roster_approval_pointer(row),
+    ) == (
+        execution.run_id,
+        config.source_binding_id,
+        config.binding_version,
+        execution.adapter_release_sha256,
+        config.approval,
+    )
+
+
+def authorize_scheduled_roster_execution(
+    session: Session,
+    execution: ScheduledRosterExecution,
+    *,
+    lock: bool,
+    require_queued: bool,
+) -> tuple[KakaoRosterRunRecord, KakaoChannelBindingRecord]:
+    """A private installed command must match an actual admitted roster and current owner."""
+    if lock:
+        authorize_installed_roster_activation(session, execution.activation, lock=True)
+    row = session.get(KakaoRosterRunRecord, execution.run_id, populate_existing=True)
+    if row is None or not matches_scheduled_roster(row, execution):
+        raise KakaoArchiveError(_STALE)
+    if row.state == "QUEUED":
+        binding, _, _ = _roster_scope(
+            session,
+            row,
+            adapter_release_sha256=execution.adapter_release_sha256,
+            state="QUEUED",
+            lock_binding=lock,
+        )
+    elif require_queued:
+        raise KakaoArchiveError(_STALE)
+    else:
+        binding, _ = authorize_installed_roster_activation(session, execution.activation, lock=lock)
+    return row, binding
 
 
 def pinned_roster_due_window(

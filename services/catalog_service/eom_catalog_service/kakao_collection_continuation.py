@@ -12,6 +12,7 @@ from .kakao_collection_input_publication import read_registered_collection_room
 from .kakao_one_room_collection import KakaoOneRoomCollection
 from .kakao_periodic_window_service import KakaoPeriodicWindowService
 from .kakao_roster_periodic_promotion import KakaoRosterPeriodicPromotion
+from .kakao_scheduled_roster import KakaoScheduledRoster
 
 type Progress = Literal[
     "IDLE", "WAITING", "QUEUED", "DISPATCHED", "STORED", "RECONCILED", "FAILED", "ERROR"
@@ -25,10 +26,12 @@ class KakaoCollectionContinuation:
         *,
         periodic: KakaoPeriodicWindowService | None = None,
         roster_promotion: KakaoRosterPeriodicPromotion | None = None,
+        scheduled_roster: KakaoScheduledRoster | None = None,
     ) -> None:
         self.collection = collection
         self._periodic = periodic
         self._roster_promotion = roster_promotion
+        self._scheduled_roster = scheduled_roster
         self._tick = Lock()
         # A lookup hint only. After restart, the protected command writer proves
         # exact replay before it can touch the same immutable per-epoch command.
@@ -46,6 +49,12 @@ class KakaoCollectionContinuation:
     def _advance(self) -> Progress:
         owner = self.collection
         pending = owner.collections.next_pending_room()
+        if self._scheduled_roster is not None:
+            active = self._scheduled_roster.advance_active(
+                ordinary_room_pending=pending is not None
+            )
+            if active != "IDLE":
+                return active
         if pending is None:
             self._scope, self._dispatched = None, None
             return self._advance_window()
@@ -127,10 +136,14 @@ class KakaoCollectionContinuation:
             return "IDLE"
         window = self._periodic.pending_for_stopped_profile(self.collection.browsers.profile_id)
         if window is None:
+            if self._roster_promotion is not None:
+                promotion = self._roster_promotion.advance_pending()
+                if promotion != "IDLE":
+                    return promotion
             return (
-                "IDLE"
-                if self._roster_promotion is None
-                else self._roster_promotion.advance_pending()
+                self._scheduled_roster.reserve_if_due()
+                if self._scheduled_roster is not None
+                else "IDLE"
             )
         progress = self._periodic.advance(window)
         if progress == "ROOM_QUEUED":
