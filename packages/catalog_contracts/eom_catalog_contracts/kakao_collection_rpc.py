@@ -9,7 +9,12 @@ from .kakao_archive_binding import KakaoPolicyRevisionId
 from .kakao_archive_rpc import IdempotencyKey, RequestId
 from .kakao_capability import ConfirmKakaoCapability
 from .kakao_collection import KakaoCollectionStatus, KakaoCollectionStatusView, KakaoRunId
-from .kakao_periodic_resume import KakaoPeriodicResume, KakaoPeriodicWindowView
+from .kakao_periodic_resume import (
+    KakaoPeriodicResume,
+    KakaoPeriodicWindowView,
+    KakaoRosterAuthHoldView,
+    KakaoRosterScheduleResume,
+)
 from .models import FrozenModel, UtcDatetime
 from .validation import validate_contract
 
@@ -19,6 +24,8 @@ type Operation = Literal[
     "GET_KAKAO_ROOM_COLLECTION_VIEW",
     "GET_KAKAO_PERIODIC_WINDOW",
     "RESUME_KAKAO_PERIODIC_WINDOW",
+    "GET_KAKAO_ROSTER_AUTH_HOLD",
+    "RESUME_KAKAO_ROSTER_SCHEDULE",
 ]
 type ErrorCode = Literal[
     "KAKAO_ARCHIVE_REQUEST_INVALID",
@@ -78,11 +85,29 @@ class ResumeKakaoPeriodicWindowRequest(_Identity):
     command: KakaoPeriodicResume
 
 
+class GetKakaoRosterAuthHoldRequest(_Identity):
+    operation: Literal["GET_KAKAO_ROSTER_AUTH_HOLD"] = "GET_KAKAO_ROSTER_AUTH_HOLD"
+    source_binding_id: KakaoBindingId
+
+
+class ResumeKakaoRosterScheduleRequest(_Identity):
+    operation: Literal["RESUME_KAKAO_ROSTER_SCHEDULE"] = "RESUME_KAKAO_ROSTER_SCHEDULE"
+    command: KakaoRosterScheduleResume
+
+
+type CollectionResult = (
+    KakaoCollectionStatus
+    | KakaoCollectionStatusView
+    | KakaoPeriodicWindowView
+    | KakaoRosterAuthHoldView
+)
+
+
 class KakaoRoomCollectionReply(FrozenModel):
     operation: Operation
     request_id: RequestId
     status: Literal["OK"] = "OK"
-    result: KakaoCollectionStatus | KakaoCollectionStatusView | KakaoPeriodicWindowView
+    result: CollectionResult
     error_code: None = None
 
 
@@ -99,7 +124,9 @@ type CollectionRequest = Annotated[
     | GetKakaoRoomCollectionRequest
     | GetKakaoRoomCollectionViewRequest
     | GetKakaoPeriodicWindowRequest
-    | ResumeKakaoPeriodicWindowRequest,
+    | ResumeKakaoPeriodicWindowRequest
+    | GetKakaoRosterAuthHoldRequest
+    | ResumeKakaoRosterScheduleRequest,
     Field(discriminator="operation"),
 ]
 type CollectionReply = Annotated[
@@ -115,6 +142,8 @@ def _wire_schema(value: dict[str, object]) -> str:
         return "catalog-kakao-collection-view-v1"
     if operation in ("GET_KAKAO_PERIODIC_WINDOW", "RESUME_KAKAO_PERIODIC_WINDOW"):
         return "catalog-kakao-periodic-recovery-v1"
+    if operation in ("GET_KAKAO_ROSTER_AUTH_HOLD", "RESUME_KAKAO_ROSTER_SCHEDULE"):
+        return "catalog-kakao-roster-recovery-v1"
     return "catalog-kakao-collection-v1"
 
 
@@ -154,7 +183,23 @@ def check_collection_reply(request: CollectionRequest, reply: CollectionReply) -
             ):
                 raise ValueError("KAKAO_ARCHIVE_RESULT_INVALID")
         return
-    if isinstance(result, KakaoPeriodicWindowView):
+    if isinstance(request, (GetKakaoRosterAuthHoldRequest, ResumeKakaoRosterScheduleRequest)):
+        if not isinstance(result, KakaoRosterAuthHoldView):
+            raise ValueError("KAKAO_ARCHIVE_RESULT_INVALID")
+        if isinstance(request, GetKakaoRosterAuthHoldRequest):
+            matches = (
+                result.source_binding_id == request.source_binding_id and result.accepted_at is None
+            )
+        else:
+            matches = (
+                result.source_binding_id == request.command.source_binding_id
+                and result.failed_roster_run_id == request.command.failed_roster_run_id
+                and result.accepted_at is not None
+            )
+        if not matches:
+            raise ValueError("KAKAO_ARCHIVE_RESULT_INVALID")
+        return
+    if isinstance(result, (KakaoPeriodicWindowView, KakaoRosterAuthHoldView)):
         raise ValueError("KAKAO_ARCHIVE_RESULT_INVALID")
     if isinstance(request, GetKakaoRoomCollectionViewRequest) != isinstance(
         result, KakaoCollectionStatusView

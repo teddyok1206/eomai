@@ -228,11 +228,14 @@ from eom_catalog_contracts.kakao_capture_rpc import (
 from eom_catalog_contracts.kakao_collection import KakaoCollectionStatus, KakaoCollectionStatusView
 from eom_catalog_contracts.kakao_collection_rpc import (
     CollectionRequest,
+    CollectionResult,
     GetKakaoPeriodicWindowRequest,
     GetKakaoRoomCollectionRequest,
     GetKakaoRoomCollectionViewRequest,
+    GetKakaoRosterAuthHoldRequest,
     KakaoRoomCollectionFailure,
     ResumeKakaoPeriodicWindowRequest,
+    ResumeKakaoRosterScheduleRequest,
     StartKakaoRoomCollectionRequest,
     check_collection_reply,
     parse_collection_reply,
@@ -275,7 +278,12 @@ from eom_catalog_contracts.kakao_manual_rpc import (
     parse_kakao_manual_reply,
     parse_kakao_manual_request,
 )
-from eom_catalog_contracts.kakao_periodic_resume import KakaoPeriodicResume, KakaoPeriodicWindowView
+from eom_catalog_contracts.kakao_periodic_resume import (
+    KakaoPeriodicResume,
+    KakaoPeriodicWindowView,
+    KakaoRosterAuthHoldView,
+    KakaoRosterScheduleResume,
+)
 from eom_catalog_contracts.kakao_question_candidates import (
     KakaoCandidateFailure,
     KakaoQuestionCandidatePage,
@@ -620,9 +628,29 @@ class CatalogApplicationClient:
         assert isinstance(result, KakaoPeriodicWindowView)
         return result
 
-    def _request_kakao_collection(
-        self, request: CollectionRequest
-    ) -> KakaoCollectionStatus | KakaoCollectionStatusView | KakaoPeriodicWindowView:
+    def get_kakao_roster_auth_hold(
+        self, source_binding_id: str, *, actor: ActorContext
+    ) -> KakaoRosterAuthHoldView:
+        result = self._request_kakao_collection(
+            GetKakaoRosterAuthHoldRequest.model_validate(
+                {**self._kakao_identity(actor), "source_binding_id": source_binding_id}
+            )
+        )
+        assert isinstance(result, KakaoRosterAuthHoldView)
+        return result
+
+    def resume_kakao_roster_schedule(
+        self, command: KakaoRosterScheduleResume, *, actor: ActorContext
+    ) -> KakaoRosterAuthHoldView:
+        result = self._request_kakao_collection(
+            ResumeKakaoRosterScheduleRequest.model_validate(
+                {**self._kakao_identity(actor), "command": command}
+            )
+        )
+        assert isinstance(result, KakaoRosterAuthHoldView)
+        return result
+
+    def _request_kakao_collection(self, request: CollectionRequest) -> CollectionResult:
         try:
             validated = parse_collection_request(request.model_dump(mode="json"))
             reply = parse_collection_reply(

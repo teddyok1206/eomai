@@ -11,6 +11,8 @@ from eom_web_gui.kakao_collection_contracts import (
     RoomCollectionStart,
     RoomCollectionStatus,
     RoomCollectionStatusView,
+    RosterAuthHoldView,
+    RosterScheduleResume,
 )
 
 from tests.unit.kakao_room_fixtures import BINDING_ID, KEY, ROOM_ID
@@ -62,6 +64,19 @@ RECOVERY = dict(
     confirmation_idempotency_key="actual-confirmation-key",
 )
 RECOVERED = PERIODIC | {"window": WINDOW | {"state": "OPEN", "resource_version": 9}}
+ROSTER_BODY = dict(
+    schema_version="kakao-roster-schedule-resume/1.0",
+    source_binding_id=BINDING_ID,
+    failed_roster_run_id=RUN,
+    confirmation_idempotency_key="confirmed-roster-proof",
+)
+ROSTER_HOLD = dict(
+    schema_version="kakao-roster-auth-hold-view/1.0",
+    source_binding_id=BINDING_ID,
+    failed_roster_run_id=RUN,
+    accepted_at=None,
+)
+ROSTER_RESUMED = ROSTER_HOLD | {"accepted_at": "2026-11-29T03:05:10Z"}
 
 
 class CollectionGateway(FakeGateway):
@@ -89,6 +104,14 @@ class CollectionGateway(FakeGateway):
     async def kakao_periodic_resume(self, session, command, if_match):
         self.calls.append(("resume", command, if_match))
         return PeriodicWindowView.model_validate(RECOVERED)
+
+    async def kakao_roster_auth_hold(self, session, binding):
+        self.calls.append(("roster-hold", binding))
+        return RosterAuthHoldView.model_validate(ROSTER_HOLD)
+
+    async def kakao_roster_schedule_resume(self, session, body):
+        self.calls.append(("roster-resume", body))
+        return RosterAuthHoldView.model_validate(ROSTER_RESUMED)
 
 
 @pytest.mark.parametrize("roles, expected", [(["ADMIN"], 202), (["VIEWER"], 403)])
@@ -160,6 +183,22 @@ def test_periodic_studio_admin_only_with_csrf_on_explicit_resume(roles, expected
         else:
             assert not gateway.calls
 
+        roster_path = ROOT + "/periodic/roster-auth"
+        assert client.get(roster_path, params=params).status_code == expected
+        assert client.post(roster_path, json=ROSTER_BODY).status_code == 403
+        resumed = client.post(
+            roster_path, json=ROSTER_BODY, headers={"X-CSRF-Token": session["csrf_token"]}
+        )
+        assert resumed.status_code == expected
+        if expected == 200:
+            assert resumed.json() == ROSTER_RESUMED
+            assert gateway.calls[-2:] == [
+                ("roster-hold", BINDING_ID),
+                ("roster-resume", RosterScheduleResume.model_validate(ROSTER_BODY)),
+            ]
+        else:
+            assert not gateway.calls
+
 
 @pytest.mark.anyio
 async def test_periodic_gateway_forwards_pins_and_rejects_another_window():
@@ -180,6 +219,31 @@ async def test_periodic_gateway_forwards_pins_and_rejects_another_window():
         assert result.model_dump(mode="json") == RECOVERED
         with pytest.raises(GatewayError, match="APPLICATION_API_RESPONSE_INVALID"):
             await gateway.kakao_periodic_resume(_session(), command, '"v8"')
+    finally:
+        await gateway.close()
+
+
+@pytest.mark.anyio
+async def test_roster_gateway_rejects_another_rosters_recovery_receipt():
+    replies = iter((ROSTER_HOLD, ROSTER_RESUMED | {"failed_roster_run_id": "kakaorun_" + "b" * 32}))
+
+    def handle(request):
+        assert request.url.path == "/api/v1/kakao-archive/collections/periodic/roster-auth"
+        if request.method == "GET":
+            assert request.url.params["source_binding_id"] == BINDING_ID
+        else:
+            assert request.headers["Idempotency-Key"] == ROSTER_BODY["confirmation_idempotency_key"]
+            assert json.loads(request.content) == ROSTER_BODY
+        return httpx.Response(200, json=_single(next(replies)))
+
+    gateway = http_gateway(handle)
+    try:
+        hold = await gateway.kakao_roster_auth_hold(_session(), BINDING_ID)
+        assert hold.model_dump(mode="json") == ROSTER_HOLD
+        with pytest.raises(GatewayError, match="APPLICATION_API_RESPONSE_INVALID"):
+            await gateway.kakao_roster_schedule_resume(
+                _session(), RosterScheduleResume.model_validate(ROSTER_BODY)
+            )
     finally:
         await gateway.close()
 

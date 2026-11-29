@@ -11,6 +11,8 @@ from eom_api_contracts.kakao_collection import (
     KakaoPeriodicResume,
     KakaoPeriodicWindowView,
     KakaoRoomCollectionSelection,
+    KakaoRosterAuthHoldView,
+    KakaoRosterScheduleResume,
 )
 from eom_operator_identity import PermissionKey
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
@@ -23,6 +25,7 @@ from eom_api.services.catalog_application_client import CatalogApplicationClient
 router = APIRouter(prefix="/kakao-archive/collections", tags=["kakao-archive"])
 COLLECT = require_permission(PermissionKey.KAKAO_ARCHIVE_COLLECT, admin_only=True)
 READ = require_permission(PermissionKey.KAKAO_ARCHIVE_READ)
+_ALSO_READ = {"x-eom-additional-permissions": [PermissionKey.KAKAO_ARCHIVE_READ.value]}
 ERROR_STATUS = {
     "KAKAO_ARCHIVE_REQUEST_INVALID": 422,
     "KAKAO_ARCHIVE_PERMISSION_DENIED": 403,
@@ -52,6 +55,16 @@ def _boundary() -> Iterator[None]:
             "KakaoTalk collection request failed",
             "The collection request could not be handled.",
         ) from error
+
+
+def _confirmation_key_matches(actual: str, expected: str) -> None:
+    if actual != expected:
+        raise ApiError(
+            422,
+            "KAKAO_ARCHIVE_REQUEST_INVALID",
+            "Invalid recovery request",
+            "The confirmation key must match the request header.",
+        )
 
 
 @router.post(
@@ -89,7 +102,7 @@ def start_collection(
     operation_id="kakao_periodic_window",
     response_model=SingleResponse[KakaoPeriodicWindowView],
     dependencies=[Depends(COLLECT)],
-    openapi_extra={"x-eom-additional-permissions": [PermissionKey.KAKAO_ARCHIVE_READ.value]},
+    openapi_extra=_ALSO_READ,
 )
 def read_periodic_window(
     request: Request,
@@ -111,7 +124,7 @@ def read_periodic_window(
     operation_id="kakao_periodic_resume",
     response_model=SingleResponse[KakaoPeriodicWindowView],
     dependencies=[Depends(COLLECT)],
-    openapi_extra={"x-eom-additional-permissions": [PermissionKey.KAKAO_ARCHIVE_READ.value]},
+    openapi_extra=_ALSO_READ,
 )
 def resume_periodic_window(
     request: Request,
@@ -126,15 +139,55 @@ def resume_periodic_window(
         raise ApiError(
             412, "API_PRECONDITION_FAILED", "Precondition failed", "The window ETag must match."
         )
-    if idempotency_key != body.confirmation_idempotency_key:
-        raise ApiError(
-            422,
-            "KAKAO_ARCHIVE_REQUEST_INVALID",
-            "Invalid recovery request",
-            "The confirmation key must match the request header.",
-        )
+    _confirmation_key_matches(idempotency_key, body.confirmation_idempotency_key)
     with _boundary():
         result = request.app.state.services.catalog_application.resume_kakao_periodic_window(
+            body, actor=request.state.request_context.actor()
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return one(request, result)
+
+
+@router.get(
+    "/periodic/roster-auth",
+    operation_id="kakao_periodic_roster_auth_hold",
+    response_model=SingleResponse[KakaoRosterAuthHoldView],
+    dependencies=[Depends(COLLECT)],
+    openapi_extra=_ALSO_READ,
+)
+def read_roster_hold(
+    request: Request,
+    response: Response,
+    authentication: Auth,
+    source_binding_id: Annotated[str, Query(pattern=r"^kakaobinding_[0-9a-f]{32}$")],
+) -> SingleResponse[KakaoRosterAuthHoldView]:
+    READ(request, authentication)
+    with _boundary():
+        result = request.app.state.services.catalog_application.get_kakao_roster_auth_hold(
+            source_binding_id, actor=request.state.request_context.actor()
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return one(request, result)
+
+
+@router.post(
+    "/periodic/roster-auth",
+    operation_id="kakao_periodic_roster_resume",
+    response_model=SingleResponse[KakaoRosterAuthHoldView],
+    dependencies=[Depends(COLLECT)],
+    openapi_extra=_ALSO_READ,
+)
+def resume_roster_schedule(
+    request: Request,
+    response: Response,
+    body: KakaoRosterScheduleResume,
+    authentication: Auth,
+    idempotency_key: IdempotencyKey,
+) -> SingleResponse[KakaoRosterAuthHoldView]:
+    READ(request, authentication)
+    _confirmation_key_matches(idempotency_key, body.confirmation_idempotency_key)
+    with _boundary():
+        result = request.app.state.services.catalog_application.resume_kakao_roster_schedule(
             body, actor=request.state.request_context.actor()
         )
     response.headers["Cache-Control"] = "no-store"

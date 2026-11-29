@@ -111,3 +111,41 @@ class KakaoRosterRunRecord(Base):
     result_artifact_id: Mapped[str | None] = mapped_column(String(41))
     result_artifact_revision_id: Mapped[str | None] = mapped_column(String(36))
     result_sha256: Mapped[str | None] = mapped_column(String(71))
+
+
+class KakaoRosterScheduleResumeRecord(Base):
+    __tablename__ = "kakao_roster_schedule_resumes"
+    __table_args__ = (
+        UniqueConstraint("manual_lease_id", name="uq_kakao_roster_resume_lease"),
+        UniqueConstraint("confirmation_command_id", name="uq_kakao_roster_resume_confirmation"),
+        ForeignKeyConstraint(
+            ["owner_operator_id", "source_binding_id", "failed_run_id"],
+            [
+                "kakao_roster_runs.owner_operator_id",
+                "kakao_roster_runs.source_binding_id",
+                "kakao_roster_runs.run_id",
+            ],
+            name="fk_kakao_roster_resume_run",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["owner_operator_id", "manual_lease_id"],
+            ["kakao_manual_sessions.owner_operator_id", "kakao_manual_sessions.lease_id"],
+            name="fk_kakao_roster_resume_manual",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["confirmation_command_id"],
+            ["kakao_room_admissions.command_id"],
+            name="fk_kakao_roster_resume_confirmation",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(f"request_sha256 ~ '{_HASH}'", name="ck_kakao_roster_resume_hash"),
+    )
+    failed_run_id: Mapped[str] = mapped_column(String(41), primary_key=True)
+    owner_operator_id: Mapped[str] = mapped_column(String(41), nullable=False)
+    source_binding_id: Mapped[str] = mapped_column(String(45), nullable=False)
+    manual_lease_id: Mapped[str] = mapped_column(String(49), nullable=False)
+    confirmation_command_id: Mapped[str] = mapped_column(String(45), nullable=False)
+    request_sha256: Mapped[str] = mapped_column(String(71), nullable=False)
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

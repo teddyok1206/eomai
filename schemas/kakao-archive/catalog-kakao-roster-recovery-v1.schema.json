@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/catalog-kakao-roster-recovery-v1/1.0",
+  "oneOf": [
+    {"$ref": "#/$defs/get-request"}, {"$ref": "#/$defs/resume-request"},
+    {"$ref": "#/$defs/reply"}, {"$ref": "#/$defs/failure"}, {"$ref": "#/$defs/view"}
+  ],
+  "$defs": {
+    "operation": {"enum": ["GET_KAKAO_ROSTER_AUTH_HOLD", "RESUME_KAKAO_ROSTER_SCHEDULE"]},
+    "binding": {"$ref": "eom://schemas/kakao-archive/collection-intent-v1/1.0#/$defs/binding"},
+    "run": {"$ref": "eom://schemas/kakao-archive/collection-intent-v1/1.0#/$defs/run"},
+    "request-id": {"$ref": "eom://schemas/kakao-archive/catalog-kakao-collection-v1/1.0#/$defs/request-id"},
+    "get-request": {
+      "allOf": [{"$ref": "eom://schemas/kakao-archive/catalog-kakao-collection-v1/1.0#/$defs/identity"}, {
+        "type": "object", "required": ["operation", "source_binding_id"],
+        "properties": {
+          "operation": {"const": "GET_KAKAO_ROSTER_AUTH_HOLD"},
+          "source_binding_id": {"$ref": "#/$defs/binding"}
+        }
+      }], "unevaluatedProperties": false
+    },
+    "resume-request": {
+      "allOf": [{"$ref": "eom://schemas/kakao-archive/catalog-kakao-collection-v1/1.0#/$defs/identity"}, {
+        "type": "object", "required": ["operation", "command"],
+        "properties": {
+          "operation": {"const": "RESUME_KAKAO_ROSTER_SCHEDULE"},
+          "command": {"$ref": "eom://schemas/kakao-archive/roster-schedule-resume/1.0"}
+        }
+      }], "unevaluatedProperties": false
+    },
+    "view": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema_version", "source_binding_id", "failed_roster_run_id", "accepted_at"],
+      "properties": {
+        "schema_version": {"const": "kakao-roster-auth-hold-view/1.0"},
+        "source_binding_id": {"$ref": "#/$defs/binding"},
+        "failed_roster_run_id": {"oneOf": [{"$ref": "#/$defs/run"}, {"type": "null"}]},
+        "accepted_at": {"type": ["string", "null"], "format": "date-time"}
+      }
+    },
+    "reply": {
+      "type": "object", "additionalProperties": false,
+      "required": ["operation", "request_id", "status", "result", "error_code"],
+      "properties": {
+        "operation": {"$ref": "#/$defs/operation"}, "request_id": {"$ref": "#/$defs/request-id"},
+        "status": {"const": "OK"}, "result": {"$ref": "#/$defs/view"}, "error_code": {"type": "null"}
+      },
+      "if": {"properties": {"operation": {"const": "GET_KAKAO_ROSTER_AUTH_HOLD"}}},
+      "then": {"properties": {"result": {"properties": {"accepted_at": {"type": "null"}}}}},
+      "else": {"properties": {"result": {"properties": {
+        "accepted_at": {"type": "string"}, "failed_roster_run_id": {"$ref": "#/$defs/run"}
+      }}}}
+    },
+    "failure": {
+      "type": "object", "additionalProperties": false,
+      "required": ["operation", "request_id", "status", "result", "error_code"],
+      "properties": {
+        "operation": {"$ref": "#/$defs/operation"}, "request_id": {"$ref": "#/$defs/request-id"},
+        "status": {"const": "ERROR"}, "result": {"type": "null"},
+        "error_code": {"enum": [
+          "KAKAO_ARCHIVE_REQUEST_INVALID", "KAKAO_ARCHIVE_PERMISSION_DENIED",
+          "KAKAO_ARCHIVE_RESOURCE_NOT_FOUND", "KAKAO_ARCHIVE_PRECONDITION_FAILED",
+          "KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT", "KAKAO_ARCHIVE_BINDING_RETIRED",
+          "KAKAO_ARCHIVE_PERIODIC_DISABLED", "KAKAO_ARCHIVE_PERIODIC_PLAN_STALE",
+          "KAKAO_ARCHIVE_PERIODIC_REAUTH_UNVERIFIED",
+          "CATALOG_APPLICATION_UNAVAILABLE", "CATALOG_APPLICATION_INTERNAL_ERROR"
+        ]}
+      }
+    }
+  }
+}

@@ -13,6 +13,7 @@ from .kakao_one_room_collection import KakaoOneRoomCollection
 from .kakao_periodic_window_service import KakaoPeriodicWindowService
 from .kakao_roster_periodic_promotion import KakaoRosterPeriodicPromotion
 from .kakao_scheduled_roster import KakaoScheduledRoster
+from .kakao_scheduled_roster_recovery import KakaoScheduledRosterRecovery
 
 type Progress = Literal[
     "IDLE", "WAITING", "QUEUED", "DISPATCHED", "STORED", "RECONCILED", "FAILED", "ERROR"
@@ -27,11 +28,13 @@ class KakaoCollectionContinuation:
         periodic: KakaoPeriodicWindowService | None = None,
         roster_promotion: KakaoRosterPeriodicPromotion | None = None,
         scheduled_roster: KakaoScheduledRoster | None = None,
+        roster_recovery: KakaoScheduledRosterRecovery | None = None,
     ) -> None:
         self.collection = collection
         self._periodic = periodic
         self._roster_promotion = roster_promotion
         self._scheduled_roster = scheduled_roster
+        self.roster_recovery = roster_recovery
         self._tick = Lock()
         # A lookup hint only. After restart, the protected command writer proves
         # exact replay before it can touch the same immutable per-epoch command.

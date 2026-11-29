@@ -14,7 +14,6 @@ from eom_catalog_contracts.kakao_archive_binding import KakaoBindingUpdatePolicy
 from eom_catalog_contracts.kakao_manual import KakaoManualEnd
 from eom_catalog_contracts.kakao_periodic_resume import KakaoPeriodicResume
 from eom_catalog_contracts.kakao_room_intake import (
-    ConfirmKakaoManualRoom,
     manual_room_identity_sha256,
 )
 from eom_catalog_contracts.kakao_roster_room_capability import (
@@ -47,16 +46,14 @@ from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_identity_service.models import ApiSessionRecord, OperatorRecord
 from eom_kakao_archive_contracts.auto_room_command import AutoRosterRoomCommand
 from eom_kakao_archive_contracts.capture import ROSTER_SELECTED_SCOPE, CsvMember, InventoryRoom
-from eom_kakao_archive_contracts.manual_download import ManualDownloadResult
-from eom_kakao_archive_contracts.manual_observation import ManualPageObservation
 from eom_kakao_archive_contracts.open_room_download import OpenRoomDownloadReceipt
 from eom_kakao_archive_contracts.room_inventory_observation import RoomInventoryObservation
 from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
-from eom_orchestrator.kakao_download_inputs import ReceivedKakaoDownload
 from sqlalchemy import insert, select, update
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.orm import Session
 
+from tests.integration.kakao_manual_confirmation_fixture import confirm_fresh_manual_room
 from tests.integration.test_content_planning_runtime_role import catalog_role as catalog_role
 from tests.integration.test_kakao_archive_storage import create as create_binding
 from tests.integration.test_kakao_archive_storage import make_actor
@@ -694,83 +691,6 @@ def _close_with_refusal(attempt):
     assert attempt.service.finalize_one_room_auth_refusal(data.reserved.attempt_id)
 
 
-def _accept_fresh_manual_confirmation(scheduled):
-    h = scheduled.collection.cap.intake.h
-    h.now = max(h.now, datetime.now(UTC))
-    fresh = h.ready()
-    occurred_at = max(h.now, datetime.now(UTC))
-    raw = b"synthetic protected payload; never a live account"
-    common = dict(
-        capture_id="kakaodownload_" + uuid4().hex,
-        profile_id=fresh.profile_id,
-        browser_run_id=fresh.browser_run_id,
-        fence_epoch=fresh.fence_epoch,
-        page_instance_id="kakaopage_" + uuid4().hex,
-    )
-    receipt = ManualDownloadResult.model_validate(
-        dict(
-            **common,
-            phase="RECEIVED",
-            started_at=occurred_at,
-            completed_at=occurred_at,
-            error_code=None,
-            suggested_filename="fixture.bin",
-            member=dict(relative_path="payload.bin", size_bytes=len(raw), sha256=sha256_bytes(raw)),
-        )
-    )
-    observation = ManualPageObservation.model_validate(
-        dict(
-            **common,
-            observed_at=occurred_at,
-            error_code=None,
-            status="OBSERVED",
-            target=dict(
-                kind="SAME_ORIGIN_PATH", path="/api/profiles/channel-one/chats/room-one/a/b/image"
-            ),
-            document=dict(
-                origin="https://business.kakao.com",
-                path="/space/workspace/channel/channel-one/chats",
-                truncated=False,
-                nodes=[],
-            ),
-        )
-    )
-    downloaded = ReceivedKakaoDownload(
-        receipt,
-        raw,
-        observation,
-        canonical_json_bytes(receipt.model_dump(mode="json")),
-        canonical_json_bytes(observation.model_dump(mode="json", by_alias=True)),
-    )
-
-    def read(fence, capture):
-        assert (fence.browser_run_id, capture) == (fresh.browser_run_id, receipt.capture_id)
-        return downloaded
-
-    intake = KakaoRoomIntakeService(
-        scheduled.engine,
-        artifacts=scheduled.artifacts,
-        rooms=KakaoRoomService(scheduled.engine),
-        read_download=read,
-    )
-    key = "periodic-reauth-proof-" + uuid4().hex
-    result = intake.confirm_room(
-        h.actor,
-        ConfirmKakaoManualRoom(
-            source_binding_id=h.binding,
-            manual_lease_id=fresh.lease_id,
-            capture_id=receipt.capture_id,
-            expected_channel_key="channel-one",
-            expected_room_key="room-one",
-            display_name="합성 관측 방",
-            expected_binding_version=scheduled.commands[0].expected_binding_version,
-        ),
-        idempotency_key=key,
-    )
-    assert result.room.room_id == scheduled.commands[0].room_id
-    return key, fresh
-
-
 def test_periodic_resume_preserves_previous_room_and_replays_exact_checkpoint(
     scheduled, catalog_role, monkeypatch
 ):
@@ -864,7 +784,12 @@ def test_periodic_resume_preserves_previous_room_and_replays_exact_checkpoint(
                 resource_version=paused.resource_version + 1,
             )
         )
-    proof_key, fresh = _accept_fresh_manual_confirmation(scheduled)
+    proof_key, fresh = confirm_fresh_manual_room(
+        h,
+        artifacts=scheduled.artifacts,
+        binding_version=scheduled.commands[0].expected_binding_version,
+        room_id=scheduled.commands[0].room_id,
+    )
     command = prior.model_copy(update={"confirmation_idempotency_key": proof_key})
     with pytest.raises(KakaoArchiveError, match="REAUTH_UNVERIFIED"):
         windows.resume_after_manual_confirmation(h.actor, command, intake=intake)

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/roster-schedule-resume/1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "source_binding_id", "failed_roster_run_id", "confirmation_idempotency_key"],
+  "properties": {
+    "schema_version": {"const": "kakao-roster-schedule-resume/1.0"},
+    "source_binding_id": {"type": "string", "pattern": "^kakaobinding_[0-9a-f]{32}$"},
+    "failed_roster_run_id": {"type": "string", "pattern": "^kakaorun_[0-9a-f]{32}$"},
+    "confirmation_idempotency_key": {"type": "string", "pattern": "^[!-~]{16,128}$"}
+  }
+}

@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Literal, cast
 
 from eom_catalog_contracts.kakao_collection import KakaoRoomCollectionCreate
@@ -10,7 +10,6 @@ from eom_catalog_contracts.kakao_periodic import PERIODIC_PLAN_REF
 from eom_catalog_contracts.kakao_periodic_resume import KakaoPeriodicResume
 from eom_catalog_contracts.kakao_room_intake import (
     MANUAL_ROOM_EVIDENCE_REFS,
-    manual_channel_identity_sha256,
 )
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
 from eom_identifiers import canonical_json_bytes, sha256_bytes
@@ -41,9 +40,12 @@ from .kakao_collection_authorization import (
 )
 from .kakao_collection_browser_models import KakaoCollectionBrowserRecord as Browser
 from .kakao_collection_models import KakaoCollectionRunRecord as Run
+from .kakao_collection_reauthentication import (
+    REAUTH_UNVERIFIED,
+    lock_reauthentication_profile,
+    require_fresh_collection_reauthentication,
+)
 from .kakao_collection_service import KakaoCollectionService
-from .kakao_manual_capture_access import authorize_owned_manual_capture
-from .kakao_manual_models import KakaoManualSessionRecord as Manual
 from .kakao_manual_models import KakaoProfileRuntimeRecord as Profile
 from .kakao_periodic_models import KakaoPeriodicResumeRecord as Resume
 from .kakao_periodic_models import KakaoPeriodicRoomRunRecord as Link
@@ -75,8 +77,6 @@ type WindowAuthority = Callable[[Session, bool], Binding]
 _ACTIVE = ("OPEN", "AUTH_REQUIRED")
 _INVALID = "KAKAO_ARCHIVE_PERIODIC_WINDOW_INVALID"
 _PENDING_ROOM = "KAKAO_ARCHIVE_COLLECTION_ALREADY_PENDING"
-_RESUME_UNVERIFIED = "KAKAO_ARCHIVE_PERIODIC_REAUTH_UNVERIFIED"
-_RESUME_AGE = timedelta(minutes=20)
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,65 +218,35 @@ def _require_resume_proof(
     *,
     now: datetime,
 ) -> tuple[str, str]:
-    proof = evidence.proof
-    if (
-        profile is None
-        or profile.mode != "STOPPED"
-        or profile.fence_epoch != proof.fence_epoch
-        or profile.current_lease_id is not None
-        or profile.current_collection_browser_run_id is not None
-    ):
-        raise KakaoArchiveError(_RESUME_UNVERIFIED)
-    grant = authorize_owned_manual_capture(session, actor, proof.confirmation)
-    grant.validate_evidence(proof)
-    lease = session.get(Manual, grant.lease_id, populate_existing=True)
     failed = _current_run(session, row)
     if failed is None:
-        raise KakaoArchiveError(_RESUME_UNVERIFIED)
+        raise KakaoArchiveError(REAUTH_UNVERIFIED)
     browser_id = collection_auth_refusal_browser(session, failed)
     stopped = None if browser_id is None else session.get(Browser, browser_id)
     channel = session.get(ChannelPin, row.source_binding_id)
     if (
         stopped is None
         or stopped.run_id != failed.run_id
-        or stopped.phase != "CLOSED"
-        or stopped.close_kind != "STOPPED"
-        or stopped.closed_at is None
-        or stopped.profile_id != proof.profile_id
-        or stopped.fence_epoch >= proof.fence_epoch
-        or lease is None
-        or lease.phase != "ENDED"
-        or lease.ended_reason != "USER_ENDED"
-        or lease.last_error is not None
-        or lease.closed_at is None
-        or lease.grant_revision == 0
-        or not max(row.updated_at, stopped.closed_at)
-        <= lease.created_at
-        <= proof.capture_started_at
-        <= proof.capture_completed_at
-        <= lease.closed_at
-        <= now
-        or now - proof.capture_completed_at > _RESUME_AGE
-        or proof.confirmation.expected_binding_version != grant.binding_version
         or channel is None
-        or channel.channel_key_sha256
-        != manual_channel_identity_sha256(proof.confirmation.expected_channel_key)
         or (failed.idempotency_key, failed.request_sha256, failed.adapter_release_sha256)
         != (
             plan.room_key(row.next_ordinal, recovery_number=row.recovery_number),
             kakao_command_sha256(plan.rooms[row.next_ordinal]),
             row.adapter_release_sha256,
         )
-        or session.scalar(
-            select(Resume.manual_lease_id).where(Resume.manual_lease_id == grant.lease_id)
-        )
-        is not None
     ):
-        raise KakaoArchiveError(_RESUME_UNVERIFIED)
-    validate_source_pointer_metadata_batch(
-        session, (evidence.evidence, evidence.observation.source_evidence)
+        raise KakaoArchiveError(REAUTH_UNVERIFIED)
+    lease_id = require_fresh_collection_reauthentication(
+        session,
+        actor,
+        profile,
+        stopped,
+        evidence,
+        paused_at=row.updated_at,
+        channel_sha256=channel.channel_key_sha256,
+        now=now,
     )
-    return failed.run_id, grant.lease_id
+    return failed.run_id, lease_id
 
 
 class KakaoPeriodicWindowService:
@@ -613,18 +583,10 @@ class KakaoPeriodicWindowService:
             evidence is None
             or evidence.proof.confirmation.source_binding_id != command.source_binding_id
         ):
-            raise KakaoArchiveError(_RESUME_UNVERIFIED)
+            raise KakaoArchiveError(REAUTH_UNVERIFIED)
         with self._sessions.begin() as session:
             binding = self._operator(session, actor, command.source_binding_id, lock=True)
-            profile = session.scalar(
-                select(Profile)
-                .where(
-                    Profile.profile_id == evidence.proof.profile_id,
-                    Profile.source_binding_id == binding.source_binding_id,
-                    Profile.owner_operator_id == binding.owner_operator_id,
-                )
-                .with_for_update()
-            )
+            profile = lock_reauthentication_profile(session, binding, evidence)
             row = _resume_window(session, binding, command, lock=True)
             if (prior := _resume_receipt(session, row, command, digest)) is not None:
                 return prior

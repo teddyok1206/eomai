@@ -46,7 +46,9 @@
 - `kakao_scheduled_roster.py`는 `PERIODIC`에서 보호된 설치 핀을 모두 제공할 때만
   Catalog loop에 연결한다. 현재 승인·관리자 권한을 확인하고 같은 UTC 창을 한 번 예약한다.
   기존 방/열린 창/완료 목록을 먼저 처리하며 이미 프로필을 얻은 목록만 같은 실행으로 회수한다.
-  시각·승인 변경은 기존 실제 종료 경계를 사용한다. 인증 거절은 동일 승인으로 재시도하지 않는다.
+  시각·승인 변경은 기존 실제 종료 경계를 사용한다. 설치 승인 파일을 바꿔도 마지막 인증
+  거절을 넘길 수 없다. `kakao_scheduled_roster_recovery.py`는 0111의 명시적 영수증을
+  확인하고 다음 유효 UTC 구간만 허용한다. 과거 예약은 그대로다.
   이 코드는 실제 provider 범위 승인 발급이나 설치 활성화 증거가 아니다.
 - `kakao_roster_room_capabilities.py`는 채택 inventory를 한 번 대조한 뒤 room ID별로
   목록 기반 private capability를 기존 acceptance owner에 발행·재조회한다. 새 방은 수동
@@ -77,7 +79,9 @@
   window 조회와 명시적 재개만 노출한다. Studio의 `kakao-periodic-recovery.js`는
   새 방 확인이 수락되고 원격 창을 닫은 뒤 재개 버튼을 연다. 응답이 불명확하면 탭이
   동일 명령을 보존하지만 스스로 전송하지 않는다. 비활성 설치에서는 기능이 숨겨진다.
-  목록 예약 자체의 AUTH_REQUIRED 후 새 승인 처리, 실방 필터·끝 표시 검증은 남았다.
+  목록 예약의 거절은 `catalog-kakao-roster-recovery-v1`로 같은 패널에 표시한다.
+  scope 승인과 실제 재접근 영수증은 분리하고, 공유 proof 검증은 기존 MANUAL 방 확인과
+  같은 profile의 정상 종료를 요구한다. 실방 필터·끝 표시 및 실제 활성화 검증은 남았다.
   목록 기반 단일 방은 이제 격리에서 기본 목록 밖까지 찾아 CSV 수신을 확인했다. 실제
   Kakao 필터 adapter를 등록하지 않았으므로 현재 운영 범위를 넓힌 것은 아니다.
   운영 ONE_ROOM을 이 소스만으로 바꾸지 않는다.

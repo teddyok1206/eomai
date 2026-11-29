@@ -76,6 +76,7 @@ from .kakao_roster_run_authorization import (
     validate_roster_approval_metadata,
 )
 from .kakao_roster_run_models import KakaoRosterRunRecord as Run
+from .kakao_scheduled_roster_recovery import latest_scheduled_roster_refusal
 from .kakao_source_pointers import (
     resolve_optional_kakao_json_sibling,
     validate_source_pointer_metadata,
@@ -423,22 +424,17 @@ class KakaoRosterRunService:
         )
         if prior is not None:
             return _status(prior) if self._is_installed_run(prior, activation) else None
-        # An explicit new, verified approval is needed after provider login refusal.
-        auth_required = session.scalar(
-            select(Run)
-            .where(
-                Run.source_binding_id == binding.source_binding_id,
-                Run.state == literal_column("'AUTH_REQUIRED'"),
-                Run.due_window_started_at.is_not(None),
-                Run.approval_artifact_id == activation.approval.artifact_id,
-                Run.approval_artifact_revision_id == activation.approval.artifact_revision_id,
-                Run.approval_sha256 == activation.approval.sha256,
-            )
-            .order_by(Run.finished_at.desc())
-            .limit(1)
-        )
-        if auth_required is not None:
-            return _status(auth_required)
+        # Scope approval establishes authority, not current provider access.
+        last_refusal = latest_scheduled_roster_refusal(session, binding.source_binding_id)
+        if last_refusal is not None:
+            refused, recovered = last_refusal
+            if not recovered:
+                return _status(refused)
+            # A changed interval or policy revision must not reopen any part
+            # of the failed UTC window under a different reservation key.
+            refused_slot = pinned_roster_due_window(session, refused)
+            if refused_slot is None or slot.starts_at < refused_slot.ends_at:
+                return None
         if now + MAX_INVENTORY_COMMAND_AGE >= slot.ends_at or now < policy.created_at:
             return None
         profile = session.get(Profile, "primary", populate_existing=True)

@@ -12,6 +12,7 @@ from eom_api.services.catalog_application_client import CatalogApplicationClient
 from eom_catalog_contracts.kakao_collection import KakaoCollectionStatus, KakaoCollectionStatusView
 from eom_catalog_service.application_server import CatalogApplicationServer
 from eom_catalog_service.kakao_periodic_window_service import PeriodicWindowStatus
+from eom_catalog_service.kakao_scheduled_roster_recovery import RosterScheduleResumeReceipt
 from eom_operator_identity import PermissionKey
 from fastapi import Request
 from fastapi.testclient import TestClient
@@ -115,6 +116,12 @@ def test_http_collection_start_and_read_use_separate_api_peer_operations(tmp_pat
             )
             assert disabled.status_code == 404
             assert disabled.json()["error_code"] == "KAKAO_ARCHIVE_PERIODIC_DISABLED"
+            assert (
+                client.get(
+                    ROOT + "/periodic/roster-auth", params={"source_binding_id": BINDING_ID}
+                ).json()["error_code"]
+                == "KAKAO_ARCHIVE_PERIODIC_DISABLED"
+            )
             auth = replace(auth, permissions=frozenset({PermissionKey.KAKAO_ARCHIVE_READ}))
             assert client.post(ROOT, json=body, headers=headers).status_code == 403
             owner.start_registered_room.assert_called_once()
@@ -133,10 +140,16 @@ def test_periodic_http_replay_on_api_peer_with_current_actor(tmp_path):
     reopened = replace(paused, state="OPEN", resource_version=7)
     periodic.get_active_window.side_effect = [paused, None]
     periodic.resume_after_manual_confirmation.return_value = reopened
+    roster = Mock()
+    roster.blocked_run.side_effect = [RUN, None]
+    roster.resume_after_manual_confirmation.return_value = RosterScheduleResumeReceipt(
+        BINDING_ID, RUN, NOW
+    )
     intake = object()
     server = CatalogApplicationServer(
         *(SimpleNamespace() for _ in range(5)),
         kakao_periodic_windows=periodic,
+        kakao_roster_recovery=roster,
         kakao_captures=SimpleNamespace(intake=intake),
         socket_path=directory / "manager.sock",
         allowed_uid=os.getuid(),
@@ -168,6 +181,13 @@ def test_periodic_http_replay_on_api_peer_with_current_actor(tmp_path):
     )
     headers = {"Idempotency-Key": PROOF, "If-Match": '"v6"'}
     params = {"source_binding_id": BINDING_ID}
+    roster_path = ROOT + "/periodic/roster-auth"
+    roster_body = dict(
+        schema_version="kakao-roster-schedule-resume/1.0",
+        source_binding_id=BINDING_ID,
+        failed_roster_run_id=RUN,
+        confirmation_idempotency_key=PROOF,
+    )
     try:
         with TestClient(app, base_url="http://localhost") as client:
             result = client.get(active, params=params)
@@ -200,10 +220,38 @@ def test_periodic_http_replay_on_api_peer_with_current_actor(tmp_path):
             assert command.model_dump(mode="json") == body
             assert periodic.resume_after_manual_confirmation.call_args.kwargs == {"intake": intake}
             assert client.get(active, params=params).json()["data"]["window"] is None
+            held = client.get(roster_path, params=params)
+            assert held.status_code == 200 and held.headers["cache-control"] == "no-store"
+            assert held.json()["data"]["failed_roster_run_id"] == RUN
+            assert held.json()["data"]["accepted_at"] is None
+            assert client.post(roster_path, json=roster_body).status_code == 400
+            assert (
+                client.post(
+                    roster_path, json=roster_body | {"approval": "invented"}, headers=headers
+                ).status_code
+                == 422
+            )
+            roster.resume_after_manual_confirmation.assert_not_called()
+            for _ in range(2):
+                accepted = client.post(roster_path, json=roster_body, headers=headers)
+                assert accepted.status_code == 200, accepted.text
+                assert accepted.json()["data"]["accepted_at"]
+                assert accepted.json()["data"]["failed_roster_run_id"] == RUN
+            assert (
+                roster.resume_after_manual_confirmation.call_args.args[1].model_dump(mode="json")
+                == roster_body
+            )
+            assert (
+                client.get(roster_path, params=params).json()["data"]["failed_roster_run_id"]
+                is None
+            )
             auth = replace(auth, permissions=frozenset({PermissionKey.KAKAO_ARCHIVE_COLLECT}))
             assert client.get(active, params=params).status_code == 403
             assert client.post(resume, json=body, headers=headers).status_code == 403
             assert periodic.resume_after_manual_confirmation.call_count == 2
+            assert client.get(roster_path, params=params).status_code == 403
+            assert client.post(roster_path, json=roster_body, headers=headers).status_code == 403
+            assert roster.resume_after_manual_confirmation.call_count == 2
     finally:
         server.shutdown()
         server.server_close()

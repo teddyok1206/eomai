@@ -214,7 +214,7 @@ def h(creative_engine: Engine):
                     "TRUNCATE kakao_remote_commands, kakao_manual_sessions, kakao_profile_runtime, "
                     "kakao_collection_browsers, kakao_collection_runs, kakao_collection_tasks, "
                     "kakao_collection_attempts, kakao_periodic_room_runs, kakao_periodic_windows, "
-                    "kakao_periodic_resumes"
+                    "kakao_periodic_resumes, kakao_roster_schedule_resumes"
                 )
             )
 

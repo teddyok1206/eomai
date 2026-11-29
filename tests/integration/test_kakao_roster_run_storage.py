@@ -1,5 +1,6 @@
 """Durable roster ownership and exact recovery on guarded disposable PostgreSQL."""
 
+import json
 import os
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,9 @@ from uuid import uuid4
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from eom_catalog_contracts.kakao_archive_binding import KakaoBindingUpdatePolicy
+from eom_catalog_contracts.kakao_manual import KakaoManualEnd
+from eom_catalog_contracts.kakao_periodic_resume import KakaoRosterScheduleResume
 from eom_catalog_contracts.kakao_roster_coverage import (
     ROSTER_COVERAGE_APPROVAL_ARTIFACT,
     ROSTER_COVERAGE_APPROVAL_REF,
@@ -32,6 +36,7 @@ from eom_catalog_service.kakao_capability_service import KakaoCapabilityService
 from eom_catalog_service.kakao_collection_browser_models import KakaoCollectionBrowserRecord
 from eom_catalog_service.kakao_collection_browser_service import KakaoCollectionBrowserService
 from eom_catalog_service.kakao_collection_continuation import KakaoCollectionContinuation
+from eom_catalog_service.kakao_collection_dispatch import dispatch_kakao_collection
 from eom_catalog_service.kakao_collection_service import KakaoCollectionService
 from eom_catalog_service.kakao_one_roster_collection import KakaoOneRosterCollection
 from eom_catalog_service.kakao_periodic_models import (
@@ -40,15 +45,20 @@ from eom_catalog_service.kakao_periodic_models import (
 )
 from eom_catalog_service.kakao_periodic_plan import periodic_window_key, roster_due_window
 from eom_catalog_service.kakao_periodic_window_service import KakaoPeriodicWindowService
+from eom_catalog_service.kakao_room_intake import KakaoRoomIntakeService
 from eom_catalog_service.kakao_room_service import KakaoRoomService
 from eom_catalog_service.kakao_roster_periodic_promotion import KakaoRosterPeriodicPromotion
 from eom_catalog_service.kakao_roster_run_authorization import (
     ScheduledRosterActivation,
     ScheduledRosterExecution,
 )
-from eom_catalog_service.kakao_roster_run_models import KakaoRosterRunRecord
+from eom_catalog_service.kakao_roster_run_models import (
+    KakaoRosterRunRecord,
+    KakaoRosterScheduleResumeRecord,
+)
 from eom_catalog_service.kakao_roster_run_service import KakaoRosterRunService
 from eom_catalog_service.kakao_scheduled_roster import KakaoScheduledRoster
+from eom_catalog_service.kakao_scheduled_roster_recovery import KakaoScheduledRosterRecovery
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_identity_service.models import ApiSessionRecord, OperatorRecord
 from eom_kakao_archive_collector.auto_room_browser import write_auto_auth_refusal
@@ -62,10 +72,11 @@ from eom_orchestrator.kakao_collection_browser_runtime import KakaoCollectionBro
 from eom_orchestrator.models import Base, JobRecord
 from eom_orchestrator.settings import Settings
 from eom_protocol.artifact_members import ArtifactMemberPointer
-from sqlalchemy import func, select, update
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.orm import Session
 
+from tests.integration.kakao_manual_confirmation_fixture import confirm_fresh_manual_room
 from tests.integration.test_catalog_artifact_created_recovery import _settings
 from tests.integration.test_content_planning_runtime_role import catalog_role as catalog_role
 from tests.integration.test_kakao_archive_storage import make_actor
@@ -362,9 +373,9 @@ def test_due_tick_waits_near_boundary_and_original_command_cannot_cross_it(roste
         request.request.require_current(request.fence, h.now)
 
 
-def test_provider_auth_refusal_stays_paused_for_the_same_installed_approval(roster_run, tmp_path):
-    f, h = roster_run, roster_run.h
-    slot = _due_slot(f)
+def refuse_current_slot(f, directory):
+    directory.mkdir()
+    h = f.h
     run = f.runs.accept_due(f.activation)
     browser = f.browser.service.reserve_roster_browser(run.run_id, observe_profile=h.profile_proof)
     owned = f.browser.service
@@ -374,16 +385,175 @@ def test_provider_auth_refusal_stays_paused_for_the_same_installed_approval(rost
     owned.request_stop(browser.browser_run_id)
     owned.accept_closed(browser.browser_run_id, observe_stopped=lambda i: closed(f.browser, i))
     prepared = f.runs.prepare(run.run_id, browser.browser_run_id, phase="CLOSED")
-    write_auto_auth_refusal(prepared.request.command, tmp_path)
-    refusal = CaptureResult.model_validate_json((tmp_path / ROOM_AUTH_REFUSAL_NAME).read_bytes())
-    denied = f.runs.finish(h.actor, prepared, refusal)
+    write_auto_auth_refusal(prepared.request.command, directory)
+    refusal = CaptureResult.model_validate_json((directory / ROOM_AUTH_REFUSAL_NAME).read_bytes())
+    execution = ScheduledRosterExecution(f.activation, run.run_id, f.runs.adapter_sha256)
+    denied = f.runs.finish(execution, prepared, refusal)
     assert denied.state == "AUTH_REQUIRED"
+    return denied
+
+
+def test_provider_auth_refusal_is_not_released_by_another_roster_approval(roster_run, tmp_path):
+    f, h = roster_run, roster_run.h
+    slot = _due_slot(f)
+    denied = refuse_current_slot(f, tmp_path / "refusal")
     h.now = slot.ends_at + timedelta(days=1)
     assert f.runs.accept_due(f.activation) == denied
     replacement = ScheduledRosterActivation(
         f.binding, f.activation.binding_version, f.publish_approval()
     )
-    assert f.runs.accept_due(replacement).run_id != denied.run_id
+    assert f.runs.accept_due(replacement) == denied
+
+
+def test_schedule_recovery_uses_new_owned_confirmation_and_never_replays_failed_slot(
+    roster_run, tmp_path, monkeypatch
+):
+    f, h = roster_run, roster_run.h
+    slot = _due_slot(f)
+    denied = refuse_current_slot(f, tmp_path / "initial")
+    recovery = KakaoScheduledRosterRecovery(f.catalog_engine, activation=f.activation)
+    rule = f.browser.collection.command
+    intake = KakaoRoomIntakeService(
+        f.catalog_engine,
+        artifacts=f.artifacts,
+        rooms=KakaoRoomService(f.catalog_engine),
+        read_download=lambda *_: pytest.fail(
+            "receipt recovery must not read the original download"
+        ),
+    )
+    assert recovery.blocked_run(h.actor, f.binding) == denied.run_id
+    wrong_actor = make_actor(h.engine)
+    with pytest.raises(KakaoArchiveError, match="RESOURCE_NOT_FOUND"):
+        recovery.blocked_run(wrong_actor, f.binding)
+    command = KakaoRosterScheduleResume(
+        source_binding_id=f.binding,
+        failed_roster_run_id=denied.run_id,
+        confirmation_idempotency_key="unknown-confirmation-key",
+    )
+    with pytest.raises(KakaoArchiveError, match="REAUTH_UNVERIFIED"):
+        recovery.resume_after_manual_confirmation(h.actor, command, intake=intake)
+    proof_key, lease = confirm_fresh_manual_room(
+        h,
+        artifacts=f.artifacts,
+        binding_version=rule.expected_binding_version,
+        room_id=rule.room_id,
+    )
+    command = command.model_copy(update={"confirmation_idempotency_key": proof_key})
+    with pytest.raises(KakaoArchiveError, match="REAUTH_UNVERIFIED"):
+        recovery.resume_after_manual_confirmation(h.actor, command, intake=intake)
+    h.now = max(h.now, datetime.now(UTC))
+    h.service.end_session(
+        h.actor,
+        lease.lease_id,
+        KakaoManualEnd(expected_resource_version=lease.resource_version),
+        idempotency_key="roster-reauth-close-" + uuid4().hex,
+    )
+    h.service.accept_closed(lease.lease_id, observe_stopped=h.close)
+
+    gate = Barrier(2)
+
+    def resume():
+        gate.wait(timeout=5)
+        return KakaoScheduledRosterRecovery(
+            f.catalog_engine, activation=f.activation
+        ).resume_after_manual_confirmation(h.actor, command, intake=intake)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        left, right = pool.submit(resume), pool.submit(resume)
+        receipt = left.result(timeout=20)
+        assert right.result(timeout=20) == receipt
+    assert receipt.failed_roster_run_id == denied.run_id
+    assert recovery.blocked_run(h.actor, f.binding) is None
+    assert f.runs.accept_due(f.activation) == denied
+    with monkeypatch.context() as changed:
+        changed.setattr(
+            intake, "get_confirmation", lambda *_a, **_kw: pytest.fail("repeat evidence")
+        )
+        assert recovery.resume_after_manual_confirmation(h.actor, command, intake=intake) == receipt
+        wire = dict(
+            operation="RESUME_KAKAO_ROSTER_SCHEDULE",
+            actor_id=h.actor.operator_id,
+            session_id=h.actor.session_id,
+            request_id="fixture-roster-recovery",
+            authentication_time=h.actor.authentication_time.isoformat(),
+            command=command.model_dump(mode="json"),
+        )
+        reply = json.loads(
+            dispatch_kakao_collection(None, wire, roster_recovery=recovery, intake=intake)
+        )
+        assert reply["error_code"] is None
+        assert reply["result"]["failed_roster_run_id"] == denied.run_id
+        assert datetime.fromisoformat(reply["result"]["accepted_at"]) == receipt.accepted_at
+        with pytest.raises(KakaoArchiveError, match="IDEMPOTENCY_CONFLICT"):
+            recovery.resume_after_manual_confirmation(
+                h.actor,
+                command.model_copy(update={"confirmation_idempotency_key": "different-proof-key"}),
+                intake=intake,
+            )
+    with Session(h.engine) as session:
+        stored = session.get(KakaoRosterScheduleResumeRecord, denied.run_id)
+        assert stored.manual_lease_id == lease.lease_id
+        assert session.get(KakaoRosterRunRecord, denied.run_id).state == "AUTH_REQUIRED"
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(KakaoRosterScheduleResumeRecord)
+                .where(KakaoRosterScheduleResumeRecord.source_binding_id == f.binding)
+            )
+            == 1
+        )
+        pins = {column.name: getattr(stored, column.name) for column in stored.__table__.columns}
+    with (
+        pytest.raises(DBAPIError, match="SCHEDULE_RESUME_INVALID_OR_IMMUTABLE"),
+        h.engine.begin() as connection,
+    ):
+        connection.execute(
+            update(KakaoRosterScheduleResumeRecord)
+            .where(KakaoRosterScheduleResumeRecord.failed_run_id == denied.run_id)
+            .values(accepted_at=receipt.accepted_at)
+        )
+
+    # A new policy changes the reservation key, not the already consumed time range.
+    bindings = KakaoArchiveService(h.engine)
+    binding = bindings.get_binding(h.actor, f.binding)
+    policy = binding.policy_revision.policy
+    updated = bindings.command_binding(
+        h.actor,
+        f.binding,
+        KakaoBindingUpdatePolicy(
+            parent_policy_revision_id=binding.policy_revision.policy_revision_id,
+            expected_resource_version=binding.resource_version,
+            policy=policy.model_copy(update={"interval_minutes": 2 * policy.interval_minutes}),
+        ),
+        idempotency_key="roster-interval-change-" + uuid4().hex,
+    )
+    f.activation = ScheduledRosterActivation(
+        f.binding, updated.binding.resource_version, f.activation.approval
+    )
+    h.now = max(h.now, datetime.now(UTC))
+    changed_slot = _due_slot(f)
+    assert changed_slot.key != slot.key and changed_slot.starts_at < slot.ends_at
+    assert f.runs.accept_due(f.activation) is None
+    recovery = KakaoScheduledRosterRecovery(f.catalog_engine, activation=f.activation)
+    assert recovery.resume_after_manual_confirmation(h.actor, command, intake=intake) == receipt
+
+    # After several elapsed slots, only the now-current slot is eligible.
+    h.now = changed_slot.ends_at + timedelta(days=3)
+    assert f.runs.accept_due(f.activation).run_id != denied.run_id
+    second = refuse_current_slot(f, tmp_path / "after-resume")
+    assert recovery.blocked_run(h.actor, f.binding) == second.run_id
+    repeat = command.model_copy(update={"failed_roster_run_id": second.run_id})
+    with pytest.raises(KakaoArchiveError, match="REAUTH_UNVERIFIED"):
+        recovery.resume_after_manual_confirmation(h.actor, repeat, intake=intake)
+    with (
+        pytest.raises(DBAPIError, match="SCHEDULE_RESUME_INVALID_OR_IMMUTABLE"),
+        h.engine.begin() as connection,
+    ):
+        connection.execute(
+            insert(KakaoRosterScheduleResumeRecord).values(pins | {"failed_run_id": second.run_id})
+        )
+    h.now = _due_slot(f).ends_at + timedelta(days=3)
+    assert f.runs.accept_due(f.activation) == second
 
 
 def test_replacing_activation_closes_its_old_running_browser_before_releasing_slot(roster_run):
@@ -754,6 +924,7 @@ def test_roster_migration_matches_its_models_and_owner_role_cannot_rewrite_pins(
         "kakao_collection_browsers",
         "kakao_periodic_windows",
         "kakao_periodic_resumes",
+        "kakao_roster_schedule_resumes",
     }
 
     def include(obj, name, type_, reflected, compare_to):
@@ -770,6 +941,8 @@ def test_roster_migration_matches_its_models_and_owner_role_cannot_rewrite_pins(
         "UPDATE kakao_collection_browsers SET roster_run_id = roster_run_id WHERE FALSE",
         "UPDATE kakao_periodic_windows SET roster_run_id = roster_run_id WHERE FALSE",
         "DELETE FROM kakao_roster_runs WHERE FALSE",
+        "DELETE FROM kakao_roster_schedule_resumes WHERE FALSE",
+        "UPDATE kakao_roster_schedule_resumes SET request_sha256 = request_sha256 WHERE FALSE",
     ):
         with catalog_role.connect() as connection, pytest.raises(ProgrammingError) as denied:
             connection.exec_driver_sql(sql)

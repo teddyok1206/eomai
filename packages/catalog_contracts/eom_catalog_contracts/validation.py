@@ -190,6 +190,18 @@ CATALOG_SCHEMA_RESOURCES: Mapping[str, CatalogSchemaResource] = MappingProxyType
             "1.0",
             "sha256:6efb328cfede53b010840480da7a1fb6665d0875711c096af279d90019585a3e",
         ),
+        "kakao-roster-schedule-resume-v1": CatalogSchemaResource(
+            "schemas/kakao-archive/roster-schedule-resume-v1.schema.json",
+            "resources/kakao-archive/roster-schedule-resume-v1.schema.json",
+            "1.0",
+            "sha256:6bfe1fcc957cedcf6aaeff86e7523a0e62fcd5148c85073e7405eb24e3513939",
+        ),
+        "catalog-kakao-roster-recovery-v1": CatalogSchemaResource(
+            "schemas/kakao-archive/catalog-kakao-roster-recovery-v1.schema.json",
+            "resources/kakao-archive/catalog-kakao-roster-recovery-v1.schema.json",
+            "1.0",
+            "sha256:e14354606a364d9b58f89655ebeacdefbf4ca66ac0b9e5d477547de7f6ad3eab",
+        ),
         "kakao-manual-room-intake-v1": CatalogSchemaResource(
             "schemas/kakao-archive/manual-room-intake-v1.schema.json",
             "resources/kakao-archive/manual-room-intake-v1.schema.json",

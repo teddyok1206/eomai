@@ -5,7 +5,8 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 
 from .kakao_archive import KakaoBindingId
-from .models import FrozenModel, Sha256
+from .kakao_collection import KakaoRunId
+from .models import FrozenModel, Sha256, UtcDatetime
 from .validation import validate_contract
 
 
@@ -41,3 +42,28 @@ class KakaoPeriodicWindowView(FrozenModel):
     schema_version: Literal["kakao-periodic-window-view/1.0"] = "kakao-periodic-window-view/1.0"
     source_binding_id: KakaoBindingId
     window: KakaoPeriodicCheckpoint | None
+
+
+class KakaoRosterScheduleResume(FrozenModel):
+    schema_version: Literal["kakao-roster-schedule-resume/1.0"] = "kakao-roster-schedule-resume/1.0"
+    source_binding_id: KakaoBindingId
+    failed_roster_run_id: KakaoRunId
+    confirmation_idempotency_key: str = Field(pattern=r"^[!-~]{16,128}$", repr=False)
+
+    @model_validator(mode="after")
+    def closed_request(self) -> Self:
+        validate_contract("kakao-roster-schedule-resume-v1", self.model_dump(mode="json"))
+        return self
+
+
+class KakaoRosterAuthHoldView(FrozenModel):
+    schema_version: Literal["kakao-roster-auth-hold-view/1.0"] = "kakao-roster-auth-hold-view/1.0"
+    source_binding_id: KakaoBindingId
+    failed_roster_run_id: KakaoRunId | None
+    accepted_at: UtcDatetime | None
+
+    @model_validator(mode="after")
+    def valid_receipt(self) -> Self:
+        if self.accepted_at is not None and self.failed_roster_run_id is None:
+            raise ValueError("missing failed roster identity")
+        return self

@@ -24,6 +24,7 @@ from .kakao_room_service import KakaoRoomService
 from .kakao_roster_periodic_promotion import KakaoRosterPeriodicPromotion
 from .kakao_roster_run_service import KakaoRosterRunService
 from .kakao_scheduled_roster import KakaoScheduledRoster, configured_roster_schedule
+from .kakao_scheduled_roster_recovery import KakaoScheduledRosterRecovery
 
 
 def build_kakao_collection_continuation(
@@ -135,4 +136,9 @@ def build_kakao_collection_continuation(
         periodic=periodic,
         roster_promotion=roster_promotion,
         scheduled_roster=schedule,
+        roster_recovery=(
+            KakaoScheduledRosterRecovery(engine, activation=schedule.activation)
+            if schedule is not None
+            else None
+        ),
     )

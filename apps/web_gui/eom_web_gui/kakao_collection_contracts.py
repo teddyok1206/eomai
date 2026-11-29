@@ -91,3 +91,17 @@ class PeriodicWindowView(WebModel):
     schema_version: Literal["kakao-periodic-window-view/1.0"]
     source_binding_id: BindingId
     window: PeriodicWindow | None
+
+
+class RosterScheduleResume(WebModel):
+    schema_version: Literal["kakao-roster-schedule-resume/1.0"]
+    source_binding_id: BindingId
+    failed_roster_run_id: RunId
+    confirmation_idempotency_key: str = Field(pattern=r"^[!-~]{16,128}$", repr=False)
+
+
+class RosterAuthHoldView(WebModel):
+    schema_version: Literal["kakao-roster-auth-hold-view/1.0"]
+    source_binding_id: BindingId
+    failed_roster_run_id: RunId | None
+    accepted_at: UtcDatetime | None

@@ -205,6 +205,8 @@ from eom_web_gui.kakao_collection_contracts import (
     RoomCollectionStart,
     RoomCollectionStatus,
     RoomCollectionStatusView,
+    RosterAuthHoldView,
+    RosterScheduleResume,
 )
 from eom_web_gui.kakao_concept_contracts import (
     ConceptCreate,
@@ -650,6 +652,14 @@ class ApplicationGateway(Protocol):
     async def kakao_periodic_resume(
         self, session: WebSession, command: PeriodicResume, if_match: str
     ) -> PeriodicWindowView: ...
+
+    async def kakao_roster_auth_hold(
+        self, session: WebSession, source_binding_id: str
+    ) -> RosterAuthHoldView: ...
+
+    async def kakao_roster_schedule_resume(
+        self, session: WebSession, command: RosterScheduleResume
+    ) -> RosterAuthHoldView: ...
 
     async def kakao_manual_start(
         self, session: WebSession, value: ManualStart, idempotency_key: str
@@ -1870,6 +1880,47 @@ class HttpApplicationGateway:
             json=command.model_dump(mode="json"),
         )
         return self._kakao_periodic_result(self._data(response), command.source_binding_id, command)
+
+    @staticmethod
+    def _kakao_roster_hold_result(
+        data: object, source_binding_id: str, failed_run_id: str | None = None
+    ) -> RosterAuthHoldView:
+        try:
+            result = RosterAuthHoldView.model_validate(data)
+            if result.source_binding_id != source_binding_id or (
+                (result.accepted_at is None) != (failed_run_id is None)
+            ):
+                raise ValueError("wrong roster hold scope")
+            if failed_run_id is not None and result.failed_roster_run_id != failed_run_id:
+                raise ValueError("wrong roster recovery receipt")
+            return result
+        except ValueError as error:
+            raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
+
+    async def kakao_roster_auth_hold(
+        self, session: WebSession, source_binding_id: str
+    ) -> RosterAuthHoldView:
+        response = await self._authorized(
+            session,
+            "GET",
+            "/api/v1/kakao-archive/collections/periodic/roster-auth",
+            params={"source_binding_id": source_binding_id},
+        )
+        return self._kakao_roster_hold_result(self._data(response), source_binding_id)
+
+    async def kakao_roster_schedule_resume(
+        self, session: WebSession, command: RosterScheduleResume
+    ) -> RosterAuthHoldView:
+        response = await self._authorized(
+            session,
+            "POST",
+            "/api/v1/kakao-archive/collections/periodic/roster-auth",
+            headers={"Idempotency-Key": command.confirmation_idempotency_key},
+            json=command.model_dump(mode="json"),
+        )
+        return self._kakao_roster_hold_result(
+            self._data(response), command.source_binding_id, command.failed_roster_run_id
+        )
 
     async def kakao_collection_start(
         self, session: WebSession, value: RoomCollectionStart, idempotency_key: str, if_match: str

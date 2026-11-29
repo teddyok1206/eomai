@@ -364,6 +364,8 @@
         "schemas/kakao-archive/periodic-plan-v1.schema.json",
         "schemas/kakao-archive/periodic-resume-v1.schema.json",
         "schemas/kakao-archive/catalog-kakao-periodic-recovery-v1.schema.json",
+        "schemas/kakao-archive/roster-schedule-resume-v1.schema.json",
+        "schemas/kakao-archive/catalog-kakao-roster-recovery-v1.schema.json",
         "schemas/kakao-archive/room-inventory-observation-v1.schema.json",
         "schemas/kakao-archive/roster-room-capability-v1.schema.json",
         "schemas/kakao-archive/roster-room-capability-v2.schema.json",
@@ -374,6 +376,8 @@
         "services/catalog_service/eom_catalog_service/kakao_roster_run_service.py",
         "services/catalog_service/eom_catalog_service/kakao_roster_periodic_promotion.py",
         "services/catalog_service/eom_catalog_service/kakao_scheduled_roster.py",
+        "services/catalog_service/eom_catalog_service/kakao_scheduled_roster_recovery.py",
+        "services/catalog_service/eom_catalog_service/kakao_collection_reauthentication.py",
         "services/catalog_service/eom_catalog_service/kakao_one_roster_collection.py",
         "services/catalog_service/eom_catalog_service/kakao_roster_room_capabilities.py",
         "services/catalog_service/eom_catalog_service/kakao_periodic_plan.py",
@@ -385,7 +389,8 @@
         "apps/web_gui/eom_web_gui/static/kakao-periodic-recovery.js",
         "migrations/versions/20261129_0108_kakao_periodic_roster_link.py",
         "migrations/versions/20261129_0109_kakao_roster_due.py",
-        "migrations/versions/20261129_0110_kakao_periodic_resume.py"
+        "migrations/versions/20261129_0110_kakao_periodic_resume.py",
+        "migrations/versions/20261129_0111_kakao_roster_schedule_resume.py"
       ],
       "test_paths": [
         "tests/unit/test_kakao_periodic_plan.py",
