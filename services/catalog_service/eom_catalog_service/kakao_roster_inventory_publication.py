@@ -3,11 +3,14 @@
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
 from eom_identifiers import canonical_json_bytes, sha256_bytes
-from eom_kakao_archive_contracts.capture import CaptureInventory
+from eom_kakao_archive_contracts.auto_inventory_command import AutoInventoryCommand
+from eom_kakao_archive_contracts.capture import CaptureCapability, CaptureInventory
+from eom_kakao_archive_contracts.kakao_remote import ProfileFence
 from eom_kakao_archive_contracts.room_inventory_observation import (
     MAX_ROSTER_OBSERVATION_BYTES,
     ROSTER_OBSERVATION_FILE,
@@ -18,11 +21,12 @@ from eom_orchestrator.file_set_control_artifacts import (
     ControlFileSetMember,
     ControlFileSetPublisher,
 )
+from eom_orchestrator.kakao_capture_inputs import KakaoCaptureOutputReader
 from eom_protocol.artifact_members import ArtifactMemberPointer
 
 from .kakao_archive_authorization import KakaoArchiveError
 from .kakao_room_service import KakaoRoomService
-from .kakao_roster_inventory import ReconciledRoster
+from .kakao_roster_inventory import ReconciledRoster, reconcile_roster_observation
 
 _MEDIA = "application/json"
 _INVENTORY = "inventory.json"
@@ -33,6 +37,54 @@ ROSTER_INVENTORY_ARTIFACT_TYPE = "control_kakao_roster_inventory"
 class PublishedRosterInventory:
     inventory: CaptureInventory
     pointer: ArtifactMemberPointer
+
+
+def publish_staged_roster_inventory(
+    request: AutoInventoryCommand,
+    *,
+    coverage: CaptureCapability,
+    accepted_fence: ProfileFence,
+    actor: ActorContext,
+    expected_binding_version: int,
+    directory: KakaoRoomService,
+    reader: KakaoCaptureOutputReader,
+    publisher: ControlFileSetPublisher,
+    source_commit: str,
+    authorize: Callable[[], None],
+) -> PublishedRosterInventory:
+    """Consume only the stopped accepted epoch the controller currently authorizes."""
+    authorize()
+    if reader.attempt_id != request.command.execution.attempt_id:
+        raise KakaoArchiveError("KAKAO_ARCHIVE_ROSTER_OBSERVATION_CHANGED")
+    raw = reader.read_roster_observation()
+    authorize()
+    try:
+        # An exact, completed observation can be recovered after its capture deadline.
+        # Its own end time must still be inside the original authorized window.
+        AutoInventoryCommand.decode(request.encoded(), accepted_fence, request.command.issued_at)
+        roster = reconcile_roster_observation(
+            raw,
+            command=request.command,
+            capability=coverage,
+            fence=accepted_fence,
+            channel_key=request.channel_key,
+            space_key=request.space_key,
+            now=datetime.now(UTC),
+        )
+        if roster.confirmed_at >= request.expires_at:
+            raise ValueError
+    except ValueError:
+        raise KakaoArchiveError("KAKAO_ARCHIVE_ROSTER_OBSERVATION_INVALID") from None
+    return publish_roster_inventory(
+        roster,
+        raw,
+        actor=actor,
+        expected_binding_version=expected_binding_version,
+        directory=directory,
+        publisher=publisher,
+        source_commit=source_commit,
+        authorize=authorize,
+    )
 
 
 def publish_roster_inventory(

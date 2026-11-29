@@ -9,10 +9,10 @@ from typing import Literal
 from eom_catalog_contracts.kakao_archive_binding import KakaoCollectionPolicyRevision
 from eom_catalog_contracts.kakao_collection import KakaoRoomCollectionCreate
 from eom_catalog_contracts.kakao_periodic import KakaoPeriodicPlan
-from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_SELECTED_SCOPE
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_kakao_archive_contracts.capture import (
+    ROSTER_SELECTED_SCOPE,
     CaptureCapability,
     CaptureInventory,
     validate_capture_contract,

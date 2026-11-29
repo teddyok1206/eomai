@@ -7,10 +7,13 @@ from typing import Literal, cast
 from eom_catalog_contracts.kakao_collection import KakaoRoomCollectionCreate
 from eom_catalog_contracts.kakao_periodic import PERIODIC_PLAN_REF
 from eom_catalog_contracts.kakao_room_intake import MANUAL_ROOM_EVIDENCE_REFS
-from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_SELECTED_SCOPE
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
 from eom_identifiers import canonical_json_bytes, sha256_bytes
-from eom_kakao_archive_contracts.capture import CaptureInventory, validate_capture_contract
+from eom_kakao_archive_contracts.capture import (
+    ROSTER_SELECTED_SCOPE,
+    CaptureInventory,
+    validate_capture_contract,
+)
 from eom_operator_identity import ActorContext, PermissionKey
 from eom_orchestrator.database import build_session_factory
 from eom_protocol.artifact_members import ArtifactMemberPointer

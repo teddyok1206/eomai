@@ -353,6 +353,9 @@
       "source_paths": [
         "services/kakao_archive_collector/eom_kakao_archive_collector/room_list_observation.py",
         "services/kakao_archive_collector/eom_kakao_archive_collector/room_list_probe.py",
+        "services/kakao_archive_collector/eom_kakao_archive_collector/room_list_traversal.py",
+        "packages/kakao_archive_contracts/eom_kakao_archive_contracts/auto_inventory_command.py",
+        "schemas/kakao-archive/auto-room-inventory-command-v1.schema.json",
         "schemas/kakao-archive/periodic-plan-v1.schema.json",
         "schemas/kakao-archive/room-inventory-observation-v1.schema.json",
         "schemas/kakao-archive/roster-room-capability-v1.schema.json",
@@ -369,6 +372,7 @@
         "tests/unit/test_kakao_periodic_plan.py",
         "tests/unit/test_kakao_room_list_observation.py",
         "tests/unit/test_kakao_room_list_probe.py",
+        "tests/unit/test_kakao_room_list_traversal.py",
         "tests/unit/test_kakao_roster_inventory.py",
         "tests/integration/test_kakao_periodic_publication.py",
         "tests/integration/test_kakao_roster_inventory_publication.py",

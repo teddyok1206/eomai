@@ -7,11 +7,11 @@ from typing import Literal
 from uuid import UUID, uuid5
 
 from eom_catalog_contracts.kakao_collection_attempt import KakaoCollectionAttempt
-from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_SELECTED_SCOPE
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_kakao_archive_contracts.auto_room_command import RoomNavigation
 from eom_kakao_archive_contracts.capture import (
+    ROSTER_SELECTED_SCOPE,
     CaptureCommand,
     CaptureInventory,
     InventoryRoom,

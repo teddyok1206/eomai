@@ -15,6 +15,7 @@ from eom_kakao_archive_contracts.auto_room_command import (
 )
 from eom_kakao_archive_contracts.capture import (
     ROOM_AUTH_REFUSAL_NAME,
+    ROSTER_SELECTED_SCOPE,
     CaptureResult,
     validate_capture_contract,
 )
@@ -25,6 +26,7 @@ from .manual_capture_files import create_capture_directory, write_capture_receip
 from .manual_observation import download_page_path
 from .open_room_capture import capture_open_room_attempt
 from .profile import BrowserRuntimeError, protected_directory, read_protected
+from .room_list_traversal import locate_roster_room
 from .room_read_transfer import RoomTransferPage
 from .supervisor import REQUEST
 
@@ -178,6 +180,7 @@ async def read_registered_room(
     path = f"/space/{command.space_key}/channel/{command.channel_key}/chats"
     popup_path = f"{path}/{command.room_key}"
     direct = isinstance(command, AutoRoomPopupCommand)
+    from_roster = not direct and command.command.requested_scope_ids == (ROSTER_SELECTED_SCOPE,)
     destination = popup_path if direct else path
     rejection = (
         "KAKAO_AUTO_VERIFIED_POPUP_NOT_CONFIRMED" if direct else "KAKAO_AUTO_CHANNEL_NOT_CONFIRMED"
@@ -250,9 +253,20 @@ async def read_registered_room(
         return message or _dom_failure(probe, "KAKAO_AUTO_POPUP_TO_LIST_TARGET_NOT_OBSERVED")
 
     state = await observe(destination, "CONFIRM" if direct else "PROBE", ROOM_LOAD_SECONDS)
+    if from_roster and state == "PENDING" and download_page_path(page) == path:
+        try:
+            found = await locate_roster_room(page, channel_path=path, room_key=command.room_key)
+        except BrowserRuntimeError:
+            if download_page_path(page) == path:
+                raise
+            found = False
+        if found:
+            state = await observe(path, "PROBE", LIST_DIAGNOSTIC_SECONDS)
+        elif download_page_path(page) != path:
+            state = "PAGE_MOVED"
     if state == "PAGE_MOVED":
         reason = await popup_rejection() if direct else rejection
-        if reason == _ACCOUNT_REQUIRED:
+        if reason == _ACCOUNT_REQUIRED or (from_roster and _account_origin(page)):
             bound = command.command
             refusal = CaptureResult(
                 execution=bound.execution,

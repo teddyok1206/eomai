@@ -16,12 +16,15 @@ from eom_catalog_contracts.kakao_room_intake import (
 )
 from eom_catalog_contracts.kakao_roster_room_capability import (
     ROSTER_ROOM_CAPABILITY_REF,
-    ROSTER_SELECTED_SCOPE,
     KakaoRosterRoomCapabilityVerification,
 )
 from eom_catalog_contracts.kakao_source import CAPTURE_REF
 from eom_identifiers import canonical_json_bytes, sha256_bytes
-from eom_kakao_archive_contracts.capture import CaptureCapability, validate_capture_contract
+from eom_kakao_archive_contracts.capture import (
+    ROSTER_SELECTED_SCOPE,
+    CaptureCapability,
+    validate_capture_contract,
+)
 from eom_kakao_archive_contracts.render import LocalMember
 from eom_operator_identity import ActorContext, PermissionKey
 from eom_orchestrator.database import build_session_factory

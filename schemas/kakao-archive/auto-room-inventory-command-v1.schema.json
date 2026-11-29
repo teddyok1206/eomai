@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/auto-room-inventory-command/1.0",
+  "title": "Read-only complete room inventory within one pinned AUTO browser epoch",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "command", "space_key", "channel_key", "expires_at"],
+  "properties": {
+    "schema_version": {"const": "kakao-auto-room-inventory-command/1.0"},
+    "command": {
+      "$ref": "eom://schemas/kakao-archive/worker-collection-v1/1.0#/$defs/command",
+      "properties": {
+        "operation": {"const": "INVENTORY"},
+        "requested_scope_ids": {"items": {"not": {"enum": ["MANUAL_SELECTED_ROOM", "ROSTER_SELECTED_ROOM"]}}}
+      }
+    },
+    "space_key": {"$ref": "#/$defs/key"},
+    "channel_key": {"$ref": "#/$defs/key"},
+    "expires_at": {"type": "string", "format": "date-time", "pattern": "(?:Z|\\+00:00)$"}
+  },
+  "$defs": {
+    "key": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+  }
+}

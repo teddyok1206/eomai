@@ -11,7 +11,6 @@ import pytest
 from eom_catalog_contracts.kakao_archive_binding import KakaoBindingUpdatePolicy
 from eom_catalog_contracts.kakao_manual import KakaoManualEnd
 from eom_catalog_contracts.kakao_room_intake import manual_room_identity_sha256
-from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_SELECTED_SCOPE
 from eom_catalog_service.artifacts import CatalogArtifactService
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_archive_service import KakaoArchiveService
@@ -33,7 +32,7 @@ from eom_catalog_service.kakao_roster_room_capabilities import roster_room_selec
 from eom_catalog_service.runtime_privileges import catalog_runtime_privileges_ready
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_identity_service.models import ApiSessionRecord, OperatorRecord
-from eom_kakao_archive_contracts.capture import CsvMember, InventoryRoom
+from eom_kakao_archive_contracts.capture import ROSTER_SELECTED_SCOPE, CsvMember, InventoryRoom
 from eom_kakao_archive_contracts.open_room_download import OpenRoomDownloadReceipt
 from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
 from sqlalchemy import select, update

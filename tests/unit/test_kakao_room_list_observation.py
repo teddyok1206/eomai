@@ -91,7 +91,8 @@ def test_collects_visible_virtual_list_keys_in_real_isolated_chromium():
 import asyncio
 from playwright.async_api import async_playwright
 from eom_kakao_archive_collector.profile import BrowserRuntimeError
-from eom_kakao_archive_collector.room_list_observation import observe_room_list
+from eom_kakao_archive_collector.room_list_observation import observe_room_list, scroll_room_list
+from eom_kakao_archive_collector.room_list_traversal import locate_roster_room
 
 async def run():
     async with async_playwright() as playwright:
@@ -103,7 +104,7 @@ async def run():
                 await route.fulfill(content_type='text/html', body="""
                   <form><button>send test</button><input value=NEVER_READ></form>
                   <div class=chat_popup hidden>unrelated chat test</div>
-                  <div id=viewport style='height:60px;overflow:auto'>
+                  <div id=viewport style='height:60px;overflow:auto;overflow-anchor:none'>
                     <ul class=list_chat style='height:120px'>
                       <li data-chat-id=alpha>
                         <button type=button data-chat-id=alpha>Same name</button>
@@ -132,10 +133,21 @@ async def run():
         initial = await observe_room_list(page, channel_path=path)
         assert initial.room_keys == ('alpha', 'beta')
         assert initial.scroll.top == 0 and initial.scroll.viewport_height == 60
-        await page.locator('#viewport').evaluate('node => node.scrollTop = 60')
-        await page.wait_for_selector('li[data-chat-id=gamma]', state='attached')
+        try:
+            await scroll_room_list(page, channel_path=path, before=initial, top=60)
+        except BrowserRuntimeError as error:
+            assert error.code == 'KAKAO_ROSTER_WINDOW_STALE'
+        else:
+            raise AssertionError('a full viewport jump was accepted')
+        assert await locate_roster_room(page, channel_path=path, room_key='gamma')
         second = await observe_room_list(page, channel_path=path)
-        assert second.room_keys == ('beta', 'gamma') and second.scroll.top == 60
+        assert second.room_keys == ('beta', 'gamma') and second.scroll.top == 30
+        try:
+            await scroll_room_list(page, channel_path=path, before=initial, top=30)
+        except BrowserRuntimeError as error:
+            assert error.code == 'KAKAO_ROSTER_WINDOW_STALE'
+        else:
+            raise AssertionError('a stale viewport was allowed to move the list')
         await page.locator('.list_chat').evaluate('node => node.setAttribute("aria-busy", "true")')
         assert (await observe_room_list(page, channel_path=path)).loading_marked
         await page.locator('li[data-chat-id=gamma] button').evaluate('node => node.disabled = true')

@@ -5,9 +5,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from eom_catalog_contracts.kakao_room_intake import manual_room_identity_sha256
-from eom_catalog_contracts.kakao_roster_room_capability import ROSTER_SELECTED_SCOPE
 from eom_identifiers import canonical_json_bytes, sha256_bytes
 from eom_kakao_archive_contracts.capture import (
+    ROSTER_SELECTED_SCOPE,
     CaptureCapability,
     CaptureCommand,
     CaptureInventory,

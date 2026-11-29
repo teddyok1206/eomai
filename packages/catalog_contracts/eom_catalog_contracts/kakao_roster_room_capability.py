@@ -12,7 +12,6 @@ from .models import FrozenModel, Sha256, UtcDatetime
 from .validation import validate_contract
 
 ROSTER_ROOM_CAPABILITY_REF = "eom://schemas/kakao-archive/roster-room-capability/1.0"
-ROSTER_SELECTED_SCOPE = "ROSTER_SELECTED_ROOM"
 
 
 class KakaoRosterRoomCapabilityVerification(FrozenModel):

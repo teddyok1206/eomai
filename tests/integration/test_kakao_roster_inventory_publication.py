@@ -1,6 +1,11 @@
 """Disposable PostgreSQL and file-set publication; synthetic browser evidence only."""
 
+import os
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
 from uuid import uuid4
@@ -11,10 +16,15 @@ from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_archive_service import KakaoArchiveService
 from eom_catalog_service.kakao_room_service import KakaoRoomService
 from eom_catalog_service.kakao_roster_inventory import reconcile_roster_observation
-from eom_catalog_service.kakao_roster_inventory_publication import publish_roster_inventory
+from eom_catalog_service.kakao_roster_inventory_publication import (
+    publish_roster_inventory,
+    publish_staged_roster_inventory,
+)
+from eom_kakao_archive_contracts.auto_inventory_command import AutoInventoryCommand
 from eom_kakao_archive_contracts.room_inventory_observation import ROSTER_OBSERVATION_REF
 from eom_orchestrator.control_service import ControlPlaneError
 from eom_orchestrator.file_set_control_artifacts import ControlFileSetPublisher
+from eom_orchestrator.kakao_capture_inputs import KakaoCaptureInputError, KakaoCaptureOutputReader
 from eom_orchestrator.models import JobRecord
 from eom_orchestrator.settings import Settings
 from sqlalchemy import select
@@ -165,3 +175,65 @@ def test_loss_after_publish_replays_and_a_different_scan_cannot_replace_it(inven
     with pytest.raises(ControlPlaneError):
         _publish(fixture, raw=raw, roster=reconcile_roster_observation(raw, **fixture.pins))
     assert original == _publish(fixture) and len(_jobs(fixture)) == 1
+
+
+def test_only_original_protected_attempt_and_in_time_handoff_can_be_published(inventory_scope):
+    fixture = inventory_scope
+    _register(fixture)
+    pins = fixture.pins
+    start = pins["command"].issued_at
+    request = AutoInventoryCommand(
+        command=pins["command"],
+        channel_key=pins["channel_key"],
+        space_key=pins["space_key"],
+        expires_at=start + timedelta(minutes=1),
+    )
+    with tempfile.TemporaryDirectory(prefix="kakao-roster-stage-", dir=Path.home() / ".cache") as d:
+        root = Path(d)
+        root.chmod(0o2750)
+        reader = KakaoCaptureOutputReader(
+            root,
+            request.command.execution.attempt_id,
+            os.getuid(),
+            os.getgid(),
+        )
+        workspace = root / reader.attempt_id
+        outputs = workspace / "outputs"
+        for folder in (workspace, outputs):
+            folder.mkdir(mode=0o750)
+            folder.chmod(0o750)
+        original = outputs / "roster-observation.json"
+        original.write_bytes(fixture.raw)
+        original.chmod(0o640)
+
+        def stage(*, output=reader, command=request, authorize=_allow):
+            return publish_staged_roster_inventory(
+                command,
+                coverage=pins["capability"],
+                accepted_fence=pins["fence"],
+                actor=fixture.actor,
+                expected_binding_version=fixture.binding.resource_version,
+                directory=fixture.directory,
+                reader=output,
+                publisher=fixture.publisher,
+                source_commit="a" * 40,
+                authorize=authorize,
+            )
+
+        with pytest.raises(KakaoArchiveError, match="OBSERVATION_CHANGED"):
+            stage(output=replace(reader, attempt_id="kakaoattempt_" + uuid4().hex))
+        with pytest.raises(KakaoArchiveError, match="OBSERVATION_INVALID"):
+            stage(command=request.model_copy(update={"expires_at": start + timedelta(seconds=2)}))
+        original.chmod(0o644)
+        with pytest.raises(KakaoCaptureInputError, match="STAGING_UNSAFE"):
+            stage()
+        original.chmod(0o640)
+        assert _jobs(fixture) == []
+
+        # The physical test clock is later than the scan deadline. The original
+        # closed attempt still produced its proof inside that authorized interval.
+        first = stage()
+        assert stage() == first
+        (job,) = _jobs(fixture)
+        assert job.revision_id == first.pointer.artifact_revision_id
+        assert original.read_bytes() == fixture.raw

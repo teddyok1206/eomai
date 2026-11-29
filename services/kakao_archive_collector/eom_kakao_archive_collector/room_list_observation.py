@@ -1,4 +1,4 @@
-"""Read a single exact-channel roster window. A window is not coverage proof."""
+"""Observe or scroll one exact-channel list. A window is not coverage proof."""
 
 import asyncio
 import json
@@ -17,14 +17,15 @@ from .profile import BrowserRuntimeError
 
 _SCHEMA_SHA256 = "sha256:bec1d4eaa3f4170f849558a3ca43c3fbe540c44df9e8d266cd85b6a5fb1f05b8"
 _CHANNEL_LIST = re.compile(r"/space/[A-Za-z0-9_-]{1,128}/channel/[A-Za-z0-9_-]{1,128}/chats")
-_REFUSALS = frozenset({"CONTEXT", "LOADING", "DOM_LIMIT", "LAYOUT", "IDENTITY"})
+_REFUSALS = frozenset({"CONTEXT", "LOADING", "DOM_LIMIT", "LAYOUT", "IDENTITY", "STALE"})
 _OBSERVE_SECONDS = 1.5
 _ScrollPixel = Annotated[int, Field(strict=True, ge=0, le=33554432)]
 _ScrollHeight = Annotated[int, Field(strict=True, ge=1, le=33554432)]
 
 # Only the row shape used by the exact single-room navigator is supported.
-# No labels, link addresses, message text, click, scrolling or form operations.
-_LIST_WINDOW = r"""(path) => {
+# No labels, link addresses, message text, click, keyboard or form operations.
+_LIST_WINDOW = r"""async (request) => {
+  const path = typeof request === 'string' ? request : request.path;
   if (window.top !== window || location.origin !== 'https://business.kakao.com' ||
       location.pathname !== path) return 'CONTEXT';
   if (!document.body || document.readyState === 'loading') return 'LOADING';
@@ -60,16 +61,32 @@ _LIST_WINDOW = r"""(path) => {
     }
   }
   if (!scroller || scroller.clientHeight <= 0) return 'LAYOUT';
-  return {schema_version: 'kakao-room-list-window/1.0', room_keys: [...keys],
+  const view = {schema_version: 'kakao-room-list-window/1.0', room_keys: [...keys],
     scroll: {top: Math.max(0, Math.floor(scroller.scrollTop)),
       viewport_height: scroller.clientHeight, content_height: scroller.scrollHeight},
     loading_marked: Boolean(list.closest('[aria-busy="true"]') ||
       list.querySelector('[aria-busy="true"]'))};
+  if (typeof request === 'string') return view;
+  const {top, viewport_height, content_height} = view.scroll;
+  const forward_limit = top + Math.max(1, Math.floor(viewport_height/2));
+  const observed = request.before;
+  if (view.loading_marked || observed.loading_marked ||
+      observed.scroll.top !== top || observed.scroll.viewport_height !== viewport_height ||
+      observed.scroll.content_height !== content_height ||
+      observed.room_keys.length !== view.room_keys.length ||
+      view.room_keys.some((key,index) => observed.room_keys[index] !== key) ||
+      !Number.isInteger(request.top) || request.top <= top ||
+      request.top > Math.min(content_height - viewport_height, forward_limit))
+    return 'STALE';
+  scroller.scrollTo({top:request.top,behavior:'instant'});
+  // Flush the scroll event and the corresponding virtual list render before reading it.
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  return 'SCROLLED';
 }"""
 
 
 class RoomListPage(PageLocation, Protocol):
-    async def evaluate(self, expression: str, arg: str) -> object: ...
+    async def evaluate(self, expression: str, arg: str | dict[str, object]) -> object: ...
 
 
 class _Scroll(FrozenModel):
@@ -101,20 +118,46 @@ class RoomListWindow(FrozenModel):
         return self
 
 
-async def observe_room_list(page: RoomListPage, *, channel_path: str) -> RoomListWindow:
-    """Read against a preauthorized exact route; never selects a filter or opens a room."""
+async def _evaluate(
+    page: RoomListPage, channel_path: str, request: str | dict[str, object]
+) -> object:
     if not _CHANNEL_LIST.fullmatch(channel_path) or download_page_path(page) != channel_path:
         raise BrowserRuntimeError("KAKAO_ROSTER_WINDOW_CONTEXT")
     original = page.url
     try:
-        result = await asyncio.wait_for(page.evaluate(_LIST_WINDOW, channel_path), _OBSERVE_SECONDS)
+        result = await asyncio.wait_for(page.evaluate(_LIST_WINDOW, request), _OBSERVE_SECONDS)
     except Exception:
         raise BrowserRuntimeError("KAKAO_ROSTER_WINDOW_UNAVAILABLE") from None
     if page.url != original:
         raise BrowserRuntimeError("KAKAO_ROSTER_WINDOW_CONTEXT")
     if isinstance(result, str) and result in _REFUSALS:
         raise BrowserRuntimeError(f"KAKAO_ROSTER_WINDOW_{result}")
+    return result
+
+
+async def observe_room_list(page: RoomListPage, *, channel_path: str) -> RoomListWindow:
+    """Read against a preauthorized exact route; never selects a filter or opens a room."""
+    result = await _evaluate(page, channel_path, channel_path)
     try:
         return RoomListWindow.model_validate(result)
     except (ValidationError, ValueError):
         raise BrowserRuntimeError("KAKAO_ROSTER_WINDOW_INVALID") from None
+
+
+async def scroll_room_list(
+    page: RoomListPage, *, channel_path: str, before: RoomListWindow, top: int
+) -> None:
+    """Move only the verified list scroller, one bounded step after an exact recheck."""
+    metrics = before.scroll
+    if type(top) is not int or not metrics.top < top <= min(
+        metrics.content_height - metrics.viewport_height,
+        metrics.top + max(1, metrics.viewport_height // 2),
+    ):
+        raise BrowserRuntimeError("KAKAO_ROSTER_WINDOW_STALE")
+    result = await _evaluate(
+        page,
+        channel_path,
+        {"path": channel_path, "before": before.model_dump(mode="json"), "top": top},
+    )
+    if result != "SCROLLED":
+        raise BrowserRuntimeError("KAKAO_ROSTER_WINDOW_INVALID")

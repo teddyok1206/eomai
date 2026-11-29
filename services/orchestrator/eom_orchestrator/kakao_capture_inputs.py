@@ -18,6 +18,10 @@ from eom_kakao_archive_contracts.open_room_download import (
     decode_open_room_download,
 )
 from eom_kakao_archive_contracts.render import LocalMember, sha256
+from eom_kakao_archive_contracts.room_inventory_observation import (
+    MAX_ROSTER_OBSERVATION_BYTES,
+    ROSTER_OBSERVATION_FILE,
+)
 
 from .kakao_runtime_os import KakaoRuntimeOsError, protected_directory, read_protected
 
@@ -84,6 +88,10 @@ class KakaoCaptureOutputReader:
     def read_room_auth_refusal(self) -> bytes:
         """Fixed C1 failure proposal, distinct from an ordinary staged result."""
         return self._read(f"outputs/{ROOM_AUTH_REFUSAL_NAME}", maximum=32768)
+
+    def read_roster_observation(self) -> bytes:
+        """Fixed worker handoff; only the inventory owner can interpret or accept it."""
+        return self._read(ROSTER_OBSERVATION_FILE, maximum=MAX_ROSTER_OBSERVATION_BYTES)
 
     def open_room_download(self) -> OpenRoomReceipt:
         raw = self._read(f"outputs/{OPEN_ROOM_RECEIPT_NAME}", maximum=MAX_OPEN_ROOM_RECEIPT_BYTES)
