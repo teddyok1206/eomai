@@ -10,9 +10,11 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -90,6 +92,80 @@ class KakaoProfileRuntimeRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class KakaoManualWindowRecord(Base):
+    """One physical MANUAL browser, separate from the bounded viewer that sees it."""
+
+    __tablename__ = "kakao_manual_windows"
+    __table_args__ = (
+        UniqueConstraint("profile_id", "fence_epoch", name="uq_kakao_manual_window_fence"),
+        UniqueConstraint(
+            "browser_run_id",
+            "owner_operator_id",
+            "source_binding_id",
+            "profile_id",
+            "fence_epoch",
+            name="uq_kakao_manual_window_scope",
+        ),
+        ForeignKeyConstraint(
+            ("owner_operator_id", "profile_id"),
+            ("kakao_profile_runtime.owner_operator_id", "kakao_profile_runtime.profile_id"),
+            name="fk_kakao_manual_window_profile",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ("owner_operator_id", "source_binding_id"),
+            (
+                "kakao_channel_bindings.owner_operator_id",
+                "kakao_channel_bindings.source_binding_id",
+            ),
+            name="fk_kakao_manual_window_binding",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "browser_run_id ~ '^kakaobrowserrun_[0-9a-f]{32}$' AND "
+            "command_sha256 ~ '^sha256:[0-9a-f]{64}$' AND "
+            "fence_epoch >= 1 AND resource_version >= 1",
+            name="ck_kakao_manual_window_identity",
+        ),
+        CheckConstraint(
+            "phase IN ('STARTING','OPEN','CLOSING','CLOSED') AND "
+            "((phase = 'CLOSED') = (closed_at IS NOT NULL)) AND "
+            "((phase IN ('CLOSING','CLOSED')) = (ended_reason IS NOT NULL)) AND "
+            "(ended_reason IS NULL OR ended_reason IN "
+            "('USER_ENDED','SOURCE_REVOKED','SESSION_REVOKED','RUNTIME_FAILED','EXPIRED')) AND "
+            "(closed_at IS NULL OR closed_at >= COALESCE(opened_at, created_at))",
+            name="ck_kakao_manual_window_phase",
+        ),
+        CheckConstraint(
+            "(phase <> 'OPEN' OR opened_at IS NOT NULL) AND "
+            "(phase <> 'STARTING' OR opened_at IS NULL) AND "
+            "((opened_at IS NULL AND browser_invocation_id IS NULL AND browser_pid IS NULL AND "
+            "browser_monotonic_us IS NULL) OR "
+            "(opened_at IS NOT NULL AND opened_at >= created_at AND "
+            "browser_invocation_id IS NOT NULL AND browser_invocation_id ~ '^[0-9a-f]{32}$' AND "
+            "browser_pid IS NOT NULL AND browser_pid > 0 AND "
+            "browser_monotonic_us IS NOT NULL AND browser_monotonic_us > 0))",
+            name="ck_kakao_manual_window_observed",
+        ),
+    )
+    browser_run_id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    owner_operator_id: Mapped[str] = mapped_column(String(41), nullable=False)
+    source_binding_id: Mapped[str] = mapped_column(String(45), nullable=False)
+    profile_id: Mapped[str] = mapped_column(String(45), nullable=False)
+    fence_epoch: Mapped[int] = mapped_column(Integer, nullable=False)
+    command_sha256: Mapped[str] = mapped_column(String(71), nullable=False)
+    dispatch_boot_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    phase: Mapped[str] = mapped_column(String(16), nullable=False)
+    resource_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    browser_invocation_id: Mapped[str | None] = mapped_column(String(32))
+    browser_pid: Mapped[int | None] = mapped_column(Integer)
+    browser_monotonic_us: Mapped[int | None] = mapped_column(BigInteger)
+    ended_reason: Mapped[str | None] = mapped_column(String(32))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class KakaoManualSessionRecord(Base):
     __tablename__ = "kakao_manual_sessions"
     __table_args__ = (
@@ -142,7 +218,42 @@ class KakaoManualSessionRecord(Base):
         ),
         UniqueConstraint("profile_id", "lease_id", name="uq_kakao_manual_profile"),
         UniqueConstraint("owner_operator_id", "lease_id", name="uq_kakao_manual_owner"),
-        UniqueConstraint("profile_id", "fence_epoch", name="uq_kakao_manual_fence"),
+        Index(
+            "uq_kakao_manual_bounded_fence",
+            "profile_id",
+            "fence_epoch",
+            unique=True,
+            postgresql_where=text("window_run_id IS NULL"),
+        ),
+        Index(
+            "uq_kakao_manual_viewer_epoch",
+            "window_run_id",
+            "gateway_epoch",
+            unique=True,
+            postgresql_where=text("window_run_id IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "window_run_id IS NULL OR window_run_id = browser_run_id",
+            name="ck_kakao_manual_window_run",
+        ),
+        ForeignKeyConstraint(
+            (
+                "window_run_id",
+                "owner_operator_id",
+                "source_binding_id",
+                "profile_id",
+                "fence_epoch",
+            ),
+            (
+                "kakao_manual_windows.browser_run_id",
+                "kakao_manual_windows.owner_operator_id",
+                "kakao_manual_windows.source_binding_id",
+                "kakao_manual_windows.profile_id",
+                "kakao_manual_windows.fence_epoch",
+            ),
+            name="fk_kakao_manual_session_window",
+            ondelete="RESTRICT",
+        ),
         ForeignKeyConstraint(
             ["owner_operator_id", "profile_id"],
             [
@@ -190,6 +301,7 @@ class KakaoManualSessionRecord(Base):
     browser_observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     browser_first_observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     gateway_invocation_id: Mapped[str | None] = mapped_column(String(32))
+    window_run_id: Mapped[str | None] = mapped_column(String(48))
 
 
 class KakaoRemoteCommandRecord(Base):

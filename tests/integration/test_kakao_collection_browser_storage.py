@@ -341,7 +341,7 @@ def test_unknown_stop_keeps_profile_busy_then_closure_releases_exact_epoch(brows
     }
     composition = build_kakao_manual_runtime(browser.h.engine, environment)
     assert composition is not None and composition.fixed_runtime is not None
-    resolver = composition.fixed_runtime.resolve_auto_predecessor
+    resolver = composition.fixed_runtime.resolve_browser_predecessor
     assert resolver is not None
     assert resolver(current, collection_profile_fence(result)) == (
         result.command_sha256,

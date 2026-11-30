@@ -231,6 +231,10 @@ from eom_web_gui.kakao_manual_contracts import (
     ManualRenew,
     ManualSession,
     ManualStart,
+    ManualWindowAttach,
+    ManualWindowAttached,
+    ManualWindowEnd,
+    ManualWindowStatus,
 )
 from eom_web_gui.kakao_question_contracts import (
     QuestionCandidatePage,
@@ -666,6 +670,18 @@ class ApplicationGateway(Protocol):
     ) -> ManualMutation: ...
 
     async def kakao_manual_read(self, session: WebSession, lease_id: str) -> ManualSession: ...
+
+    async def kakao_manual_window_read(
+        self, session: WebSession, source_binding_id: str, window_run_id: str | None
+    ) -> ManualWindowStatus: ...
+
+    async def kakao_manual_window_attach(
+        self, session: WebSession, value: ManualWindowAttach, idempotency_key: str
+    ) -> ManualWindowAttached: ...
+
+    async def kakao_manual_window_end(
+        self, session: WebSession, value: ManualWindowEnd, if_match: str
+    ) -> ManualWindowStatus: ...
 
     async def kakao_supervised_room(
         self,
@@ -2017,6 +2033,75 @@ class HttpApplicationGateway:
             result = ManualSession.model_validate(self._data(response))
             if result.lease_id != lease_id:
                 raise ValueError("different manual lease")
+            return result
+        except ValueError as error:
+            raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
+
+    async def kakao_manual_window_read(
+        self, session: WebSession, source_binding_id: str, window_run_id: str | None
+    ) -> ManualWindowStatus:
+        response = await self._authorized(
+            session,
+            "GET",
+            "/api/v1/kakao-archive/manual-sessions/window",
+            params={
+                "source_binding_id": source_binding_id,
+                **({"window_run_id": window_run_id} if window_run_id is not None else {}),
+            },
+        )
+        try:
+            result = ManualWindowStatus.model_validate(self._data(response))
+            if result.source_binding_id != source_binding_id or (
+                window_run_id is not None and result.window_run_id != window_run_id
+            ):
+                raise ValueError("different manual window")
+            return result
+        except ValueError as error:
+            raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
+
+    async def kakao_manual_window_attach(
+        self, session: WebSession, value: ManualWindowAttach, idempotency_key: str
+    ) -> ManualWindowAttached:
+        response = await self._authorized(
+            session,
+            "POST",
+            "/api/v1/kakao-archive/manual-sessions/window/attach",
+            json=value.model_dump(mode="json"),
+            headers={"Idempotency-Key": idempotency_key},
+        )
+        try:
+            result = ManualWindowAttached.model_validate(self._data(response))
+            item = result.mutation.session
+            if (
+                result.window_run_id != value.window_run_id
+                or item.source_binding_id != value.source_binding_id
+                or item.phase != "PREPARING"
+                or item.resource_version != 1
+                or item.ready
+            ):
+                raise ValueError("different manual window attachment")
+            return result
+        except ValueError as error:
+            raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
+
+    async def kakao_manual_window_end(
+        self, session: WebSession, value: ManualWindowEnd, if_match: str
+    ) -> ManualWindowStatus:
+        response = await self._authorized(
+            session,
+            "POST",
+            "/api/v1/kakao-archive/manual-sessions/window/end",
+            json=value.model_dump(mode="json"),
+            headers={"If-Match": if_match},
+        )
+        try:
+            result = ManualWindowStatus.model_validate(self._data(response))
+            if (
+                result.source_binding_id != value.source_binding_id
+                or result.window_run_id != value.window_run_id
+                or result.phase not in {"CLOSING", "CLOSED"}
+            ):
+                raise ValueError("different manual window closure")
             return result
         except ValueError as error:
             raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error

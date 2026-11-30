@@ -7,6 +7,7 @@ from eom_catalog_contracts.kakao_manual import KakaoManualSession, KakaoManualSt
 NOW = datetime(2026, 11, 16, 7, 0, tzinfo=UTC)
 BINDING = "kakaobinding_" + "1" * 32
 LEASE = "kakaoremotelease_" + "2" * 32
+WINDOW = "kakaobrowserrun_" + "7" * 32
 KEY = "kakao-manual-command-0001"
 IDENTITY = {
     "actor_id": "operator_" + "3" * 32,

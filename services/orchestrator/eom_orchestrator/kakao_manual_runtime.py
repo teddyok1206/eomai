@@ -46,7 +46,12 @@ class FixedKakaoManualRuntime:
     _observation_lock: threading.Lock = field(
         default_factory=threading.Lock, compare=False, repr=False
     )
-    resolve_auto_predecessor: Callable[[ProfileFence, ProfileFence], tuple[str, str]] | None = None
+    resolve_browser_predecessor: Callable[[ProfileFence, ProfileFence], tuple[str, str]] | None = (
+        None
+    )
+    resolve_gateway_predecessor: (
+        Callable[[KakaoManualIntent, str, int, int], KakaoManualIntent] | None
+    ) = None
 
     def observe_profile(self) -> KakaoManualFreshProfile:
         return self.profile.observe()
@@ -68,8 +73,8 @@ class FixedKakaoManualRuntime:
             if not idle.never_dispatched:
                 raise KakaoManualRuntimeError("KAKAO_MANUAL_BROWSER_PRIOR_UNKNOWN")
             return None
-        if observed.mode == "AUTO" and self.resolve_auto_predecessor is not None:
-            digest, boot = self.resolve_auto_predecessor(profile_fence(intent), observed)
+        if self.resolve_browser_predecessor is not None:
+            digest, boot = self.resolve_browser_predecessor(profile_fence(intent), observed)
             closed = self.browser.observe_dispatch(
                 observed, command_sha256=digest, dispatched_boot_id=boot
             )
@@ -103,7 +108,13 @@ class FixedKakaoManualRuntime:
             if not self.gateway.observe_idle().never_dispatched:
                 raise KakaoManualRuntimeError("KAKAO_MANUAL_GATEWAY_PRIOR_UNKNOWN")
             return None
-        prior = self.resolve_predecessor(intent, value.fence_epoch)
+        prior = (
+            self.resolve_gateway_predecessor(
+                intent, value.lease_id, value.fence_epoch, value.gateway_epoch
+            )
+            if self.resolve_gateway_predecessor is not None
+            else self.resolve_predecessor(intent, value.fence_epoch)
+        )
         if value.lease_id != prior.lease_id or value.gateway_epoch != prior.gateway_epoch:
             raise KakaoManualRuntimeError("KAKAO_MANUAL_PREDECESSOR_MISMATCH")
         # The protected grant may be an earlier acknowledged revision of that same

@@ -86,3 +86,54 @@ class ManualSession(WebModel):
 class ManualMutation(WebModel):
     session: ManualSession
     replayed: bool = Field(strict=True)
+
+
+BindingId = Annotated[str, Field(pattern=r"^kakaobinding_[0-9a-f]{32}$")]
+WindowId = Annotated[str, Field(pattern=r"^kakaobrowserrun_[0-9a-f]{32}$")]
+
+
+class ManualWindowAttach(WebModel):
+    schema_version: Literal["kakao-manual-window-command/1.0"]
+    action: Literal["ATTACH"]
+    source_binding_id: BindingId
+    window_run_id: WindowId
+
+
+class ManualWindowEnd(WebModel):
+    schema_version: Literal["kakao-manual-window-command/1.0"]
+    action: Literal["END"]
+    source_binding_id: BindingId
+    window_run_id: WindowId
+    expected_resource_version: ResourceVersion
+
+
+class ManualWindowStatus(WebModel):
+    schema_version: Literal["kakao-manual-window-status/1.0"]
+    source_binding_id: BindingId
+    window_run_id: WindowId | None
+    resource_version: ResourceVersion | None
+    phase: Literal["ABSENT", "STARTING", "OPEN", "CLOSING", "CLOSED"]
+    viewer_state: Literal["NONE", "ATTACHING", "ATTACHED", "DETACHING", "DETACHED"]
+    session: ManualSession | None
+
+    @model_validator(mode="after")
+    def safe_status(self) -> Self:
+        if (self.window_run_id is None) != (self.phase == "ABSENT") or (
+            self.resource_version is None
+        ) != (self.phase == "ABSENT"):
+            raise ValueError("invalid manual window identity")
+        if (self.viewer_state != "NONE") != (self.phase in {"OPEN", "STARTING"}):
+            raise ValueError("invalid manual viewer state")
+        if self.session is not None and (
+            self.session.source_binding_id != self.source_binding_id
+            or self.viewer_state not in {"ATTACHING", "ATTACHED"}
+            or (self.viewer_state == "ATTACHED" and not self.session.ready)
+            or (self.viewer_state == "ATTACHING" and self.session.phase != "PREPARING")
+        ):
+            raise ValueError("invalid manual window session")
+        return self
+
+
+class ManualWindowAttached(WebModel):
+    window_run_id: WindowId
+    mutation: ManualMutation

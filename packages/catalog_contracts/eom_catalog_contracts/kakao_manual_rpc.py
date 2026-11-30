@@ -8,6 +8,7 @@ from pydantic import Field, TypeAdapter
 
 from .kakao_archive_rpc import IdempotencyKey, RequestId
 from .kakao_manual import (
+    KakaoBrowserRunId,
     KakaoManualEnd,
     KakaoManualLeaseId,
     KakaoManualMutation,
@@ -15,11 +16,21 @@ from .kakao_manual import (
     KakaoManualSession,
     KakaoManualStart,
 )
+from .kakao_manual_window import (
+    AttachManualWindow,
+    EndManualWindow,
+    KakaoManualWindowStatus,
+    ReadManualWindow,
+)
 from .models import FrozenModel, UtcDatetime
 from .validation import validate_contract
 
 type KakaoManualOperation = Literal[
-    "START_KAKAO_MANUAL", "COMMAND_KAKAO_MANUAL", "READ_KAKAO_MANUAL", "AUTHORIZE_KAKAO_MANUAL"
+    "START_KAKAO_MANUAL",
+    "COMMAND_KAKAO_MANUAL",
+    "READ_KAKAO_MANUAL",
+    "AUTHORIZE_KAKAO_MANUAL",
+    "KAKAO_MANUAL_WINDOW",
 ]
 type KakaoManualErrorCode = Literal[
     "KAKAO_ARCHIVE_REQUEST_INVALID",
@@ -73,8 +84,22 @@ class ReadKakaoManualRequest(_ApiIdentity):
     lease_id: KakaoManualLeaseId
 
 
+ManualWindowCommand = Annotated[
+    ReadManualWindow | AttachManualWindow | EndManualWindow, Field(discriminator="action")
+]
+
+
+class KakaoManualWindowRequest(_ApiIdentity):
+    operation: Literal["KAKAO_MANUAL_WINDOW"] = "KAKAO_MANUAL_WINDOW"
+    command: ManualWindowCommand
+    idempotency_key: IdempotencyKey | None = None
+
+
 type KakaoManualRequest = Annotated[
-    StartKakaoManualRequest | CommandKakaoManualRequest | ReadKakaoManualRequest,
+    StartKakaoManualRequest
+    | CommandKakaoManualRequest
+    | ReadKakaoManualRequest
+    | KakaoManualWindowRequest,
     Field(discriminator="operation"),
 ]
 
@@ -100,6 +125,16 @@ class ReadKakaoManualReply(_OkReply):
     result: KakaoManualSession
 
 
+class KakaoManualWindowAttached(FrozenModel):
+    window_run_id: KakaoBrowserRunId
+    mutation: KakaoManualMutation
+
+
+class KakaoManualWindowReply(_OkReply):
+    operation: Literal["KAKAO_MANUAL_WINDOW"] = "KAKAO_MANUAL_WINDOW"
+    result: KakaoManualWindowStatus | KakaoManualWindowAttached
+
+
 class KakaoManualFailure(FrozenModel):
     operation: KakaoManualOperation
     request_id: RequestId
@@ -109,7 +144,7 @@ class KakaoManualFailure(FrozenModel):
 
 
 type _SuccessReply = Annotated[
-    StartKakaoManualReply | CommandKakaoManualReply | ReadKakaoManualReply,
+    StartKakaoManualReply | CommandKakaoManualReply | ReadKakaoManualReply | KakaoManualWindowReply,
     Field(discriminator="operation"),
 ]
 type KakaoManualReply = Annotated[_SuccessReply | KakaoManualFailure, Field(discriminator="status")]
@@ -118,12 +153,22 @@ _REPLY: TypeAdapter[KakaoManualReply] = TypeAdapter(KakaoManualReply)
 
 
 def parse_kakao_manual_request(value: dict[str, object]) -> KakaoManualRequest:
-    validate_contract("catalog-kakao-manual-request-v1", value)
+    validate_contract(
+        "catalog-kakao-manual-window-v1"
+        if value.get("operation") == "KAKAO_MANUAL_WINDOW"
+        else "catalog-kakao-manual-request-v1",
+        value,
+    )
     return _REQUEST.validate_python(value)
 
 
 def parse_kakao_manual_reply(value: dict[str, object]) -> KakaoManualReply:
-    validate_contract("catalog-kakao-manual-response-v1", value)
+    validate_contract(
+        "catalog-kakao-manual-window-v1"
+        if value.get("operation") == "KAKAO_MANUAL_WINDOW"
+        else "catalog-kakao-manual-response-v1",
+        value,
+    )
     return _REPLY.validate_python(value)
 
 
@@ -133,6 +178,34 @@ def check_kakao_manual_reply(request: KakaoManualRequest, reply: KakaoManualRepl
     if reply.operation != request.operation or reply.request_id != request.request_id:
         raise ValueError(invalid)
     if isinstance(reply, KakaoManualFailure):
+        return
+    if isinstance(request, KakaoManualWindowRequest):
+        if not isinstance(reply, KakaoManualWindowReply):
+            raise ValueError(invalid)
+        command = request.command
+        result = reply.result
+        if isinstance(command, AttachManualWindow):
+            if (
+                not isinstance(result, KakaoManualWindowAttached)
+                or result.window_run_id != command.window_run_id
+            ):
+                raise ValueError(invalid)
+            session = result.mutation.session
+            if (
+                session.source_binding_id != command.source_binding_id
+                or session.phase != "PREPARING"
+                or session.resource_version != 1
+                or session.grant_revision != 0
+                or session.ready
+            ):
+                raise ValueError(invalid)
+        elif (
+            not isinstance(result, KakaoManualWindowStatus)
+            or result.source_binding_id != command.source_binding_id
+            or (command.window_run_id is not None and result.window_run_id != command.window_run_id)
+            or (isinstance(command, EndManualWindow) and result.phase not in {"CLOSING", "CLOSED"})
+        ):
+            raise ValueError(invalid)
         return
     if isinstance(request, StartKakaoManualRequest):
         if not isinstance(reply, StartKakaoManualReply):

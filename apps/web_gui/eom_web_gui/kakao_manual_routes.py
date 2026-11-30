@@ -21,10 +21,21 @@ from pydantic import Field, ValidationError
 
 from eom_web_gui.contracts import StudioIdempotencyKey
 from eom_web_gui.gateways import ApplicationGateway, GatewayError
-from eom_web_gui.kakao_manual_contracts import ManualCommand, ManualEnd, ManualSession, ManualStart
+from eom_web_gui.kakao_manual_contracts import (
+    ManualCommand,
+    ManualEnd,
+    ManualSession,
+    ManualStart,
+    ManualWindowAttach,
+    ManualWindowAttached,
+    ManualWindowEnd,
+    ManualWindowStatus,
+)
 from eom_web_gui.sessions import KakaoManualPointer, WebSession, utc_now
 
 LeaseId = Annotated[str, Path(pattern=r"^kakaoremotelease_[0-9a-f]{32}$")]
+BindingId = Annotated[str, Query(pattern=r"^kakaobinding_[0-9a-f]{32}$")]
+WindowIdQuery = Annotated[str | None, Query(pattern=r"^kakaobrowserrun_[0-9a-f]{32}$")]
 RoomCommand = Annotated[StartSupervisedRoom | StopSupervisedRoom, Field(discriminator="action")]
 
 
@@ -128,6 +139,53 @@ def install_kakao_manual_routes(
         response.headers["Cache-Control"] = "no-store"
         response.headers["ETag"] = f'"v{result.session.resource_version}"'
         return result.model_dump(mode="json")
+
+    @app.get(prefix + "/window")
+    async def read_window(
+        response: Response,
+        session: Annotated[WebSession, Depends(require_session)],
+        source_binding_id: BindingId,
+        window_run_id: WindowIdQuery = None,
+    ) -> ManualWindowStatus:
+        generation, previous = _snapshot(session)
+        result = await gateway.kakao_manual_window_read(session, source_binding_id, window_run_id)
+        if result.session is not None:
+            _remember(session, result.session, generation, previous)
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @app.post(prefix + "/window/attach", status_code=202)
+    async def attach_window(
+        response: Response,
+        body: ManualWindowAttach,
+        session: Annotated[WebSession, Depends(require_csrf)],
+        idempotency_key: Annotated[StudioIdempotencyKey, Header(alias="Idempotency-Key")],
+    ) -> ManualWindowAttached:
+        generation, previous = _snapshot(session, new_intent=True)
+        result = await gateway.kakao_manual_window_attach(session, body, idempotency_key)
+        current = (
+            await gateway.kakao_manual_read(session, result.mutation.session.lease_id)
+            if result.mutation.replayed
+            else result.mutation.session
+        )
+        if current.source_binding_id != body.source_binding_id:
+            raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID")
+        _remember(session, current, generation, previous)
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @app.post(prefix + "/window/end", status_code=202)
+    async def end_window(
+        response: Response,
+        body: ManualWindowEnd,
+        session: Annotated[WebSession, Depends(require_csrf)],
+        if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    ) -> ManualWindowStatus:
+        if if_match is None or if_match != f'"v{body.expected_resource_version}"':
+            raise GatewayError(status=412, code="API_PRECONDITION_FAILED")
+        result = await gateway.kakao_manual_window_end(session, body, if_match)
+        response.headers["Cache-Control"] = "no-store"
+        return result
 
     @app.get(prefix + "/{lease_id}")
     async def read(

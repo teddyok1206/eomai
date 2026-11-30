@@ -24,6 +24,9 @@ from eom_catalog_contracts.kakao_manual_rpc import (
     KakaoManualFailure,
     KakaoManualOperation,
     KakaoManualReply,
+    KakaoManualWindowAttached,
+    KakaoManualWindowReply,
+    KakaoManualWindowRequest,
     ReadKakaoManualReply,
     StartKakaoManualReply,
     StartKakaoManualRequest,
@@ -31,6 +34,7 @@ from eom_catalog_contracts.kakao_manual_rpc import (
     parse_kakao_manual_reply,
     parse_kakao_manual_request,
 )
+from eom_catalog_contracts.kakao_manual_window import AttachManualWindow, ReadManualWindow
 from eom_catalog_contracts.kakao_supervised import OPERATION as SUPERVISED_OPERATION
 from eom_catalog_contracts.kakao_supervised import KakaoSupervisedReply, KakaoSupervisedRequest
 from eom_identifiers import canonical_json_bytes
@@ -51,6 +55,7 @@ class KakaoManualApplication:
     observe_profile: Callable[[], KakaoManualFreshProfile]
     observe_runtime: Callable[[KakaoManualIntent], KakaoManualRuntimeObservation]
     supervised: KakaoSupervisedRoomService | None = None
+    observe_detached: Callable[[KakaoManualIntent], KakaoManualRuntimeObservation] | None = None
 
 
 def _dispatch_supervised(
@@ -140,7 +145,32 @@ def dispatch_kakao_manual(
             )
             service = application.service
             try:
-                if isinstance(request, StartKakaoManualRequest):
+                if isinstance(request, KakaoManualWindowRequest):
+                    command = request.command
+                    if isinstance(command, AttachManualWindow):
+                        if request.idempotency_key is None:
+                            raise KakaoArchiveError("KAKAO_ARCHIVE_REQUEST_INVALID")
+                        reply = KakaoManualWindowReply(
+                            request_id=request.request_id,
+                            result=KakaoManualWindowAttached(
+                                window_run_id=command.window_run_id,
+                                mutation=service.start_session(
+                                    actor,
+                                    command,
+                                    idempotency_key=request.idempotency_key,
+                                    observe_profile=application.observe_profile,
+                                    observe_detached=application.observe_detached,
+                                ),
+                            ),
+                        )
+                    else:
+                        reply = KakaoManualWindowReply(
+                            request_id=request.request_id,
+                            result=service.read_window(actor, command)
+                            if isinstance(command, ReadManualWindow)
+                            else service.end_window(actor, command),
+                        )
+                elif isinstance(request, StartKakaoManualRequest):
                     reply = StartKakaoManualReply(
                         request_id=request.request_id,
                         result=service.start_session(

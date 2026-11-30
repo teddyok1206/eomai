@@ -304,6 +304,18 @@ CATALOG_SCHEMA_RESOURCES: Mapping[str, CatalogSchemaResource] = MappingProxyType
             "1.0",
             "sha256:fe425dc596b6b5ea1e7c584c981a142f8269ee184a559000595866b165defc1d",
         ),
+        "kakao-manual-window-v1": CatalogSchemaResource(
+            "schemas/kakao-archive/manual-window-v1.schema.json",
+            "resources/kakao-archive/manual-window-v1.schema.json",
+            "1.0",
+            "sha256:2db33aaeab77a6c6dfaceb0648848812f9c74b60eaf02cf2f1686c52cda90e1d",
+        ),
+        "catalog-kakao-manual-window-v1": CatalogSchemaResource(
+            "schemas/kakao-archive/catalog-kakao-manual-window-v1.schema.json",
+            "resources/kakao-archive/catalog-kakao-manual-window-v1.schema.json",
+            "1.0",
+            "sha256:4b2e2eb239d1f9dfce98c318a984d1a3fc7744ae07aa245bead21c0fb069581f",
+        ),
         "catalog-kakao-room-request-v1": CatalogSchemaResource(
             "schemas/kakao-archive/catalog-kakao-room-request-v1.schema.json",
             "resources/kakao-archive/catalog-kakao-room-request-v1.schema.json",

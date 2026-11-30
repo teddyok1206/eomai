@@ -17,6 +17,8 @@ from eom_api.services.catalog_application_client import (
     CatalogApplicationClientError,
 )
 from eom_catalog_contracts.kakao_manual import KakaoManualEnd, KakaoManualMutation, KakaoManualRenew
+from eom_catalog_contracts.kakao_manual_rpc import KakaoManualWindowAttached
+from eom_catalog_contracts.kakao_manual_window import KakaoManualWindowStatus
 from eom_catalog_service.application_server import CatalogApplicationServer
 from eom_catalog_service.kakao_manual_dispatch import KakaoManualApplication
 from eom_kakao_archive_contracts.supervised_view import KakaoSupervisedView, ReadSupervisedRoom
@@ -26,7 +28,7 @@ from fastapi.testclient import TestClient
 
 from tests.api.helpers import disconnected_services
 from tests.api.test_hwpx_endpoints import OPERATOR_ID, _authentication
-from tests.unit.kakao_manual_fixtures import KEY, LEASE, NOW, session, start
+from tests.unit.kakao_manual_fixtures import BINDING, KEY, LEASE, NOW, WINDOW, session, start
 from tests.unit.test_kakao_supervised_room import OP, ROOM
 
 ROOT = "/api/v1/kakao-archive/manual-sessions"
@@ -41,6 +43,7 @@ def manual_client():
         authorize_kakao_manual=Mock(return_value=session("ACTIVE", 3, 1)),
         command_kakao_manual=Mock(),
         kakao_supervised_room=Mock(),
+        kakao_manual_window=Mock(),
     )
     services.catalog_application, services.audit = catalog, Mock()
     app = create_app(services)
@@ -107,6 +110,42 @@ def test_proxy_admission_is_empty_204_and_does_not_start_or_renew(manual_client)
     catalog.start_kakao_manual.assert_not_called()
     catalog.command_kakao_manual.assert_not_called()
     catalog.read_kakao_manual.assert_not_called()
+
+
+def test_window_read_attach_and_end_use_exact_id_and_only_current_http_authority(manual_client):
+    client, catalog, state = manual_client
+    window = ROOT + "/window"
+    fixed = {"source_binding_id": BINDING, "window_run_id": WINDOW}
+    body = {**fixed, "schema_version": "kakao-manual-window-command/1.0"}
+    catalog.kakao_manual_window.return_value = KakaoManualWindowStatus(
+        **fixed, resource_version=2, phase="OPEN", viewer_state="DETACHED"
+    )
+    status = client.get(window, params={"source_binding_id": BINDING})
+    assert status.status_code == 200 and status.headers["cache-control"] == "no-store"
+    assert status.json()["data"]["session"] is None
+    assert client.get(window, params={**fixed, "window_run_id": "bad"}).status_code == 422
+    catalog.kakao_manual_window.return_value = KakaoManualWindowAttached(
+        window_run_id=WINDOW, mutation=KakaoManualMutation(session=session(), replayed=False)
+    )
+    response = client.post(
+        window + "/attach", json=body | {"action": "ATTACH"}, headers={"Idempotency-Key": KEY}
+    )
+    assert response.status_code == 202, response.text
+    assert catalog.kakao_manual_window.call_args.kwargs["actor"].operator_id == OPERATOR_ID
+    assert catalog.kakao_manual_window.call_args.kwargs["idempotency_key"] == KEY
+    command = body | {"action": "END", "expected_resource_version": 2}
+    catalog.kakao_manual_window.return_value = KakaoManualWindowStatus(
+        **fixed, resource_version=3, phase="CLOSING"
+    )
+    assert client.post(window + "/end", json=command).status_code == 412
+    assert (
+        client.post(window + "/end", json=command, headers={"If-Match": '"v2"'}).status_code == 202
+    )
+    state.authentication = replace(
+        _authentication(admin=False), permissions=frozenset(PermissionKey)
+    )
+    assert client.get(window, params=fixed).status_code == 403
+    catalog.start_kakao_manual.assert_not_called()
 
 
 def test_supervised_endpoint_uses_current_actor_and_cannot_take_arbitrary_controls(manual_client):

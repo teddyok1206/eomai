@@ -6,7 +6,11 @@ from sqlalchemy import Engine, select
 
 from .kakao_archive_authorization import KakaoArchiveError
 from .kakao_collection_browser_models import KakaoCollectionBrowserRecord
-from .kakao_manual_models import KakaoManualSessionRecord, KakaoProfileRuntimeRecord
+from .kakao_manual_models import (
+    KakaoManualSessionRecord,
+    KakaoManualWindowRecord,
+    KakaoProfileRuntimeRecord,
+)
 
 _STALE = "KAKAO_ARCHIVE_REMOTE_FENCE_STALE"
 
@@ -44,10 +48,22 @@ def closed_kakao_browser_pin(
             raise KakaoArchiveError(_STALE)
 
         if previous.mode == "MANUAL":
+            window = session.get(KakaoManualWindowRecord, previous.browser_run_id)
+            if window is not None:
+                if (
+                    window.profile_id != previous.profile_id
+                    or window.fence_epoch != previous.fence_epoch
+                    or window.owner_operator_id != profile.owner_operator_id
+                    or window.phase != "CLOSED"
+                    or window.closed_at is None
+                ):
+                    raise KakaoArchiveError(_STALE)
+                return window.command_sha256, window.dispatch_boot_id
             old_manual = session.scalar(
                 select(KakaoManualSessionRecord).where(
                     KakaoManualSessionRecord.profile_id == previous.profile_id,
                     KakaoManualSessionRecord.fence_epoch == previous.fence_epoch,
+                    KakaoManualSessionRecord.window_run_id.is_(None),
                 )
             )
             if (

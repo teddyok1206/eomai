@@ -272,12 +272,16 @@ from eom_catalog_contracts.kakao_manual_rpc import (
     CommandKakaoManualRequest,
     KakaoManualFailure,
     KakaoManualRequest,
+    KakaoManualWindowAttached,
+    KakaoManualWindowRequest,
+    ManualWindowCommand,
     ReadKakaoManualRequest,
     StartKakaoManualRequest,
     check_kakao_manual_reply,
     parse_kakao_manual_reply,
     parse_kakao_manual_request,
 )
+from eom_catalog_contracts.kakao_manual_window import KakaoManualWindowStatus
 from eom_catalog_contracts.kakao_periodic_resume import (
     KakaoPeriodicResume,
     KakaoPeriodicWindowView,
@@ -1434,9 +1438,28 @@ class CatalogApplicationClient:
         )
         return cast(KakaoManualSession, self._request_kakao_manual(request))
 
+    def kakao_manual_window(
+        self,
+        command: ManualWindowCommand,
+        *,
+        actor: ActorContext,
+        idempotency_key: str | None = None,
+    ) -> KakaoManualWindowStatus | KakaoManualWindowAttached:
+        request = KakaoManualWindowRequest.model_validate(
+            {**self._kakao_identity(actor), "command": command, "idempotency_key": idempotency_key}
+        )
+        return cast(
+            KakaoManualWindowStatus | KakaoManualWindowAttached, self._request_kakao_manual(request)
+        )
+
     def _request_kakao_manual(
         self, request: KakaoManualRequest
-    ) -> KakaoManualMutation | KakaoManualSession:
+    ) -> (
+        KakaoManualMutation
+        | KakaoManualSession
+        | KakaoManualWindowStatus
+        | KakaoManualWindowAttached
+    ):
         try:
             parsed = parse_kakao_manual_request(request.model_dump(mode="json"))
             reply = parse_kakao_manual_reply(

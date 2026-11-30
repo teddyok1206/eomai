@@ -1,0 +1,271 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/manual-window-v1/1.0",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/Read"
+    },
+    {
+      "$ref": "#/$defs/Attach"
+    },
+    {
+      "$ref": "#/$defs/End"
+    },
+    {
+      "$ref": "#/$defs/Status"
+    }
+  ],
+  "$defs": {
+    "BindingId": {
+      "type": "string",
+      "pattern": "^kakaobinding_[0-9a-f]{32}$"
+    },
+    "WindowId": {
+      "type": "string",
+      "pattern": "^kakaobrowserrun_[0-9a-f]{32}$"
+    },
+    "Version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "Read": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "action",
+        "source_binding_id",
+        "window_run_id"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "kakao-manual-window-command/1.0"
+        },
+        "action": {
+          "const": "READ"
+        },
+        "source_binding_id": {
+          "$ref": "#/$defs/BindingId"
+        },
+        "window_run_id": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/WindowId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "Attach": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "action",
+        "source_binding_id",
+        "window_run_id"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "kakao-manual-window-command/1.0"
+        },
+        "action": {
+          "const": "ATTACH"
+        },
+        "source_binding_id": {
+          "$ref": "#/$defs/BindingId"
+        },
+        "window_run_id": {
+          "$ref": "#/$defs/WindowId"
+        }
+      }
+    },
+    "End": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "action",
+        "source_binding_id",
+        "window_run_id",
+        "expected_resource_version"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "kakao-manual-window-command/1.0"
+        },
+        "action": {
+          "const": "END"
+        },
+        "source_binding_id": {
+          "$ref": "#/$defs/BindingId"
+        },
+        "window_run_id": {
+          "$ref": "#/$defs/WindowId"
+        },
+        "expected_resource_version": {
+          "$ref": "#/$defs/Version"
+        }
+      }
+    },
+    "Status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "source_binding_id",
+        "window_run_id",
+        "resource_version",
+        "phase",
+        "viewer_state",
+        "session"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "kakao-manual-window-status/1.0"
+        },
+        "source_binding_id": {
+          "$ref": "#/$defs/BindingId"
+        },
+        "window_run_id": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/WindowId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resource_version": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Version"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "phase": {
+          "enum": [
+            "ABSENT",
+            "STARTING",
+            "OPEN",
+            "CLOSING",
+            "CLOSED"
+          ]
+        },
+        "viewer_state": {
+          "enum": [
+            "NONE",
+            "ATTACHING",
+            "ATTACHED",
+            "DETACHING",
+            "DETACHED"
+          ]
+        },
+        "session": {
+          "oneOf": [
+            {
+              "$ref": "eom://schemas/kakao-archive/manual-session-v1/1.0#/$defs/Session"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "ABSENT"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "window_run_id": {
+                "type": "null"
+              },
+              "resource_version": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "window_run_id": {
+                "$ref": "#/$defs/WindowId"
+              },
+              "resource_version": {
+                "$ref": "#/$defs/Version"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "ABSENT",
+                  "CLOSING",
+                  "CLOSED"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "viewer_state": {
+                "const": "NONE"
+              },
+              "session": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "viewer_state": {
+                "enum": [
+                  "ATTACHING",
+                  "ATTACHED",
+                  "DETACHING",
+                  "DETACHED"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "viewer_state": {
+                "enum": [
+                  "NONE",
+                  "DETACHING",
+                  "DETACHED"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "session": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

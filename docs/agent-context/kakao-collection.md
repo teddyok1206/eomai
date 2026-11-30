@@ -61,8 +61,13 @@ worker command/task·source admission·상위 run 완료는 별도 경계다.
 원격 창과 viewer 수명 분리 설계는
 [지속 창](../architecture/KAKAO_PERSISTENT_MANUAL_WINDOW.md)에 있다. 기존 전체 종료와
 `FixedKakaoManualRuntime.detach_viewer`는 exact gateway 종료를 공유한다. 후자는 종료한
-게이트웨이와 같은 browser invocation/잠금 유지까지 확인하는 내부 동작이다. V1 Catalog는
-여전히 전체 종료를 호출하며, 이 내부 동작만으로 지속 창/재접속은 활성화되지 않는다.
+게이트웨이와 같은 browser invocation/잠금 유지까지 확인한다. 0112에서는
+`kakao_manual_service.py`가 scope가 고정된 `kakao_manual_windows`와 각 viewer lease를
+따로 소유한다. `kakao_manual_window.py` 및 `kakao_manual_rpc.py`의 정확한 창 읽기,
+재접속, 닫기를 기존 API/BFF 권한과 `kakao-manual.js`에 연결한다. 만료·Studio 재로그인은
+옛 viewer를 폐기하며 브라우저는 남긴다. 권한/채널 철회나 `연결 종료`는 실제 종료,
+잠금 해제까지 확인한다. 기존 bounded 행은 그대로이며 신규 창 유지 생성은
+`EOM_KAKAO_MANUAL_WINDOW_RETENTION=ENABLED`인 호환 릴리스에서만 가능하다.
 
 ### 같은 원격 창에서 한 방 수집
 

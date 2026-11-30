@@ -11,9 +11,11 @@ from eom_web_gui.kakao_manual_contracts import (
     ManualRenew,
     ManualSession,
     ManualStart,
+    ManualWindowAttached,
+    ManualWindowStatus,
 )
 
-from tests.unit.kakao_manual_fixtures import BINDING, KEY, LEASE, start
+from tests.unit.kakao_manual_fixtures import BINDING, KEY, LEASE, WINDOW, start
 from tests.unit.kakao_manual_fixtures import session as manual_session
 from tests.web_gui.helpers import FakeGateway, login, make_client
 from tests.web_gui.test_gateway import _session, _single
@@ -52,6 +54,64 @@ class ManualGateway(FakeGateway):
     async def kakao_manual_command(self, session, lease, value, key, etag):
         self.calls.append(("command", session, lease, value, key, etag))
         return result("STOPPING", 2) if isinstance(value, ManualEnd) else result("ACTIVE", 4, 2)
+
+    async def kakao_manual_window_read(self, session, binding, run):
+        self.calls.append(("window-read", session, binding, run))
+        return ManualWindowStatus(
+            schema_version="kakao-manual-window-status/1.0",
+            source_binding_id=binding,
+            window_run_id=WINDOW,
+            resource_version=2,
+            phase="OPEN",
+            viewer_state="DETACHED",
+            session=None,
+        )
+
+    async def kakao_manual_window_attach(self, session, command, key):
+        self.calls.append(("window-attach", session, command, key))
+        return ManualWindowAttached(window_run_id=command.window_run_id, mutation=result())
+
+    async def kakao_manual_window_end(self, session, command, tag):
+        self.calls.append(("window-end", session, command, tag))
+        return ManualWindowStatus(
+            schema_version="kakao-manual-window-status/1.0",
+            source_binding_id=command.source_binding_id,
+            window_run_id=command.window_run_id,
+            resource_version=3,
+            phase="CLOSING",
+            viewer_state="NONE",
+            session=None,
+        )
+
+
+def test_retained_window_requires_cookie_csrf_and_exact_close_etag():
+    gateway = ManualGateway()
+    client, _ = make_client(gateway=gateway)
+    path = ROOT + "/window"
+    fields = {"source_binding_id": BINDING, "window_run_id": WINDOW}
+    attach = {**fields, "schema_version": "kakao-manual-window-command/1.0", "action": "ATTACH"}
+    end = attach | {"action": "END", "expected_resource_version": 2}
+    with client:
+        assert client.get(path, params=fields).status_code == 401
+        auth = login(client)
+        csrf = {"X-CSRF-Token": auth["csrf_token"]}
+        status = client.get(path, params=fields)
+        assert status.status_code == 200 and status.headers["cache-control"] == "no-store"
+        assert status.json()["window_run_id"] == WINDOW and status.json()["session"] is None
+        assert (
+            client.post(path + "/attach", json=attach, headers={"Idempotency-Key": KEY}).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                path + "/attach", json=attach, headers=csrf | {"Idempotency-Key": KEY}
+            ).status_code
+            == 202
+        )
+        assert client.post(path + "/end", json=end, headers=csrf).status_code == 412
+        result = client.post(path + "/end", json=end, headers=csrf | {"If-Match": '"v2"'})
+        assert result.status_code == 202 and result.json()["phase"] == "CLOSING"
+    assert [call[0] for call in gateway.calls] == ["window-read", "window-attach", "window-end"]
 
 
 def test_admin_cookie_csrf_and_start_accepted_not_ready():

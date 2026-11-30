@@ -61,6 +61,8 @@ def setup_owner(value):
     runtime = Mock()
     owner.get_current_intent.side_effect = lambda: state.value
     owner.reconcile_authority.side_effect = lambda _: state.value
+    owner.keeps_browser_after_viewer.return_value = False
+    owner.parked_browser_must_close.return_value = False
 
     def prepare(*args, **kwargs):
         state.value = intent(
@@ -155,6 +157,42 @@ def test_authority_expiry_precedes_os_work_and_closes_without_new_grant():
     runtime.ensure_browser.assert_not_called()
     runtime.deliver_grant.assert_not_called()
     owner.renew_session.assert_not_called()
+
+
+def test_persistent_expiry_detaches_viewer_not_browser():
+    expired = intent(phase="STOPPING", ended_reason="EXPIRED")
+    _, owner, runtime, coordinator = setup_owner(expired)
+    owner.keeps_browser_after_viewer.return_value = True
+    assert coordinator.advance_once() == "ENDED"
+    owner.accept_viewer_detached.assert_called_once_with(
+        expired.lease_id, observe_detached=runtime.detach_viewer
+    )
+    runtime.close.assert_not_called()
+    owner.renew_session.assert_not_called()
+
+
+def test_gateway_expiry_during_observation_is_not_runtime_loss():
+    active = running_intent()
+    expired = active.model_copy(update={"phase": "STOPPING", "ended_reason": "EXPIRED"})
+    _, owner, runtime, coordinator = setup_owner(active)
+    owner.reconcile_authority.side_effect = [active, expired, expired]
+    owner.keeps_browser_after_viewer.return_value = True
+    runtime.observe_runtime.side_effect = KakaoManualRuntimeError(
+        "KAKAO_MANUAL_GATEWAY_GRANT_MISMATCH"
+    )
+    assert coordinator.advance_once() == "WAITING"
+    assert coordinator.advance_once() == "ENDED"
+    owner.fail_session.assert_not_called()
+    runtime.close.assert_not_called()
+
+
+def test_parked_viewer_without_close_intent_is_left_alone():
+    parked = intent(phase="ENDED", ended_reason="EXPIRED")
+    _, owner, runtime, coordinator = setup_owner(parked)
+    assert coordinator.advance_once() == "IDLE"
+    owner.parked_browser_must_close.return_value = True
+    assert coordinator.advance_once() == "ENDED"
+    runtime.close.assert_called_once_with(parked)
 
 
 def test_repeated_error_does_not_rewrite_failure_history():

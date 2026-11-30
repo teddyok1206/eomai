@@ -60,6 +60,9 @@ def build_kakao_manual_runtime(
         return None
     if environment.get("EOM_KAKAO_MANUAL_MODE") != "ENABLED":
         raise ValueError("KAKAO_MANUAL_CONFIGURATION_INVALID")
+    retention = environment.get("EOM_KAKAO_MANUAL_WINDOW_RETENTION", "DISABLED")
+    if retention not in {"ENABLED", "DISABLED"}:
+        raise ValueError("KAKAO_MANUAL_CONFIGURATION_INVALID")
     fields = {
         "profile_id": "EOM_KAKAO_PROFILE_ID",
         "browser_template_sha256": "EOM_KAKAO_BROWSER_TEMPLATE_SHA256",
@@ -83,7 +86,9 @@ def build_kakao_manual_runtime(
     from .kakao_manual_dispatch import KakaoManualApplication
     from .kakao_manual_service import KakaoManualService
 
-    service = KakaoManualService(engine, profile_id=configuration.profile_id)
+    service = KakaoManualService(
+        engine, profile_id=configuration.profile_id, keep_browser_open=retention == "ENABLED"
+    )
     browser = FixedKakaoBrowserRuntime(
         configuration.browser_template_sha256, configuration.browser_driver_sha256
     )
@@ -111,8 +116,13 @@ def build_kakao_manual_runtime(
         profile,
         assert_current,
         predecessor,
-        resolve_auto_predecessor=lambda current, prior: closed_kakao_browser_pin(
+        resolve_browser_predecessor=lambda current, prior: closed_kakao_browser_pin(
             engine, current, prior
+        ),
+        resolve_gateway_predecessor=lambda current, lease_id, fence_epoch, gateway_epoch: (
+            service.get_gateway_predecessor(
+                current, lease_id=lease_id, fence_epoch=fence_epoch, gateway_epoch=gateway_epoch
+            )
         ),
     )
 
@@ -128,8 +138,16 @@ def build_kakao_manual_runtime(
         except (ValueError, OSError, KeyError):
             raise KakaoArchiveError("KAKAO_ARCHIVE_REMOTE_RUNTIME_UNAVAILABLE") from None
 
+    def observe_detached(intent: KakaoManualIntent) -> KakaoManualRuntimeObservation:
+        try:
+            return runtime.observe_browser(intent)
+        except (ValueError, OSError, KeyError):
+            raise KakaoArchiveError("KAKAO_ARCHIVE_REMOTE_RUNTIME_UNAVAILABLE") from None
+
     return ManualRuntimeComposition(
-        KakaoManualApplication(service, observe_profile, observe_runtime),
+        KakaoManualApplication(
+            service, observe_profile, observe_runtime, observe_detached=observe_detached
+        ),
         KakaoManualCoordinator(service, runtime),
         runtime,
     )

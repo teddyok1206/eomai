@@ -26,6 +26,14 @@ from eom_catalog_contracts.kakao_manual_runtime_values import (
     manual_profile_fence as manual_profile_fence,
 )
 from eom_catalog_contracts.kakao_manual_runtime_values import recorded_manual_gateway_grant
+from eom_catalog_contracts.kakao_manual_window import (
+    AttachManualWindow,
+    EndManualWindow,
+    KakaoManualWindowStatus,
+    ReadManualWindow,
+    ViewerState,
+    WindowPhase,
+)
 from eom_kakao_archive_contracts.kakao_remote import (
     AUTHORITY_MAX_AGE,
     LEASE_MAX_LIFETIME,
@@ -45,6 +53,7 @@ from sqlalchemy.orm import Session
 from .kakao_archive_authorization import (
     KakaoArchiveError,
     authorize_kakao_actor,
+    authorize_kakao_current_operator,
     authorize_kakao_identity_session,
 )
 from .kakao_archive_commands import (
@@ -57,6 +66,9 @@ from .kakao_manual_models import (
     KakaoManualSessionRecord as Lease,
 )
 from .kakao_manual_models import (
+    KakaoManualWindowRecord as Window,
+)
+from .kakao_manual_models import (
     KakaoProfileRuntimeRecord as Profile,
 )
 from .kakao_manual_models import (
@@ -65,6 +77,7 @@ from .kakao_manual_models import (
 
 RuntimeObserver = Callable[[KakaoManualIntent], KakaoManualRuntimeObservation]
 ClosureObserver = Callable[[KakaoManualIntent], KakaoManualClosureObservation]
+_DETACH_REASONS = {"EXPIRED", "SESSION_REVOKED"}
 
 
 def _utcnow() -> datetime:
@@ -178,13 +191,19 @@ class KakaoManualService:
     """
 
     def __init__(
-        self, engine: Engine, *, profile_id: str, clock: Callable[[], datetime] = _utcnow
+        self,
+        engine: Engine,
+        *,
+        profile_id: str,
+        clock: Callable[[], datetime] = _utcnow,
+        keep_browser_open: bool = False,
     ) -> None:
         if re.fullmatch(r"kakaoprofile_[0-9a-f]{32}", profile_id) is None:
             raise _error("REQUEST_INVALID")
         self._sessions = build_session_factory(engine)
         self._profile_id = profile_id
         self._clock = clock
+        self._keep_browser_open = keep_browser_open
 
     def _now(self) -> datetime:
         now = self._clock()
@@ -217,6 +236,57 @@ class KakaoManualService:
         if row is not None and row.profile_id != self._profile_id:
             raise _error("REMOTE_PROFILE_UNAVAILABLE")
         return row
+
+    @staticmethod
+    def _window(session: Session, row: Lease, *, lock: bool = False) -> Window | None:
+        if row.window_run_id is None:
+            return None
+        window = session.get(
+            Window, row.window_run_id, with_for_update=lock, populate_existing=lock
+        )
+        if window is None or any(
+            getattr(window, pin) != getattr(row, pin)
+            for pin in (
+                "browser_run_id",
+                "profile_id",
+                "fence_epoch",
+                "dispatch_boot_id",
+                "command_sha256",
+                "source_binding_id",
+                "owner_operator_id",
+            )
+        ):
+            raise _error("REMOTE_FENCE_STALE")
+        return window
+
+    @staticmethod
+    def _window_process(window: Window, observed: KakaoManualRuntimeObservation) -> None:
+        if (
+            window.phase != "OPEN"
+            or observed.invocation_id != window.browser_invocation_id
+            or observed.main_pid != window.browser_pid
+            or observed.started_monotonic_us != window.browser_monotonic_us
+        ):
+            raise _error("REMOTE_OBSERVATION_MISMATCH")
+
+    @staticmethod
+    def _close_window(window: Window | None, reason: EndReason) -> None:
+        if window is not None and window.phase in {"STARTING", "OPEN"}:
+            window.phase, window.ended_reason = "CLOSING", reason
+            window.resource_version += 1
+
+    @staticmethod
+    def _window_authority(
+        session: Session, window: Window, binding: KakaoChannelBindingRecord
+    ) -> None:
+        authorize_kakao_current_operator(
+            session,
+            operator_id=window.owner_operator_id,
+            permission=PermissionKey.KAKAO_ARCHIVE_REMOTE,
+            admin_only=True,
+        )
+        if binding.state == "RETIRED":
+            raise _error("BINDING_RETIRED")
 
     @staticmethod
     def _owned(session: Session, actor: ActorContext, lease_id: str, owner: str) -> Lease:
@@ -349,13 +419,21 @@ class KakaoManualService:
     def start_session(
         self,
         actor: ActorContext,
-        command: KakaoManualStart,
+        command: KakaoManualStart | AttachManualWindow,
         *,
         idempotency_key: str,
         observe_profile: Callable[[], KakaoManualFreshProfile],
+        observe_detached: RuntimeObserver | None = None,
     ) -> KakaoManualMutation:
         key, digest = validate_kakao_idempotency_key(idempotency_key), kakao_command_sha256(command)
-        scope = "manual-start/" + command.source_binding_id
+        attach = isinstance(command, AttachManualWindow)
+        scope = (
+            "manual-attach/" + command.window_run_id
+            if isinstance(command, AttachManualWindow)
+            else "manual-start/" + command.source_binding_id
+        )
+        previous: KakaoManualIntent | None = None
+        window_version: int | None = None
         with self._sessions() as session, session.begin():
             now = self._now()
             owner = self._authorize(session, actor, now)
@@ -365,6 +443,70 @@ class KakaoManualService:
             replay = self._replay(session, actor, owner, scope, key, digest, now)
             if replay:
                 return replay
+            if isinstance(command, AttachManualWindow):
+                profile = self._profile(session)
+                if (
+                    profile is None
+                    or profile.owner_operator_id != owner
+                    or profile.source_binding_id != command.source_binding_id
+                    or profile.mode != "MANUAL"
+                    or profile.current_lease_id is None
+                ):
+                    raise _error("REMOTE_FENCE_STALE")
+                current = session.get(Lease, profile.current_lease_id)
+                if current is None or current.window_run_id != command.window_run_id:
+                    raise _error("REMOTE_FENCE_STALE")
+                window = self._window(session, current)
+                if (
+                    window is None
+                    or window.phase != "OPEN"
+                    or current.phase != "ENDED"
+                    or current.ended_reason not in _DETACH_REASONS
+                ):
+                    raise _error("REMOTE_PROFILE_BUSY")
+                previous, window_version = _intent(current), window.resource_version
+        if previous is not None and window_version is not None:
+            if observe_detached is None:
+                raise _error("REMOTE_RUNTIME_UNAVAILABLE")
+            observed = observe_detached(previous)
+            with self._sessions() as session, session.begin():
+                now = self._now()
+                owner = self._authorize(session, actor, now)
+                self._binding(session, owner, command.source_binding_id, lock=True)
+                lock_kakao_intent(session, "installed-profile", "manual-start", "primary")
+                replay = self._replay(session, actor, owner, scope, key, digest, now)
+                if replay:
+                    return replay
+                prior, profile, binding = self._locked(session, previous.lease_id)
+                window = self._window(session, prior, lock=True)
+                if (
+                    window is None
+                    or window.resource_version != window_version
+                    or prior.resource_version != previous.resource_version
+                    or profile.owner_operator_id != owner
+                    or profile.mode != "MANUAL"
+                    or binding.source_binding_id != command.source_binding_id
+                    or prior.phase != "ENDED"
+                    or prior.ended_reason not in _DETACH_REASONS
+                ):
+                    raise _error("PRECONDITION_FAILED")
+                self._window_authority(session, window, binding)
+                self._observation(prior, observed, now, gateway=False)
+                self._window_process(window, observed)
+                row = self._add_viewer(
+                    session,
+                    actor,
+                    profile,
+                    manual_profile_fence(previous),
+                    previous.dispatch_boot_id,
+                    now=now,
+                    window=window,
+                )
+                return self._record(
+                    session, row, scope=scope, key=key, digest=digest, action="START", now=now
+                )
+        if attach:
+            raise _error("REMOTE_FENCE_STALE")  # An attach must never start a new browser.
         observation = observe_profile()  # Protected runtime/installer proof, not browser input.
         with self._sessions() as session, session.begin():
             now = self._now()
@@ -419,37 +561,185 @@ class KakaoManualService:
                 fence_epoch=profile.fence_epoch + 1,
                 mode="MANUAL",
             )
-            row = Lease(
-                lease_id="kakaoremotelease_" + uuid4().hex,
-                owner_operator_id=owner,
-                source_binding_id=binding.source_binding_id,
-                identity_session_id=actor.session_id,
-                profile_id=profile.profile_id,
-                browser_run_id=fence.browser_run_id,
-                command_sha256=kakao_command_sha256(fence),
-                dispatch_boot_id=observation.boot_id,
-                fence_epoch=fence.fence_epoch,
-                gateway_epoch=profile.gateway_epoch + 1,
-                phase="PREPARING",
-                resource_version=1,
-                grant_revision=0,
-                created_at=now,
-                absolute_expires_at=now + LEASE_MAX_LIFETIME,
+            window = None
+            if self._keep_browser_open:
+                window = Window(
+                    browser_run_id=fence.browser_run_id,
+                    owner_operator_id=owner,
+                    source_binding_id=binding.source_binding_id,
+                    profile_id=profile.profile_id,
+                    fence_epoch=fence.fence_epoch,
+                    command_sha256=kakao_command_sha256(fence),
+                    dispatch_boot_id=observation.boot_id,
+                    phase="STARTING",
+                    resource_version=1,
+                    created_at=now,
+                )
+                session.add(window)
+                session.flush()
+            row = self._add_viewer(
+                session, actor, profile, fence, observation.boot_id, now=now, window=window
             )
-            session.add(row)
-            profile.mode, profile.current_lease_id = "MANUAL", row.lease_id
-            profile.fence_epoch, profile.gateway_epoch = row.fence_epoch, row.gateway_epoch
-            profile.resource_version += 1
-            session.flush()
             return self._record(
                 session, row, scope=scope, key=key, digest=digest, action="START", now=now
             )
+
+    @staticmethod
+    def _add_viewer(
+        session: Session,
+        actor: ActorContext,
+        profile: Profile,
+        fence: ProfileFence,
+        boot_id: str,
+        *,
+        now: datetime,
+        window: Window | None,
+    ) -> Lease:
+        row = Lease(
+            lease_id="kakaoremotelease_" + uuid4().hex,
+            owner_operator_id=profile.owner_operator_id,
+            source_binding_id=profile.source_binding_id,
+            identity_session_id=actor.session_id,
+            profile_id=profile.profile_id,
+            browser_run_id=fence.browser_run_id,
+            command_sha256=kakao_command_sha256(fence),
+            dispatch_boot_id=boot_id,
+            fence_epoch=fence.fence_epoch,
+            gateway_epoch=profile.gateway_epoch + 1,
+            phase="PREPARING",
+            resource_version=1,
+            grant_revision=0,
+            created_at=now,
+            absolute_expires_at=now + LEASE_MAX_LIFETIME,
+            window_run_id=window.browser_run_id if window is not None else None,
+        )
+        session.add(row)
+        profile.mode, profile.current_lease_id = "MANUAL", row.lease_id
+        profile.fence_epoch, profile.gateway_epoch = row.fence_epoch, row.gateway_epoch
+        profile.resource_version += 1
+        session.flush()
+        return row
 
     def get_session(self, actor: ActorContext, lease_id: str) -> KakaoManualSession:
         with self._sessions() as session, session.begin():
             now = self._now()
             row = self._read_owned_session(session, actor, lease_id, now)
             return _view(row, now)
+
+    @staticmethod
+    def _window_status(
+        window: Window, now: datetime, *, actor: ActorContext, row: Lease | None = None
+    ) -> KakaoManualWindowStatus:
+        viewer_state: ViewerState = "NONE"
+        owned_session = None
+        if window.phase in {"OPEN", "STARTING"}:
+            if row is None or row.window_run_id != window.browser_run_id:
+                raise _error("REMOTE_FENCE_STALE")
+            if row.phase == "ENDED":
+                viewer_state = "DETACHED"
+            elif (
+                row.phase == "PREPARING"
+                and now < row.absolute_expires_at
+                and (row.expires_at is None or now < row.expires_at)
+            ):
+                viewer_state = "ATTACHING"
+                if row.identity_session_id == actor.session_id:
+                    owned_session = _view(row, now)
+            elif row.phase == "ACTIVE" and row.expires_at is not None and now < row.expires_at:
+                viewer_state = "ATTACHED"
+                if row.identity_session_id == actor.session_id:
+                    owned_session = _view(row, now)
+            else:
+                viewer_state = "DETACHING"
+        return KakaoManualWindowStatus(
+            source_binding_id=window.source_binding_id,
+            window_run_id=window.browser_run_id,
+            resource_version=window.resource_version,
+            phase=cast(WindowPhase, window.phase),
+            viewer_state=viewer_state,
+            session=owned_session,
+        )
+
+    def read_window(
+        self, actor: ActorContext, command: ReadManualWindow
+    ) -> KakaoManualWindowStatus:
+        with self._sessions() as session, session.begin():
+            now = self._now()
+            owner = self._authorize(session, actor, now)
+            self._binding(session, owner, command.source_binding_id)
+            window = None
+            if command.window_run_id is not None:
+                window = session.get(Window, command.window_run_id)
+                if (
+                    window is None
+                    or window.owner_operator_id != owner
+                    or window.source_binding_id != command.source_binding_id
+                ):
+                    raise _error("RESOURCE_NOT_FOUND")
+                if window.phase in {"CLOSING", "CLOSED"}:
+                    return self._window_status(window, now, actor=actor)
+            profile = self._profile(session)
+            if (
+                profile is None
+                or profile.owner_operator_id != owner
+                or profile.source_binding_id != command.source_binding_id
+                or profile.current_lease_id is None
+            ):
+                if window is not None:
+                    raise _error("REMOTE_FENCE_STALE")
+                return KakaoManualWindowStatus(
+                    source_binding_id=command.source_binding_id, phase="ABSENT"
+                )
+            row = session.get(Lease, profile.current_lease_id)
+            if row is None:
+                raise _error("REMOTE_FENCE_STALE")
+            current = self._window(session, row)
+            if window is not None and (
+                current is None or window.browser_run_id != current.browser_run_id
+            ):
+                raise _error("REMOTE_FENCE_STALE")
+            if current is None:
+                return KakaoManualWindowStatus(
+                    source_binding_id=command.source_binding_id, phase="ABSENT"
+                )
+            return self._window_status(current, now, actor=actor, row=row)
+
+    def end_window(self, actor: ActorContext, command: EndManualWindow) -> KakaoManualWindowStatus:
+        """Stop exactly one run, even after its last viewer and Studio session expired."""
+        with self._sessions() as session, session.begin():
+            now = self._now()
+            owner = self._authorize(session, actor, now)
+            self._binding(session, owner, command.source_binding_id, lock=True)
+            profile = self._profile(session, lock=True)
+            window = session.get(Window, command.window_run_id)
+            if (
+                window is None
+                or window.owner_operator_id != owner
+                or window.source_binding_id != command.source_binding_id
+            ):
+                raise _error("RESOURCE_NOT_FOUND")
+            if window.phase in {"CLOSING", "CLOSED"}:
+                return self._window_status(window, now, actor=actor)
+            if (
+                profile is None
+                or profile.current_lease_id is None
+                or profile.profile_id != window.profile_id
+                or profile.fence_epoch != window.fence_epoch
+            ):
+                raise _error("REMOTE_FENCE_STALE")
+            row, _, _ = self._locked(session, profile.current_lease_id)
+            current = self._window(session, row, lock=True)
+            if (
+                current is None
+                or current.browser_run_id != window.browser_run_id
+                or current.resource_version != command.expected_resource_version
+            ):
+                raise _error("PRECONDITION_FAILED")
+            self._close_window(current, "USER_ENDED")
+            if row.phase in {"PREPARING", "ACTIVE"}:
+                row.phase, row.ended_reason = "STOPPING", "USER_ENDED"
+                row.resource_version += 1
+            return self._window_status(current, now, actor=actor)
 
     def _read_owned_session(
         self, session: Session, actor: ActorContext, lease_id: str, now: datetime
@@ -532,7 +822,9 @@ class KakaoManualService:
                 raise _error("REMOTE_FENCE_STALE")
             row = session.scalar(
                 select(Lease).where(
-                    Lease.profile_id == profile.profile_id, Lease.fence_epoch == epoch
+                    Lease.profile_id == profile.profile_id,
+                    Lease.fence_epoch == epoch,
+                    Lease.window_run_id.is_(None),
                 )
             )
             if (
@@ -543,6 +835,38 @@ class KakaoManualService:
             ):
                 raise _error("REMOTE_FENCE_STALE")
             return _intent(row)
+
+    def get_gateway_predecessor(
+        self, current: KakaoManualIntent, *, lease_id: str, fence_epoch: int, gateway_epoch: int
+    ) -> KakaoManualIntent:
+        """Resolve the exact closed viewer named by protected runtime input, not a fence scan."""
+        with self._sessions() as session, session.begin():
+            active, _, _ = self._locked(session, current.lease_id)
+            prior = session.get(Lease, _lease_id(lease_id))
+            if (
+                prior is None
+                or prior.profile_id != active.profile_id
+                or prior.owner_operator_id != active.owner_operator_id
+                or prior.fence_epoch != fence_epoch
+                or not 0 < fence_epoch <= active.fence_epoch
+                or prior.gateway_epoch != gateway_epoch
+                or not 0 < gateway_epoch < active.gateway_epoch
+                or prior.phase != "ENDED"
+                or prior.closed_at is None
+            ):
+                raise _error("REMOTE_FENCE_STALE")
+            if fence_epoch == active.fence_epoch:
+                if (
+                    active.window_run_id is None
+                    or prior.window_run_id != active.window_run_id
+                    or prior.source_binding_id != active.source_binding_id
+                ):
+                    raise _error("REMOTE_FENCE_STALE")
+            else:
+                window = self._window(session, prior)
+                if window is not None and window.phase != "CLOSED":
+                    raise _error("REMOTE_FENCE_STALE")
+            return _intent(prior)
 
     def get_intent(self, lease_id: str, *, require_live: bool = True) -> KakaoManualIntent:
         """Internal coordinator lookup. Not a request-authentication alternative."""
@@ -585,7 +909,8 @@ class KakaoManualService:
         ):
             raise _error("REMOTE_OBSERVATION_MISMATCH")
         if (
-            row.gateway_invocation_id is not None
+            gateway
+            and row.gateway_invocation_id is not None
             and observed.gateway_invocation_id != row.gateway_invocation_id
         ):
             raise _error("REMOTE_OBSERVATION_MISMATCH")
@@ -607,6 +932,9 @@ class KakaoManualService:
             ):
                 raise _error("PRECONDITION_FAILED")
             self._observation(row, observed, now, gateway=False)
+            window = self._window(session, row, lock=True)
+            if window is not None and window.phase != "STARTING":
+                self._window_process(window, observed)
             row.browser_invocation_id, row.browser_pid = observed.invocation_id, observed.main_pid
             row.browser_monotonic_us, row.browser_observed_at = (
                 observed.started_monotonic_us,
@@ -632,6 +960,18 @@ class KakaoManualService:
             ):
                 raise _error("PRECONDITION_FAILED")
             self._observation(row, observed, now, gateway=True)
+            window = self._window(session, row, lock=True)
+            if window is not None:
+                if window.phase == "STARTING":
+                    window.phase, window.opened_at = "OPEN", observed.observed_at
+                    window.browser_invocation_id, window.browser_pid = (
+                        observed.invocation_id,
+                        observed.main_pid,
+                    )
+                    window.browser_monotonic_us = observed.started_monotonic_us
+                    window.resource_version += 1
+                else:
+                    self._window_process(window, observed)
             row.gateway_invocation_id, row.browser_observed_at = (
                 observed.gateway_invocation_id,
                 observed.observed_at,
@@ -735,8 +1075,9 @@ class KakaoManualService:
             if replay:
                 return replay
             row, _, _ = self._locked(session, lease_id)
-            if row.resource_version != command.expected_resource_version:
+            if row.resource_version != command.expected_resource_version or row.phase == "ENDED":
                 raise _error("PRECONDITION_FAILED")
+            self._close_window(self._window(session, row, lock=True), "USER_ENDED")
             row.phase, row.resource_version = "STOPPING", row.resource_version + 1
             row.ended_reason = row.ended_reason or "USER_ENDED"
             return self._record(
@@ -747,28 +1088,98 @@ class KakaoManualService:
         """Deny expired/revoked access first; coordinator performs OS teardown afterward."""
         with self._sessions() as session, session.begin():
             row, _, binding = self._locked(session, lease_id)
+            window = self._window(session, row, lock=True)
+            retained: bool = window is not None and window.phase == "OPEN"
+            invalid_window_reason: EndReason | None = None
+            if window is not None and window.phase in {"STARTING", "OPEN"}:
+                try:
+                    self._window_authority(session, window, binding)
+                except KakaoArchiveError as exc:
+                    invalid_window_reason = (
+                        "SOURCE_REVOKED"
+                        if exc.code == "KAKAO_ARCHIVE_BINDING_RETIRED"
+                        else "SESSION_REVOKED"
+                    )
+                    self._close_window(window, invalid_window_reason)
+                    retained = False
             if row.phase not in {"PREPARING", "ACTIVE"}:
                 return _intent(row)
-            now, reason = self._now(), None
-            try:
-                self._authority(session, row, binding, now)
-            except KakaoArchiveError as exc:
-                reason = (
-                    "SOURCE_REVOKED"
-                    if exc.code == "KAKAO_ARCHIVE_BINDING_RETIRED"
-                    else "SESSION_REVOKED"
-                )
+            now, reason = self._now(), invalid_window_reason
+            if reason is None:
+                try:
+                    self._authority(session, row, binding, now)
+                except KakaoArchiveError as exc:
+                    reason = (
+                        "SOURCE_REVOKED"
+                        if exc.code == "KAKAO_ARCHIVE_BINDING_RETIRED"
+                        else "SESSION_REVOKED"
+                    )
             if reason is None and (
                 now >= row.absolute_expires_at
                 or (row.expires_at is not None and now >= row.expires_at)
             ):
                 reason = "EXPIRED"
             if reason is not None:
+                if not retained or reason not in _DETACH_REASONS:
+                    self._close_window(window, reason)
                 row.phase, row.ended_reason, row.resource_version = (
                     "STOPPING",
                     reason,
                     row.resource_version + 1,
                 )
+            return _intent(row)
+
+    @staticmethod
+    def _may_detach(row: Lease, profile: Profile, window: Window | None) -> bool:
+        return (
+            window is not None
+            and window.phase == "OPEN"
+            and profile.mode == "MANUAL"
+            and row.phase == "STOPPING"
+            and row.ended_reason in _DETACH_REASONS
+        )
+
+    def keeps_browser_after_viewer(self, lease_id: str) -> bool:
+        """Fixed-profile coordinator decision, not permission to view a retained browser."""
+        with self._sessions() as session, session.begin():
+            row, profile, _ = self._locked(session, lease_id)
+            return self._may_detach(row, profile, self._window(session, row))
+
+    def parked_browser_must_close(self, lease_id: str) -> bool:
+        with self._sessions() as session, session.begin():
+            row, _, _ = self._locked(session, lease_id)
+            window = self._window(session, row)
+            return row.phase == "ENDED" and window is not None and window.phase == "CLOSING"
+
+    def accept_viewer_detached(
+        self, lease_id: str, *, observe_detached: RuntimeObserver
+    ) -> KakaoManualIntent:
+        with self._sessions() as session, session.begin():
+            row, profile, binding = self._locked(session, lease_id)
+            window = self._window(session, row, lock=True)
+            if window is None or not self._may_detach(row, profile, window):
+                raise _error("PRECONDITION_FAILED")
+            self._window_authority(session, window, binding)
+            before, window_version = _intent(row), window.resource_version
+        observed = observe_detached(before)
+        with self._sessions() as session, session.begin():
+            row, profile, binding = self._locked(session, lease_id)
+            window = self._window(session, row, lock=True)
+            if (
+                window is None
+                or not self._may_detach(row, profile, window)
+                or row.resource_version != before.resource_version
+                or window.resource_version != window_version
+            ):
+                raise _error("PRECONDITION_FAILED")
+            self._window_authority(session, window, binding)
+            now = self._now()
+            self._observation(row, observed, now, gateway=False)
+            self._window_process(window, observed)
+            row.phase, row.closed_at = "ENDED", now
+            row.resource_version += 1
+            # The current lease stays as the protected parked pointer and the browser fence
+            # stays occupied. The next admitted viewer replaces only this pointer and epoch.
             return _intent(row)
 
     def fail_session(
@@ -787,6 +1198,7 @@ class KakaoManualService:
             row, profile, _ = self._locked(session, lease_id)
             if row.resource_version != expected_resource_version:
                 raise _error("PRECONDITION_FAILED")
+            self._close_window(self._window(session, row, lock=True), "RUNTIME_FAILED")
             row.phase, row.last_error, row.ended_reason = (
                 "ERROR",
                 row.last_error or error,
@@ -799,16 +1211,26 @@ class KakaoManualService:
     def accept_closed(
         self, lease_id: str, *, observe_stopped: ClosureObserver
     ) -> KakaoManualIntent:
-        before = self.get_intent(lease_id, require_live=False)
+        with self._sessions() as session, session.begin():
+            row, _, _ = self._locked(session, lease_id)
+            window = self._window(session, row, lock=True)
+            if window is not None and window.phase != "CLOSING":
+                raise _error("PRECONDITION_FAILED")
+            if row.phase not in {"STOPPING", "ERROR"} and not (
+                row.phase == "ENDED" and window is not None
+            ):
+                raise _error("PRECONDITION_FAILED")
+            before = _intent(row)
+            window_version = window.resource_version if window is not None else None
         observed = observe_stopped(before)
         with self._sessions() as session, session.begin():
             row, profile, _ = self._locked(session, lease_id)
             now = self._now()
             self._fresh(observed.observed_at, now)
-            if row.resource_version != before.resource_version or row.phase not in {
-                "STOPPING",
-                "ERROR",
-            }:
+            window = self._window(session, row, lock=True)
+            if row.resource_version != before.resource_version or (
+                window is not None and window.resource_version != window_version
+            ):
                 raise _error("PRECONDITION_FAILED")
             if any(
                 getattr(row, name) != getattr(observed, name)
@@ -836,9 +1258,16 @@ class KakaoManualService:
                 raise _error("REMOTE_OBSERVATION_MISMATCH")
             if observed.kind == "PRE_READY_FAILED" and row.browser_invocation_id is not None:
                 raise _error("REMOTE_OBSERVATION_MISMATCH")
-            if observed.kind == "REBOOT_UNCLEAN":
+            if observed.kind == "REBOOT_UNCLEAN" and row.phase != "ENDED":
                 row.last_error = row.last_error or "REBOOT_UNCLEAN"
-            row.phase, row.closed_at, row.resource_version = "ENDED", now, row.resource_version + 1
+            if window is not None:
+                if window.phase != "CLOSING":
+                    raise _error("PRECONDITION_FAILED")
+                window.phase, window.closed_at = "CLOSED", now
+                window.resource_version += 1
+            if row.phase != "ENDED":
+                row.phase, row.closed_at = "ENDED", now
+                row.resource_version += 1
             profile.mode, profile.current_lease_id = "STOPPED", None
             profile.resource_version += 1
             return _intent(row)

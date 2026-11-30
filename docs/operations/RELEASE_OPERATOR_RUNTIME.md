@@ -1,5 +1,16 @@
 # Protected release-operator adapter
 
+## 2026-11-30 Kakao retained manual window / source 0112
+
+Context/admission 1.37 selects the same four-wheel closure at `20261130_0112`.
+The protected upgrade accepts the recorded 0105 predecessor through 0106–0112;
+at 0112 an upgrade replay is read-only. Older callbacks and contexts retain
+their exact pins. DDL/role reconciliation and matching Catalog, API and Web packages
+precede activation of `EOM_KAKAO_MANUAL_WINDOW_RETENTION=ENABLED`. This switch does not
+enable whole-channel collection. Keep existing INDEX/QUERY and worker packages pinned.
+Once retained-window history exists, 0112 refuses downgrade; deactivate new window
+creation and use schema-compatible recovery, without removing historical leases or windows.
+
 ## 2026-11-29 Kakao periodic inspection and recovery successor / source 0111
 
 Context/admission 1.36 extends the existing four-wheel closure. Its sole upgrade

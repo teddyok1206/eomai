@@ -6,11 +6,16 @@ from typing import Annotated
 
 from eom_api_contracts import SingleResponse
 from eom_api_contracts.kakao_manual import (
+    AttachManualWindow,
+    EndManualWindow,
     KakaoManualEnd,
     KakaoManualMutation,
     KakaoManualRenew,
     KakaoManualSession,
     KakaoManualStart,
+    KakaoManualWindowAttached,
+    KakaoManualWindowStatus,
+    ReadManualWindow,
 )
 from eom_kakao_archive_contracts.supervised_room import SupervisedOperationId, SupervisedRoomId
 from eom_kakao_archive_contracts.supervised_view import (
@@ -30,6 +35,8 @@ from eom_api.services.catalog_application_client import CatalogApplicationClient
 
 router = APIRouter(prefix="/kakao-archive/manual-sessions", tags=["kakao-archive"])
 LeaseId = Annotated[str, Path(pattern=r"^kakaoremotelease_[0-9a-f]{32}$")]
+BindingId = Annotated[str, Query(pattern=r"^kakaobinding_[0-9a-f]{32}$")]
+WindowIdQuery = Annotated[str | None, Query(pattern=r"^kakaobrowserrun_[0-9a-f]{32}$")]
 Command = Annotated[KakaoManualRenew | KakaoManualEnd, Field(discriminator="action")]
 RoomCommand = Annotated[StartSupervisedRoom | StopSupervisedRoom, Field(discriminator="action")]
 REMOTE = require_permission(PermissionKey.KAKAO_ARCHIVE_REMOTE, admin_only=True)
@@ -97,6 +104,79 @@ def start_session(
             body, actor=request.state.request_context.actor(), idempotency_key=idempotency_key
         )
     _headers(response, result.session)
+    return one(request, result)
+
+
+@router.get(
+    "/window",
+    operation_id="kakao_manual_window_read",
+    response_model=SingleResponse[KakaoManualWindowStatus],
+    dependencies=[Depends(REMOTE)],
+)
+def read_window(
+    request: Request,
+    response: Response,
+    authentication: Auth,
+    source_binding_id: BindingId,
+    window_run_id: WindowIdQuery = None,
+) -> SingleResponse[KakaoManualWindowStatus]:
+    with _boundary():
+        result = request.app.state.services.catalog_application.kakao_manual_window(
+            ReadManualWindow(source_binding_id=source_binding_id, window_run_id=window_run_id),
+            actor=request.state.request_context.actor(),
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return one(request, result)
+
+
+@router.post(
+    "/window/attach",
+    operation_id="kakao_manual_window_attach",
+    status_code=202,
+    response_model=SingleResponse[KakaoManualWindowAttached],
+    dependencies=[Depends(REMOTE)],
+)
+def attach_window(
+    request: Request,
+    response: Response,
+    body: AttachManualWindow,
+    authentication: Auth,
+    idempotency_key: IdempotencyKey,
+) -> SingleResponse[KakaoManualWindowAttached]:
+    with _boundary():
+        result = request.app.state.services.catalog_application.kakao_manual_window(
+            body,
+            actor=request.state.request_context.actor(),
+            idempotency_key=idempotency_key,
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return one(request, result)
+
+
+@router.post(
+    "/window/end",
+    operation_id="kakao_manual_window_end",
+    status_code=202,
+    response_model=SingleResponse[KakaoManualWindowStatus],
+    dependencies=[Depends(REMOTE)],
+)
+def end_window(
+    request: Request,
+    response: Response,
+    body: EndManualWindow,
+    authentication: Auth,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+) -> SingleResponse[KakaoManualWindowStatus]:
+    if if_match != etag(body.expected_resource_version):
+        raise ApiError(
+            412, "API_PRECONDITION_FAILED", "Precondition failed", "The window ETag must match."
+        )
+    with _boundary():
+        result = request.app.state.services.catalog_application.kakao_manual_window(
+            body,
+            actor=request.state.request_context.actor(),
+        )
+    response.headers["Cache-Control"] = "no-store"
     return one(request, result)
 
 

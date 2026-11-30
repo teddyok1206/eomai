@@ -11,14 +11,57 @@ from eom_catalog_contracts.kakao_manual import (
 )
 from eom_catalog_contracts.kakao_manual_rpc import (
     CommandKakaoManualRequest,
+    KakaoManualWindowRequest,
     ReadKakaoManualRequest,
     StartKakaoManualRequest,
     parse_kakao_manual_reply,
 )
+from eom_catalog_contracts.kakao_manual_window import (
+    AttachManualWindow,
+    EndManualWindow,
+    KakaoManualWindowStatus,
+    ReadManualWindow,
+)
 from eom_catalog_service.kakao_manual_dispatch import KakaoManualApplication, dispatch_kakao_manual
 from eom_catalog_service.kakao_manual_service import KakaoManualService
 
-from tests.unit.kakao_manual_fixtures import IDENTITY, KEY, LEASE, session, start
+from tests.unit.kakao_manual_fixtures import BINDING, IDENTITY, KEY, LEASE, WINDOW, session, start
+
+
+@pytest.mark.parametrize("action", ["READ", "ATTACH", "END"])
+def test_exact_window_rpc_has_no_caller_supplied_runtime_or_reused_viewer_authority(action):
+    owner = Mock(spec=KakaoManualService)
+    observer = Mock()
+    application = KakaoManualApplication(owner, Mock(), Mock(), observe_detached=observer)
+    fields = {"source_binding_id": BINDING, "window_run_id": WINDOW}
+    command = (
+        ReadManualWindow(**fields)
+        if action == "READ"
+        else AttachManualWindow(**fields)
+        if action == "ATTACH"
+        else EndManualWindow(**fields, expected_resource_version=2)
+    )
+    owner.read_window.return_value = KakaoManualWindowStatus(
+        **fields, resource_version=2, phase="OPEN", viewer_state="DETACHED"
+    )
+    owner.end_window.return_value = KakaoManualWindowStatus(
+        **fields, resource_version=3, phase="CLOSING"
+    )
+    owner.start_session.return_value = KakaoManualMutation(session=session(), replayed=False)
+    request = KakaoManualWindowRequest(
+        **IDENTITY, command=command, idempotency_key=KEY if action == "ATTACH" else None
+    ).model_dump(mode="json")
+    reply = parse_kakao_manual_reply(json.loads(dispatch_kakao_manual(application, request)))
+    assert reply.status == "OK" and reply.result.window_run_id == WINDOW
+    if action == "ATTACH":
+        assert owner.start_session.call_args.kwargs["observe_detached"] is observer
+        assert owner.start_session.call_args.args[1] == command
+    owner.reset_mock()
+    wrong_key = None if action == "ATTACH" else KEY
+    for invalid in (request | {"idempotency_key": wrong_key}, request | {"boot_id": "untrusted"}):
+        reply = json.loads(dispatch_kakao_manual(application, invalid))
+        assert reply["error_code"] == "KAKAO_ARCHIVE_REQUEST_INVALID"
+    assert not owner.mock_calls
 
 
 @pytest.mark.parametrize("action", ["start", "renew", "end", "read", "authorize"])

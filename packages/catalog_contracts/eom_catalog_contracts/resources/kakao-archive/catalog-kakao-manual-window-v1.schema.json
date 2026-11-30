@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/kakao-archive/catalog-kakao-manual-window-v1/1.0",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "actor_id",
+        "session_id",
+        "request_id",
+        "authentication_time",
+        "idempotency_key",
+        "command"
+      ],
+      "properties": {
+        "operation": {
+          "const": "KAKAO_MANUAL_WINDOW"
+        },
+        "actor_id": {
+          "type": "string",
+          "pattern": "^operator_[0-9a-f]{32}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^apisession_[0-9a-f]{32}$"
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]+$"
+        },
+        "authentication_time": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "(?:Z|\\+00:00)$"
+        },
+        "idempotency_key": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[!-~]{16,128}$"
+            }
+          ]
+        },
+        "command": {
+          "oneOf": [
+            {
+              "$ref": "eom://schemas/kakao-archive/manual-window-v1/1.0#/$defs/Read"
+            },
+            {
+              "$ref": "eom://schemas/kakao-archive/manual-window-v1/1.0#/$defs/Attach"
+            },
+            {
+              "$ref": "eom://schemas/kakao-archive/manual-window-v1/1.0#/$defs/End"
+            }
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "command": {
+            "properties": {
+              "action": {
+                "const": "ATTACH"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "idempotency_key": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "request_id",
+        "status",
+        "result",
+        "error_code"
+      ],
+      "properties": {
+        "operation": {
+          "const": "KAKAO_MANUAL_WINDOW"
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]+$"
+        },
+        "status": {
+          "const": "OK"
+        },
+        "result": {
+          "oneOf": [
+            {
+              "$ref": "eom://schemas/kakao-archive/manual-window-v1/1.0#/$defs/Status"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "window_run_id",
+                "mutation"
+              ],
+              "properties": {
+                "window_run_id": {
+                  "$ref": "eom://schemas/kakao-archive/manual-window-v1/1.0#/$defs/WindowId"
+                },
+                "mutation": {
+                  "$ref": "eom://schemas/kakao-archive/manual-session-v1/1.0#/$defs/Mutation"
+                }
+              }
+            }
+          ]
+        },
+        "error_code": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "request_id",
+        "status",
+        "result",
+        "error_code"
+      ],
+      "properties": {
+        "operation": {
+          "const": "KAKAO_MANUAL_WINDOW"
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]+$"
+        },
+        "status": {
+          "const": "ERROR"
+        },
+        "result": {
+          "type": "null"
+        },
+        "error_code": {
+          "enum": [
+            "KAKAO_ARCHIVE_REQUEST_INVALID",
+            "KAKAO_ARCHIVE_PERMISSION_DENIED",
+            "KAKAO_ARCHIVE_RESOURCE_NOT_FOUND",
+            "KAKAO_ARCHIVE_IDEMPOTENCY_CONFLICT",
+            "KAKAO_ARCHIVE_PRECONDITION_FAILED",
+            "KAKAO_ARCHIVE_BINDING_RETIRED",
+            "KAKAO_ARCHIVE_RESULT_INVALID",
+            "KAKAO_ARCHIVE_RESULT_TOO_LARGE",
+            "KAKAO_ARCHIVE_STORED_MANUAL_SESSION_INVALID",
+            "KAKAO_ARCHIVE_REMOTE_NOT_READY",
+            "KAKAO_ARCHIVE_REMOTE_PROFILE_UNAVAILABLE",
+            "KAKAO_ARCHIVE_REMOTE_PROFILE_UNASSIGNED",
+            "KAKAO_ARCHIVE_REMOTE_PROFILE_BUSY",
+            "KAKAO_ARCHIVE_REMOTE_OBSERVATION_STALE",
+            "KAKAO_ARCHIVE_REMOTE_OBSERVATION_MISMATCH",
+            "KAKAO_ARCHIVE_REMOTE_RUNTIME_UNAVAILABLE",
+            "KAKAO_ARCHIVE_REMOTE_FENCE_STALE",
+            "KAKAO_ARCHIVE_REMOTE_LEASE_EXPIRED",
+            "KAKAO_ARCHIVE_REMOTE_STOP_UNCONFIRMED",
+            "CATALOG_APPLICATION_UNAVAILABLE",
+            "CATALOG_APPLICATION_INTERNAL_ERROR"
+          ]
+        }
+      }
+    }
+  ]
+}

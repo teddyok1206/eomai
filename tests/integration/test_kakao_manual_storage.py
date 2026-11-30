@@ -21,11 +21,17 @@ from eom_catalog_contracts.kakao_manual import (
     KakaoManualRuntimeObservation,
     KakaoManualStart,
 )
+from eom_catalog_contracts.kakao_manual_window import (
+    AttachManualWindow,
+    EndManualWindow,
+    ReadManualWindow,
+)
 from eom_catalog_service.kakao_archive_authorization import KakaoArchiveError
 from eom_catalog_service.kakao_archive_service import KakaoArchiveService
 from eom_catalog_service.kakao_manual_capture_access import authorize_owned_manual_capture_run
 from eom_catalog_service.kakao_manual_models import (
     KakaoManualSessionRecord,
+    KakaoManualWindowRecord,
     KakaoProfileRuntimeRecord,
     KakaoRemoteCommandRecord,
 )
@@ -134,12 +140,27 @@ class Harness:
             | changes
         )
 
-    def start(self, *, key: str | None = None):
+    def start(
+        self,
+        *,
+        key: str | None = None,
+        actor: ActorContext | None = None,
+        attach_to: str | None = None,
+    ):
         return self.service.start_session(
-            self.actor,
-            KakaoManualStart(source_binding_id=self.binding),
+            actor or self.actor,
+            KakaoManualStart(source_binding_id=self.binding)
+            if attach_to is None
+            else (AttachManualWindow(source_binding_id=self.binding, window_run_id=attach_to)),
             idempotency_key=key or "manual-start-" + uuid4().hex,
-            observe_profile=self.profile_proof,
+            observe_profile=(
+                (lambda: pytest.fail("reattachment used fresh profile proof"))
+                if attach_to is not None
+                else self.profile_proof
+            ),
+            observe_detached=(lambda i: self.observe(i, gateway=False))
+            if attach_to is not None
+            else None,
         )
 
     def observe(self, item: KakaoManualIntent, *, gateway: bool, **changes: object):
@@ -211,7 +232,8 @@ def h(creative_engine: Engine):
         with creative_engine.begin() as connection:
             connection.execute(
                 text(
-                    "TRUNCATE kakao_remote_commands, kakao_manual_sessions, kakao_profile_runtime, "
+                    "TRUNCATE kakao_remote_commands, kakao_manual_sessions, kakao_manual_windows, "
+                    "kakao_profile_runtime, "
                     "kakao_collection_browsers, kakao_collection_runs, kakao_collection_tasks, "
                     "kakao_collection_attempts, kakao_periodic_room_runs, kakao_periodic_windows, "
                     "kakao_periodic_resumes, kakao_roster_schedule_resumes"
@@ -235,6 +257,179 @@ def h(creative_engine: Engine):
         yield item
     finally:
         clear()
+
+
+@pytest.fixture
+def persistent(h: Harness):
+    h.service = KakaoManualService(
+        h.engine, profile_id=h.profile, clock=lambda: h.now, keep_browser_open=True
+    )
+    return h
+
+
+@pytest.mark.parametrize("elapsed", [timedelta(seconds=31), timedelta(minutes=21)])
+def test_only_viewer_expires_and_reattaches_to_pinned_browser(
+    persistent: Harness, elapsed: timedelta
+) -> None:
+    h = persistent
+    first = h.ready()
+    h.now += elapsed
+    assert not h.service.get_session(h.actor, first.lease_id).ready
+    expiring = h.service.reconcile_authority(first.lease_id)
+    assert expiring.phase == "STOPPING" and expiring.ended_reason == "EXPIRED"
+    assert h.service.keeps_browser_after_viewer(first.lease_id)
+    with pytest.raises(KakaoArchiveError, match="PRECONDITION_FAILED"):
+        h.service.accept_closed(
+            first.lease_id, observe_stopped=lambda _: pytest.fail("window would be killed")
+        )
+    with pytest.raises(KakaoArchiveError, match="OBSERVATION_MISMATCH"):
+        h.service.accept_viewer_detached(
+            first.lease_id, observe_detached=lambda i: h.observe(i, gateway=False, main_pid=101)
+        )
+    detached = h.service.accept_viewer_detached(
+        first.lease_id, observe_detached=lambda i: h.observe(i, gateway=False)
+    )
+    assert detached.phase == "ENDED" and detached.ended_reason == "EXPIRED"
+    with Session(h.engine) as session:
+        window = session.get(KakaoManualWindowRecord, first.browser_run_id)
+        profile = session.get(KakaoProfileRuntimeRecord, "primary")
+        assert window is not None and window.phase == "OPEN" and window.browser_pid == 100
+        assert profile is not None and profile.mode == "MANUAL"
+        assert profile.current_lease_id == first.lease_id
+    second_actor = _second_identity_session(h)
+    with pytest.raises(KakaoArchiveError, match="RESOURCE_NOT_FOUND"):
+        h.service.get_session(second_actor, first.lease_id)
+    key = "reattach-viewer-" + uuid4().hex
+    parked = h.service.read_window(second_actor, ReadManualWindow(source_binding_id=h.binding))
+    assert parked.phase == "OPEN" and parked.viewer_state == "DETACHED" and parked.session is None
+    new = h.start(key=key, actor=second_actor, attach_to=first.browser_run_id).session
+    current = h.service.get_intent(new.lease_id)
+    assert current.lease_id != first.lease_id and current.gateway_epoch == first.gateway_epoch + 1
+    assert current.browser_run_id == first.browser_run_id
+    assert (
+        current.fence_epoch == first.fence_epoch and current.command_sha256 == first.command_sha256
+    )
+    assert h.start(key=key, actor=second_actor, attach_to=first.browser_run_id).replayed
+    assert (
+        h.service.get_gateway_predecessor(
+            current,
+            lease_id=first.lease_id,
+            fence_epoch=first.fence_epoch,
+            gateway_epoch=first.gateway_epoch,
+        )
+        == detached
+    )
+    with pytest.raises(KakaoArchiveError, match="FENCE_STALE"):
+        h.service.get_gateway_predecessor(
+            current,
+            lease_id=first.lease_id,
+            fence_epoch=first.fence_epoch,
+            gateway_epoch=first.gateway_epoch + 1,
+        )
+    h.service.prepare_gateway(new.lease_id, observe_browser=lambda i: h.observe(i, gateway=False))
+    second = h.service.accept_ready(
+        new.lease_id,
+        observe_runtime=lambda i: h.observe(i, gateway=True, gateway_invocation_id="c" * 32),
+    )
+    assert second.browser is not None and first.browser is not None
+    assert second.browser.invocation_id == first.browser.invocation_id
+    assert second.browser.gateway_invocation_id != first.browser.gateway_invocation_id
+    assert h.service.get_session(h.actor, first.lease_id).ended_reason == "EXPIRED"
+    other_viewer = h.service.read_window(h.actor, ReadManualWindow(source_binding_id=h.binding))
+    assert other_viewer.viewer_state == "ATTACHED" and other_viewer.session is None
+    my_viewer = h.service.read_window(second_actor, ReadManualWindow(source_binding_id=h.binding))
+    assert my_viewer.session is not None and my_viewer.session.lease_id == second.lease_id
+    h.service.end_session(
+        second_actor,
+        second.lease_id,
+        KakaoManualEnd(expected_resource_version=second.resource_version),
+        idempotency_key="end-retained-window-" + uuid4().hex,
+    )
+    assert not h.service.keeps_browser_after_viewer(second.lease_id)
+    assert h.service.accept_closed(second.lease_id, observe_stopped=h.close).phase == "ENDED"
+    with Session(h.engine) as session:
+        window = session.get(KakaoManualWindowRecord, first.browser_run_id)
+        assert (
+            window is not None and window.phase == "CLOSED" and window.ended_reason == "USER_ENDED"
+        )
+    with pytest.raises(KakaoArchiveError, match="FENCE_STALE"):
+        h.start(actor=second_actor, attach_to=first.browser_run_id)
+
+
+def test_explicit_end_after_studio_session_expiry_wins_during_reattach(persistent: Harness) -> None:
+    h = persistent
+    first = h.ready()
+    h.now += timedelta(seconds=1)
+    with Session(h.engine) as session, session.begin():
+        session.execute(
+            update(ApiSessionRecord)
+            .where(ApiSessionRecord.api_session_id == h.actor.session_id)
+            .values(revoked_at=h.now)
+        )
+    stopping = h.service.reconcile_authority(first.lease_id)
+    assert stopping.ended_reason == "SESSION_REVOKED"
+    parked = h.service.accept_viewer_detached(
+        first.lease_id, observe_detached=lambda i: h.observe(i, gateway=False)
+    )
+    actor = _second_identity_session(h)
+    status = h.service.read_window(actor, ReadManualWindow(source_binding_id=h.binding))
+    assert status.resource_version is not None
+    close = EndManualWindow(
+        source_binding_id=h.binding,
+        window_run_id=first.browser_run_id,
+        expected_resource_version=status.resource_version,
+    )
+
+    def observe(i):
+        assert h.service.end_window(actor, close).phase == "CLOSING"
+        return h.observe(i, gateway=False)
+
+    with pytest.raises(KakaoArchiveError, match="PRECONDITION_FAILED"):
+        h.service.start_session(
+            actor,
+            AttachManualWindow(source_binding_id=h.binding, window_run_id=first.browser_run_id),
+            idempotency_key="start-racing-end-" + uuid4().hex,
+            observe_profile=lambda: pytest.fail("no fresh start"),
+            observe_detached=observe,
+        )
+    assert h.service.parked_browser_must_close(first.lease_id)
+    assert h.service.accept_closed(first.lease_id, observe_stopped=h.close) == parked
+    assert h.service.end_window(actor, close).phase == "CLOSED"
+    assert h.service.get_current_intent() is None
+
+
+def test_parked_browser_closes_if_source_retires_without_rewriting_viewer(
+    persistent: Harness,
+) -> None:
+    h = persistent
+    first = h.ready()
+    h.now += timedelta(seconds=31)
+    h.service.reconcile_authority(first.lease_id)
+    detached = h.service.accept_viewer_detached(
+        first.lease_id, observe_detached=lambda i: h.observe(i, gateway=False)
+    )
+    archive = KakaoArchiveService(h.engine)
+    binding = archive.get_binding(h.actor, h.binding)
+    archive.command_binding(
+        h.actor,
+        h.binding,
+        KakaoBindingRetire(
+            expected_resource_version=binding.resource_version,
+            parent_policy_revision_id=binding.policy_revision.policy_revision_id,
+        ),
+        idempotency_key="retire-parked-window-" + uuid4().hex,
+    )
+    assert h.service.reconcile_authority(first.lease_id) == detached
+    assert h.service.parked_browser_must_close(first.lease_id)
+    assert h.service.accept_closed(first.lease_id, observe_stopped=h.close) == detached
+    assert h.service.get_current_intent() is None
+    with Session(h.engine) as session:
+        window = session.get(KakaoManualWindowRecord, first.browser_run_id)
+        assert (
+            window is not None
+            and window.phase == "CLOSED"
+            and window.ended_reason == "SOURCE_REVOKED"
+        )
 
 
 def test_draft_start_is_not_ready_or_channel_verification_and_replays_without_observation(
@@ -628,8 +823,7 @@ def test_expired_http_session_cannot_start_or_run_observer(h: Harness) -> None:
         )
 
 
-def test_same_owner_other_identity_session_cannot_replay_lease(h: Harness) -> None:
-    first = h.start(key="manual-start-identity-session")
+def _second_identity_session(h: Harness) -> ActorContext:
     with Session(h.engine) as session, session.begin():
         old = session.get(ApiSessionRecord, h.actor.session_id)
         assert old is not None
@@ -647,7 +841,12 @@ def test_same_owner_other_identity_session_cannot_replay_lease(h: Harness) -> No
                 idle_expires_at=h.now + timedelta(hours=1),
             )
         )
-    other_session = h.actor.model_copy(update={"session_id": new_id})
+    return h.actor.model_copy(update={"session_id": new_id})
+
+
+def test_same_owner_other_identity_session_cannot_replay_lease(h: Harness) -> None:
+    first = h.start(key="manual-start-identity-session")
+    other_session = _second_identity_session(h)
     with pytest.raises(KakaoArchiveError, match="RESOURCE_NOT_FOUND"):
         h.service.get_session(other_session, first.session.lease_id)
     with pytest.raises(KakaoArchiveError, match="RESOURCE_NOT_FOUND"):
