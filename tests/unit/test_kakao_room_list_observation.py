@@ -29,6 +29,14 @@ CLUES = {
     "list_announcement_marked": False,
     "advertised_rows": None,
 }
+PROBE_VIEW = {"window": WINDOW, "clues": CLUES, "layout": "FIXED_MARKER"}
+STRUCTURE = {
+    "reason": "NO_KNOWN_ROWS",
+    "visible_tab": True,
+    "iframe_present": False,
+    "keyed_button_present": False,
+    "row_markers": 0,
+}
 
 
 class FixturePage:
@@ -108,7 +116,7 @@ def test_window_is_not_an_assertion_of_terminal_or_complete_scope():
     ],
 )
 def test_diagnostic_only_accepts_known_controls_and_consistent_numeric_clues(clues):
-    page = FixturePage(result={"window": WINDOW, "clues": clues})
+    page = FixturePage(result=PROBE_VIEW | {"clues": clues})
     with pytest.raises(BrowserRuntimeError, match=r"^KAKAO_ROSTER_WINDOW_INVALID$"):
         asyncio.run(observe_room_list_for_probe(page, channel_path=CHANNEL))
 
@@ -119,12 +127,28 @@ def test_diagnostic_uses_exact_route_and_rejects_navigation_race():
         asyncio.run(observe_room_list_for_probe(page, channel_path=CHANNEL))
     assert page.reads == 0
 
-    moved = FixturePage(
-        result={"window": WINDOW, "clues": CLUES}, move_to=ORIGIN + CHANNEL + "?x=1"
-    )
+    moved = FixturePage(result=PROBE_VIEW, move_to=ORIGIN + CHANNEL + "?x=1")
     with pytest.raises(BrowserRuntimeError, match=r"^KAKAO_ROSTER_WINDOW_CONTEXT$"):
         asyncio.run(observe_room_list_for_probe(moved, channel_path=CHANNEL))
     assert moved.reads == 1
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        STRUCTURE | {"row_markers": 1},
+        STRUCTURE | {"reason": "SPLIT_ROW_PARENTS", "row_markers": 0},
+        STRUCTURE | {"reason": "BACKGROUND_TAB", "row_markers": 1, "visible_tab": True},
+        STRUCTURE | {"reason": "PRIVATE"},
+        STRUCTURE | {"raw_dom": "PRIVATE"},
+        STRUCTURE | {"keyed_button_present": 0},
+        PROBE_VIEW | {"layout": "UNKNOWN"},
+        PROBE_VIEW | {"layout": "IDENTITY_LIST_CANDIDATE", "window": WINDOW | {"room_keys": []}},
+    ],
+)
+def test_diagnostic_rejects_unknown_or_inconsistent_candidate_shape(result):
+    with pytest.raises(BrowserRuntimeError, match=r"^KAKAO_ROSTER_WINDOW_INVALID$"):
+        asyncio.run(observe_room_list_for_probe(FixturePage(result=result), channel_path=CHANNEL))
 
 
 @pytest.mark.parametrize("issue", tuple(RoomListLayoutIssue))
@@ -218,7 +242,7 @@ async def run():
         assert initial.room_keys == ('alpha', 'beta')
         assert initial.scroll.top == 0 and initial.scroll.viewport_height == 60
         diagnostic = await observe_room_list_for_probe(page, channel_path=path)
-        assert diagnostic.window == initial
+        assert diagnostic.window == initial and diagnostic.layout == 'FIXED_MARKER'
         clues = diagnostic.clues.model_dump(mode='json')
         assert clues == {
             'visible_controls': ['ASSIGNEE', 'COMPLETED', 'IN_PROGRESS', 'NEXT_PAGE'],
@@ -314,8 +338,8 @@ async def run():
         before = await observe_room_list(page, channel_path=path)
         cases = {
             'POPUP_MARKER_RENDERED': '<div class=chat_popup>PRIVATE_CHAT</div>' + valid,
-            'LIST_MARKER_MISSING': valid.replace('list_chat', 'unverified_list'),
-            'LIST_MARKER_NOT_RENDERED': '<div aria-hidden=true>' + valid + '</div>',
+            'LIST_MARKER_NOT_RENDERED': '<div aria-hidden=true>' + valid + '</div>' +
+                valid.replace('list_chat', 'unverified_list').replace('id=viewport', ''),
             'LIST_MARKER_MULTIPLE_RENDERED': valid + valid.replace('id=viewport', ''),
             'SCROLL_VIEWPORT_UNAVAILABLE': valid.replace('height:60px', 'height:0px'),
         }
@@ -333,6 +357,84 @@ async def run():
             assert await page.evaluate('window.effects') == 0
             assert await page.locator('#viewport').evaluate('node => node.scrollTop') == 0
             assert page.url == url
+        await browser.close()
+
+asyncio.run(run())
+''')
+
+
+def test_isolated_chromium_reads_only_a_structurally_confirmed_unmarked_list():
+    _assert_isolated_chromium('''
+import asyncio
+from playwright.async_api import async_playwright
+from eom_kakao_archive_collector.profile import BrowserRuntimeError
+from eom_kakao_archive_collector.room_list_observation import (
+    RoomListProbeStructure, RoomListProbeView, observe_room_list, observe_room_list_for_probe,
+    scroll_room_list,
+)
+
+async def rejects(operation):
+    try:
+        await operation
+    except BrowserRuntimeError as error:
+        assert error.code == 'KAKAO_ROSTER_WINDOW_LAYOUT', error.code
+    else:
+        raise AssertionError('unverified list became an ordinary collection target')
+
+async def run():
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(headless=True, channel='chromium')
+        page = await browser.new_page()
+        path = '/space/fixture/channel/fixture/chats'
+        url = 'https://business.kakao.com' + path
+        def row(key):
+            return (f'<li data-chat-id={key}><button type=button data-chat-id={key}>'
+                    f'PRIVATE_{key}</button></li>')
+        def wrapped(rows):
+            return (f'<div id=viewport style="height:60px;overflow:auto">'
+                    f'<ul class=unexpected style="height:120px">{rows}</ul></div>')
+        valid = wrapped(row('r1') + row('r2'))
+
+        async def fixture(route):
+            if route.request.url == url:
+                await route.fulfill(content_type='text/html; charset=utf-8', body=valid)
+            else:
+                await route.abort()
+
+        await page.route('**/*', fixture)
+        await page.goto(url, wait_until='domcontentloaded')
+        await page.evaluate("""() => {
+            window.effects = 0;
+            for (const event of ['click','submit','keydown','scroll'])
+                document.addEventListener(event, () => window.effects++, true);
+        }""")
+        positive = await observe_room_list_for_probe(page, channel_path=path)
+        assert isinstance(positive, RoomListProbeView), positive
+        assert positive.layout == 'IDENTITY_LIST_CANDIDATE'
+        assert positive.window.room_keys == ('r1', 'r2')
+        assert positive.window.scroll.viewport_height == 60
+        assert 'PRIVATE_' not in positive.model_dump_json()
+        await rejects(observe_room_list(page, channel_path=path))
+        await rejects(scroll_room_list(page, channel_path=path, before=positive.window, top=10))
+        assert await page.evaluate('window.effects') == 0
+        assert await page.locator('#viewport').evaluate('node => node.scrollTop') == 0
+
+        uncertain = (
+            ('NO_KNOWN_ROWS', '<iframe srcdoc=PRIVATE_FRAME></iframe>'
+             '<button data-chat-id=PRIVATE_KEY>PRIVATE_BUTTON</button>', 0),
+            ('SPLIT_ROW_PARENTS', wrapped(row('r1')) + wrapped(row('r2')), 2),
+            ('PARENT_UNCONFIRMED', '<nav>' + valid + '</nav>', 2),
+            ('ROW_IDENTITY_UNCONFIRMED', wrapped(row('duplicate') * 2), 2),
+            ('SCROLL_UNCONFIRMED', valid.replace('height:60px', 'height:0px'), 2),
+        )
+        for reason, html, row_count in uncertain:
+            await page.set_content(html, wait_until='domcontentloaded')
+            shape = await observe_room_list_for_probe(page, channel_path=path)
+            assert isinstance(shape, RoomListProbeStructure), shape
+            assert (shape.reason, shape.row_markers) == (reason, row_count), shape
+            assert 'PRIVATE_' not in shape.model_dump_json()
+            if reason == 'NO_KNOWN_ROWS':
+                assert shape.iframe_present and shape.keyed_button_present
         await browser.close()
 
 asyncio.run(run())

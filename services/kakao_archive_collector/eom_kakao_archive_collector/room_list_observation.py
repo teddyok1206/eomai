@@ -11,7 +11,7 @@ from typing import Annotated, Literal, Protocol, Self
 from eom_kakao_archive_contracts.auto_room_command import ProviderKey
 from eom_kakao_archive_contracts.render import FrozenModel, sha256
 from jsonschema import Draft202012Validator, ValidationError
-from pydantic import Field, model_validator
+from pydantic import Field, TypeAdapter, model_validator
 
 from .manual_observation import PageLocation, download_page_path
 from .profile import BrowserRuntimeError
@@ -41,7 +41,6 @@ class RoomListLayoutIssue(StrEnum):
     """Fixed probe-only reasons, not claims about what a person sees."""
 
     POPUP_MARKER_RENDERED = "POPUP_MARKER_RENDERED"
-    LIST_MARKER_MISSING = "LIST_MARKER_MISSING"
     LIST_MARKER_NOT_RENDERED = "LIST_MARKER_NOT_RENDERED"
     LIST_MARKER_MULTIPLE_RENDERED = "LIST_MARKER_MULTIPLE_RENDERED"
     SCROLL_VIEWPORT_UNAVAILABLE = "SCROLL_VIEWPORT_UNAVAILABLE"
@@ -67,23 +66,46 @@ _LIST_WINDOW = r"""async (request) => {
     return layoutError('POPUP_MARKER_RENDERED');
   const markers = Array.from(document.querySelectorAll('.list_chat'));
   const lists = markers.filter(rendered);
-  if (lists.length === 0)
-    return layoutError(markers.length ? 'LIST_MARKER_NOT_RENDERED' : 'LIST_MARKER_MISSING');
   if (lists.length > 1) return layoutError('LIST_MARKER_MULTIPLE_RENDERED');
-  const list = lists[0];
+  let list = lists[0], candidateRows = null;
+  const visibleTab = document.visibilityState === 'visible';
+  const missingMarker = (reason, rowMarkCount) => ({
+    reason, visible_tab: visibleTab, row_markers: rowMarkCount,
+    iframe_present: Array.from(document.querySelectorAll('iframe')).some(rendered),
+    keyed_button_present: Array.from(document.querySelectorAll('button[data-chat-id]'))
+      .some(rendered),
+  });
+  if (!list) {
+    if (markers.length) return layoutError('LIST_MARKER_NOT_RENDERED');
+    if (!diagnostic) return 'LAYOUT';
+    candidateRows = Array.from(document.querySelectorAll('li[data-chat-id]')).filter(rendered);
+    const count = candidateRows.length;
+    if (count > 512) return 'DOM_LIMIT';
+    if (!count) return missingMarker('NO_KNOWN_ROWS', count);
+    if (!visibleTab) return missingMarker('BACKGROUND_TAB', count);
+    const parent = candidateRows[0].parentElement;
+    if (candidateRows.some(row => row.parentElement !== parent))
+      return missingMarker('SPLIT_ROW_PARENTS', count);
+    const outsideList = 'dialog,[role="dialog"],[role="alertdialog"],nav,[role="navigation"]';
+    if (!parent?.matches('ul,ol,[role="list"]') || !rendered(parent) ||
+        parent.closest(outsideList)) return missingMarker('PARENT_UNCONFIRMED', count);
+    list = parent;
+  }
+  const rowError = () => candidateRows === null ? 'IDENTITY' :
+    missingMarker('ROW_IDENTITY_UNCONFIRMED', candidateRows.length);
   const diagnosticRows = diagnostic ? [] : null;
   const keys = new Set();
-  for (const row of list.querySelectorAll('li[data-chat-id]')) {
+  for (const row of candidateRows ?? list.querySelectorAll('li[data-chat-id]')) {
     if (!rendered(row)) continue;
     if (keys.size >= 512) return 'DOM_LIMIT';
     const key = row.getAttribute('data-chat-id');
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(key) || keys.has(key)) return 'IDENTITY';
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(key) || keys.has(key)) return rowError();
     const buttons = Array.from(row.querySelectorAll(':scope > button[type="button"]'))
       .filter(rendered);
     if (buttons.length !== 1 || buttons[0].getAttribute('data-chat-id') !== key ||
         buttons[0].disabled || buttons[0].form ||
         buttons[0].getAttribute('aria-disabled') === 'true')
-      return 'IDENTITY';
+      return rowError();
     keys.add(key);
     diagnosticRows?.push(row);
   }
@@ -94,7 +116,9 @@ _LIST_WINDOW = r"""async (request) => {
       break;
     }
   }
-  if (!scroller || scroller.clientHeight <= 0) return layoutError('SCROLL_VIEWPORT_UNAVAILABLE');
+  if (!scroller || scroller.clientHeight <= 0)
+    return candidateRows === null ? layoutError('SCROLL_VIEWPORT_UNAVAILABLE') :
+      missingMarker('SCROLL_UNCONFIRMED', candidateRows.length);
   const view = {schema_version: 'kakao-room-list-window/1.0', room_keys: [...keys],
     scroll: {top: Math.max(0, Math.floor(scroller.scrollTop)),
       viewport_height: scroller.clientHeight, content_height: scroller.scrollHeight},
@@ -130,7 +154,7 @@ _LIST_WINDOW = r"""async (request) => {
     const outsideScope = '.list_chat,.chat_popup,li[data-chat-id],dialog,' +
       '[role="dialog"],[role="alertdialog"]';
     for (const node of document.querySelectorAll(controls)) {
-      if (node.closest(outsideScope) || !rendered(node)) continue;
+      if (list.contains(node) || node.closest(outsideScope) || !rendered(node)) continue;
       const label = knownLabel(node);
       if (label === undefined) continue;
       visible.add(label);
@@ -154,7 +178,8 @@ _LIST_WINDOW = r"""async (request) => {
       if (advertised_rows) advertised_rows.last = position;
       else advertised_rows = {first:position,last:position,size};
     }
-    return {window:view, clues:{visible_controls:[...visible].sort(),
+    const layout = candidateRows === null ? 'FIXED_MARKER' : 'IDENTITY_LIST_CANDIDATE';
+    return {window:view, layout, clues:{visible_controls:[...visible].sort(),
       marked_controls:[...marked].sort(), list_announcement_marked, advertised_rows}};
   }
   const {top, viewport_height, content_height} = view.scroll;
@@ -240,16 +265,49 @@ class RoomListClues(FrozenModel):
 
 class RoomListProbeView(FrozenModel):
     window: RoomListWindow
+    layout: Literal["FIXED_MARKER", "IDENTITY_LIST_CANDIDATE"]
     clues: RoomListClues
 
     @model_validator(mode="after")
     def covers_window(self) -> Self:
+        if self.layout == "IDENTITY_LIST_CANDIDATE" and not self.window.room_keys:
+            raise ValueError("KAKAO_ROSTER_WINDOW_INVALID")
         advertised = self.clues.advertised_rows
         if advertised is not None and advertised.last - advertised.first + 1 != len(
             self.window.room_keys
         ):
             raise ValueError("KAKAO_ROSTER_WINDOW_INVALID")
         return self
+
+
+class RoomListProbeStructure(FrozenModel):
+    """Only bounded shape clues when the verified marker and a read candidate are missing."""
+
+    reason: Literal[
+        "NO_KNOWN_ROWS",
+        "BACKGROUND_TAB",
+        "SPLIT_ROW_PARENTS",
+        "PARENT_UNCONFIRMED",
+        "ROW_IDENTITY_UNCONFIRMED",
+        "SCROLL_UNCONFIRMED",
+    ]
+    visible_tab: bool = Field(strict=True)
+    iframe_present: bool = Field(strict=True)
+    keyed_button_present: bool = Field(strict=True)
+    row_markers: int = Field(strict=True, ge=0, le=512)
+
+    @model_validator(mode="after")
+    def matches_reason(self) -> Self:
+        if (self.reason == "NO_KNOWN_ROWS") != (self.row_markers == 0):
+            raise ValueError("KAKAO_ROSTER_WINDOW_INVALID")
+        if self.reason == "BACKGROUND_TAB" and self.visible_tab:
+            raise ValueError("KAKAO_ROSTER_WINDOW_INVALID")
+        return self
+
+
+_PROBE_RESULT: TypeAdapter[RoomListProbeView | RoomListProbeStructure] = TypeAdapter(
+    RoomListProbeView | RoomListProbeStructure
+)
 
 
 async def _evaluate(
@@ -283,10 +341,10 @@ async def observe_room_list(page: RoomListPage, *, channel_path: str) -> RoomLis
 
 async def observe_room_list_for_probe(
     page: RoomListPage, *, channel_path: str
-) -> RoomListProbeView:
+) -> RoomListProbeView | RoomListProbeStructure:
     result = await _evaluate(page, channel_path, {"path": channel_path, "mode": "diagnostic"})
     try:
-        return RoomListProbeView.model_validate(result)
+        return _PROBE_RESULT.validate_python(result)
     except (ValidationError, ValueError):
         raise BrowserRuntimeError("KAKAO_ROSTER_WINDOW_INVALID") from None
 

@@ -21,6 +21,7 @@ from .profile import BrowserRuntimeError, read_protected
 from .room_list_observation import (
     RoomListLayoutIssue,
     RoomListPage,
+    RoomListProbeStructure,
     RoomListProbeView,
     observe_room_list_for_probe,
 )
@@ -37,14 +38,16 @@ _SCHEMAS = {
         "sha256:c46ddcd6d9e27dcba95ea6c5277b72f3d13f0d94a12359bc4e9198df5a8c7353",
     ),
     "sample": (
-        "room-list-probe-sample-v3.schema.json",
-        "sha256:7408200153dc0351f336909b0bde93f98205c14728b00742f16df535a3301314",
+        "room-list-probe-sample-v4.schema.json",
+        "sha256:9b814f1cab64f92c29698db8632d8ef5cdfb108ec12ea9c510d84ff972262d72",
     ),
 }
 _ProbeId = Annotated[str, Field(pattern=r"^kakaorosterprobe_[0-9a-f]{32}$")]
 type _ProbeStatus = (
-    Literal["VIEW", "MULTIPLE_TABS", "NOT_READY", "IDENTITY", "LIMIT"] | RoomListLayoutIssue
+    Literal["VIEW", "MULTIPLE_TABS", "NOT_READY", "IDENTITY", "LIMIT", "LIST_MARKER_MISSING"]
+    | RoomListLayoutIssue
 )
+type _ProbeObservation = RoomListProbeView | RoomListProbeStructure | None
 _OUTCOMES: dict[str, _ProbeStatus] = {
     **{f"KAKAO_ROSTER_WINDOW_{issue}": issue for issue in RoomListLayoutIssue},
     "KAKAO_ROSTER_WINDOW_IDENTITY": "IDENTITY",
@@ -113,7 +116,7 @@ class RoomListTabs(Protocol):
     def pages(self) -> Sequence[RoomListPage]: ...
 
 
-async def _observe(tabs: RoomListTabs, path: str) -> tuple[_ProbeStatus, RoomListProbeView | None]:
+async def _observe(tabs: RoomListTabs, path: str) -> tuple[_ProbeStatus, _ProbeObservation]:
     pages = tabs.pages
     if len(pages) > _MAX_TABS:
         return "LIMIT", None
@@ -121,9 +124,12 @@ async def _observe(tabs: RoomListTabs, path: str) -> tuple[_ProbeStatus, RoomLis
     if len(candidates) != 1:
         return ("MULTIPLE_TABS" if candidates else "NOT_READY"), None
     try:
-        return "VIEW", await observe_room_list_for_probe(candidates[0], channel_path=path)
+        observation = await observe_room_list_for_probe(candidates[0], channel_path=path)
     except BrowserRuntimeError as error:
         return _OUTCOMES.get(error.code, "NOT_READY"), None
+    if isinstance(observation, RoomListProbeStructure):
+        return "LIST_MARKER_MISSING", observation
+    return "VIEW", observation
 
 
 def _sample(
@@ -131,31 +137,35 @@ def _sample(
     ordinal: int,
     at: datetime,
     status: _ProbeStatus,
-    observation: RoomListProbeView | None,
-    previous: RoomListProbeView | None,
+    observation: _ProbeObservation,
+    previous: _ProbeObservation,
 ) -> bytes:
     view = None
-    if observation is not None:
+    if isinstance(observation, RoomListProbeView):
         window = observation.window
         overlap = (
             0
-            if previous is None
+            if not isinstance(previous, RoomListProbeView)
             else len(set(previous.window.room_keys).intersection(window.room_keys))
         )
         view = dict(
             **window.scroll.model_dump(),
+            layout=observation.layout,
             loaded=len(window.room_keys),
             previous_overlap=overlap,
             loading_marked=window.loading_marked,
             clues=observation.clues.model_dump(mode="json"),
         )
     document = dict(
-        schema_version="kakao-room-list-probe-sample/3.0",
+        schema_version="kakao-room-list-probe-sample/4.0",
         probe_id=arm.probe_id,
         ordinal=ordinal,
         observed_at=at.isoformat().replace("+00:00", "Z"),
         status=status,
         view=view,
+        structure=observation.model_dump()
+        if isinstance(observation, RoomListProbeStructure)
+        else None,
     )
     _validator("sample").validate(document)
     return canonical_bytes(document)
@@ -174,7 +184,7 @@ async def probe_room_list(
     if arm is None or not arm.allows(fence, datetime.now(UTC)):
         return
     ordinal = 0
-    latest: tuple[_ProbeStatus, RoomListProbeView | None] | None = None
+    latest: tuple[_ProbeStatus, _ProbeObservation] | None = None
     loop = asyncio.get_running_loop()
     deadline = loop.time() + MAX_PROBE_AGE.total_seconds()
     while (

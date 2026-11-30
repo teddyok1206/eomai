@@ -13,11 +13,19 @@ from eom_kakao_archive_contracts.kakao_remote import ProfileFence
 from eom_kakao_archive_contracts.render import canonical_bytes
 from jsonschema import Draft202012Validator
 
-from tests.unit.test_kakao_room_list_observation import CHANNEL, CLUES, ORIGIN, WINDOW, FixturePage
+from tests.unit.test_kakao_room_list_observation import (
+    CHANNEL,
+    CLUES,
+    ORIGIN,
+    PROBE_VIEW,
+    STRUCTURE,
+    WINDOW,
+    FixturePage,
+)
 
 
 def probe_page():
-    return FixturePage(result={"window": WINDOW, "clues": CLUES})
+    return FixturePage(result=PROBE_VIEW)
 
 
 def arm_and_fence(now=None):
@@ -91,7 +99,8 @@ def test_layout_receipt_has_only_the_fixed_reason_and_no_view(issue):
     assert (status, view) == (issue, None)
     document = json.loads(probe._sample(arm, 1, arm.created_at, status, view, None))
     assert document["status"] == issue.value and document["view"] is None
-    assert document["schema_version"] == "kakao-room-list-probe-sample/3.0"
+    assert document["schema_version"] == "kakao-room-list-probe-sample/4.0"
+    assert document["structure"] is None
     assert not probe._validator("sample").is_valid(document | {"view": {"raw_dom": "PRIVATE"}})
     assert not probe._validator("sample").is_valid(document | {"status": "PRIVATE"})
     assert "fixture" not in str(document)
@@ -100,12 +109,45 @@ def test_layout_receipt_has_only_the_fixed_reason_and_no_view(issue):
 def test_historical_layout_receipt_keeps_its_own_schema():
     arm, _ = arm_and_fence()
     document = json.loads(probe._sample(arm, 1, arm.created_at, "NOT_READY", None, None))
-    old = document | {"schema_version": "kakao-room-list-probe-sample/2.0", "status": "LAYOUT"}
-    path = files(probe.__package__).joinpath("schemas", "room-list-probe-sample-v2.schema.json")
-    assert Draft202012Validator(json.loads(path.read_bytes())).is_valid(old)
     current = probe._validator("sample")
-    assert not current.is_valid(old)
+    for version, reason in ((2, "LAYOUT"), (3, "LIST_MARKER_MISSING")):
+        old = {key: val for key, val in document.items() if key != "structure"} | {
+            "schema_version": f"kakao-room-list-probe-sample/{version}.0",
+            "status": reason,
+        }
+        path = files(probe.__package__).joinpath(
+            "schemas", f"room-list-probe-sample-v{version}.schema.json"
+        )
+        assert Draft202012Validator(json.loads(path.read_bytes())).is_valid(old)
+        assert not current.is_valid(old)
     assert not current.is_valid(document | {"status": "LAYOUT"})
+    assert not current.is_valid(document | {"status": "LIST_MARKER_MISSING"})
+
+
+def test_missing_marker_receipt_records_shape_without_accepting_a_list():
+    arm, _ = arm_and_fence()
+    page = FixturePage(result=STRUCTURE | {"iframe_present": True})
+    status, shape = asyncio.run(probe._observe(SimpleNamespace(pages=[page]), CHANNEL))
+    document = json.loads(probe._sample(arm, 1, arm.created_at, status, shape, None))
+    assert document["status"] == "LIST_MARKER_MISSING" and document["view"] is None
+    assert document["structure"] == page.result
+    current = probe._validator("sample")
+    assert not current.is_valid(
+        document | {"structure": document["structure"] | {"raw": "PRIVATE"}}
+    )
+    assert not current.is_valid(document | {"status": "NOT_READY"})
+
+
+def test_structural_candidate_sample_is_labeled_and_contains_no_room_keys():
+    arm, _ = arm_and_fence()
+    page = FixturePage(result=PROBE_VIEW | {"layout": "IDENTITY_LIST_CANDIDATE"})
+    status, view = asyncio.run(probe._observe(SimpleNamespace(pages=[page]), CHANNEL))
+    raw = probe._sample(arm, 1, arm.created_at, status, view, None)
+    document = json.loads(raw)
+    assert document["status"] == "VIEW" and document["structure"] is None
+    assert document["view"]["layout"] == "IDENTITY_LIST_CANDIDATE"
+    assert document["view"]["loaded"] == len(WINDOW["room_keys"])
+    assert b"synthetic" not in raw and b"fixture" not in raw
 
 
 def test_same_counts_changed_membership_appears_only_as_overlap_and_withdrawal_stops(
@@ -122,13 +164,11 @@ def test_same_counts_changed_membership_appears_only_as_overlap_and_withdrawal_s
         nonlocal available
         real_write(path, raw)
         if path.name.endswith("-01.json"):
-            page.result = {
-                "window": WINDOW | {"room_keys": ["synthetic-b", "synthetic-c"]},
-                "clues": CLUES,
+            page.result = PROBE_VIEW | {
+                "window": WINDOW | {"room_keys": ["synthetic-b", "synthetic-c"]}
             }
         elif path.name.endswith("-02.json"):
-            page.result = {
-                "window": page.result["window"],
+            page.result = page.result | {
                 "clues": CLUES
                 | {"visible_controls": ["COMPLETED"], "marked_controls": ["COMPLETED"]},
             }
@@ -145,7 +185,7 @@ def test_same_counts_changed_membership_appears_only_as_overlap_and_withdrawal_s
     assert len(results) == 3
     assert all(b"synthetic" not in raw and b"fixture" not in raw for raw in results)
     documents = [json.loads(raw) for raw in results]
-    assert {doc["schema_version"] for doc in documents} == {"kakao-room-list-probe-sample/3.0"}
+    assert {doc["schema_version"] for doc in documents} == {"kakao-room-list-probe-sample/4.0"}
     assert [doc["view"]["loaded"] for doc in documents] == [2, 2, 2]
     assert [doc["view"]["previous_overlap"] for doc in documents] == [0, 1, 2]
     assert [doc["view"]["clues"]["marked_controls"] for doc in documents] == [[], [], ["COMPLETED"]]
