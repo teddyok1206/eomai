@@ -15,6 +15,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from eom_catalog_contracts.kakao_archive_binding import KakaoBindingUpdatePolicy
 from eom_catalog_contracts.kakao_manual import KakaoManualEnd
+from eom_catalog_contracts.kakao_manual_window import EndManualWindow, ReadManualWindow
 from eom_catalog_contracts.kakao_periodic_resume import KakaoRosterScheduleResume
 from eom_catalog_contracts.kakao_roster_coverage import (
     ROSTER_COVERAGE_APPROVAL_ARTIFACT,
@@ -38,6 +39,7 @@ from eom_catalog_service.kakao_collection_browser_service import KakaoCollection
 from eom_catalog_service.kakao_collection_continuation import KakaoCollectionContinuation
 from eom_catalog_service.kakao_collection_dispatch import dispatch_kakao_collection
 from eom_catalog_service.kakao_collection_service import KakaoCollectionService
+from eom_catalog_service.kakao_manual_service import KakaoManualService
 from eom_catalog_service.kakao_one_roster_collection import KakaoOneRosterCollection
 from eom_catalog_service.kakao_periodic_models import (
     KakaoPeriodicRoomRunRecord,
@@ -405,8 +407,9 @@ def test_provider_auth_refusal_is_not_released_by_another_roster_approval(roster
     assert f.runs.accept_due(replacement) == denied
 
 
+@pytest.mark.parametrize("keep_browser_open", [False, True], ids=["bounded", "retained"])
 def test_schedule_recovery_uses_new_owned_confirmation_and_never_replays_failed_slot(
-    roster_run, tmp_path, monkeypatch
+    roster_run, tmp_path, monkeypatch, keep_browser_open
 ):
     f, h = roster_run, roster_run.h
     slot = _due_slot(f)
@@ -432,6 +435,10 @@ def test_schedule_recovery_uses_new_owned_confirmation_and_never_replays_failed_
     )
     with pytest.raises(KakaoArchiveError, match="REAUTH_UNVERIFIED"):
         recovery.resume_after_manual_confirmation(h.actor, command, intake=intake)
+    if keep_browser_open:
+        h.service = KakaoManualService(
+            h.engine, profile_id=h.profile, clock=lambda: h.now, keep_browser_open=True
+        )
     proof_key, lease = confirm_fresh_manual_room(
         h,
         artifacts=f.artifacts,
@@ -442,12 +449,29 @@ def test_schedule_recovery_uses_new_owned_confirmation_and_never_replays_failed_
     with pytest.raises(KakaoArchiveError, match="REAUTH_UNVERIFIED"):
         recovery.resume_after_manual_confirmation(h.actor, command, intake=intake)
     h.now = max(h.now, datetime.now(UTC))
-    h.service.end_session(
-        h.actor,
-        lease.lease_id,
-        KakaoManualEnd(expected_resource_version=lease.resource_version),
-        idempotency_key="roster-reauth-close-" + uuid4().hex,
-    )
+    if keep_browser_open:
+        window = h.service.read_window(h.actor, ReadManualWindow(source_binding_id=f.binding))
+        assert window.phase == "OPEN"
+        assert window.window_run_id == lease.browser_run_id
+        assert window.resource_version is not None
+        closing = h.service.end_window(
+            h.actor,
+            EndManualWindow(
+                source_binding_id=f.binding,
+                window_run_id=lease.browser_run_id,
+                expected_resource_version=window.resource_version,
+            ),
+        )
+        assert closing.phase == "CLOSING"
+        with pytest.raises(KakaoArchiveError, match="REAUTH_UNVERIFIED"):
+            recovery.resume_after_manual_confirmation(h.actor, command, intake=intake)
+    else:
+        h.service.end_session(
+            h.actor,
+            lease.lease_id,
+            KakaoManualEnd(expected_resource_version=lease.resource_version),
+            idempotency_key="roster-reauth-close-" + uuid4().hex,
+        )
     h.service.accept_closed(lease.lease_id, observe_stopped=h.close)
 
     gate = Barrier(2)
