@@ -12,6 +12,8 @@
   목록 마커가 없을 때만 같은 부모 아래의 기존 방 ID 쌍으로 읽기 전용 후보를 찾는다. 그
   후보와 기존 마커를 구분하고 실패에는 고정 구조 집계만 남긴다. AUTO 목록·스크롤 거절은
   이전과 같고 제목·대화·URL·방 key는 기록하지 않는다. 실방 목록 채택이나 수집 인가가 아니다.
+  V5의 `room_list_structure.py`는 표식이 0개인 화면의 제목 주변, 스크롤 영역 및 반복 행을
+  고정 어휘로만 집계한다. 브라우저를 다시 열지 않아도 새 보호 arm을 대기하다 받아들인다.
 - `auto_inventory_command.py`는 만료가 있는 private AUTO INVENTORY command다.
   `auto_browser_command.py`와 `kakao_browser_runtime.py`가 기존 room V1/V2와 같은
   fence별 단일 명령 파일을 사용한다. `auto_inventory_browser.py`는 검증된 설치 adapter를

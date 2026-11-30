@@ -15,6 +15,7 @@ from pydantic import Field, TypeAdapter, model_validator
 
 from .manual_observation import PageLocation, download_page_path
 from .profile import BrowserRuntimeError
+from .room_list_structure import ROOM_LIST_SHAPE_JS, UnknownRoomListLayout
 
 _SCHEMA_SHA256 = "sha256:bec1d4eaa3f4170f849558a3ca43c3fbe540c44df9e8d266cd85b6a5fb1f05b8"
 _CHANNEL_LIST = re.compile(r"/space/[A-Za-z0-9_-]{1,128}/channel/[A-Za-z0-9_-]{1,128}/chats")
@@ -74,6 +75,7 @@ _LIST_WINDOW = r"""async (request) => {
     iframe_present: Array.from(document.querySelectorAll('iframe')).some(rendered),
     keyed_button_present: Array.from(document.querySelectorAll('button[data-chat-id]'))
       .some(rendered),
+    layout: reason === 'NO_KNOWN_ROWS' && visibleTab ? (__EOM_LIST_SHAPE__)(rendered) : null,
   });
   if (!list) {
     if (markers.length) return layoutError('LIST_MARKER_NOT_RENDERED');
@@ -197,7 +199,7 @@ _LIST_WINDOW = r"""async (request) => {
   // Flush the scroll event and the corresponding virtual list render before reading it.
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   return 'SCROLLED';
-}"""
+}""".replace("__EOM_LIST_SHAPE__", ROOM_LIST_SHAPE_JS)
 
 
 class RoomListPage(PageLocation, Protocol):
@@ -295,12 +297,15 @@ class RoomListProbeStructure(FrozenModel):
     iframe_present: bool = Field(strict=True)
     keyed_button_present: bool = Field(strict=True)
     row_markers: int = Field(strict=True, ge=0, le=512)
+    layout: UnknownRoomListLayout | None = None
 
     @model_validator(mode="after")
     def matches_reason(self) -> Self:
         if (self.reason == "NO_KNOWN_ROWS") != (self.row_markers == 0):
             raise ValueError("KAKAO_ROSTER_WINDOW_INVALID")
         if self.reason == "BACKGROUND_TAB" and self.visible_tab:
+            raise ValueError("KAKAO_ROSTER_WINDOW_INVALID")
+        if self.layout is not None and (self.reason != "NO_KNOWN_ROWS" or not self.visible_tab):
             raise ValueError("KAKAO_ROSTER_WINDOW_INVALID")
         return self
 

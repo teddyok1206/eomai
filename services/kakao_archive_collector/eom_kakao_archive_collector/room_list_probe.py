@@ -32,14 +32,15 @@ MAX_PROBE_AGE = timedelta(minutes=5)
 MAX_PROBE_SAMPLES = 24
 _MAX_TABS = 16
 _SAMPLE_SECONDS = 3.0
+_ARM_POLL_SECONDS = 3.0
 _SCHEMAS = {
     "arm": (
         "room-list-probe-v1.schema.json",
         "sha256:c46ddcd6d9e27dcba95ea6c5277b72f3d13f0d94a12359bc4e9198df5a8c7353",
     ),
     "sample": (
-        "room-list-probe-sample-v4.schema.json",
-        "sha256:9b814f1cab64f92c29698db8632d8ef5cdfb108ec12ea9c510d84ff972262d72",
+        "room-list-probe-sample-v5.schema.json",
+        "sha256:aa02c3b2ca1c14a791f02118c68b5177f7fd199f07b1e1a44521cb9521b1a05b",
     ),
 }
 _ProbeId = Annotated[str, Field(pattern=r"^kakaorosterprobe_[0-9a-f]{32}$")]
@@ -157,13 +158,13 @@ def _sample(
             clues=observation.clues.model_dump(mode="json"),
         )
     document = dict(
-        schema_version="kakao-room-list-probe-sample/4.0",
+        schema_version="kakao-room-list-probe-sample/5.0",
         probe_id=arm.probe_id,
         ordinal=ordinal,
         observed_at=at.isoformat().replace("+00:00", "Z"),
         status=status,
         view=view,
-        structure=observation.model_dump()
+        structure=observation.model_dump(mode="json")
         if isinstance(observation, RoomListProbeStructure)
         else None,
     )
@@ -171,18 +172,15 @@ def _sample(
     return canonical_bytes(document)
 
 
-async def probe_room_list(
+async def _sample_armed_list(
+    arm: RoomListProbeArm,
     fence: ProfileFence,
     tabs: RoomListTabs,
     stopping: asyncio.Event,
     *,
-    arm_path: Path = ARM_PATH,
-    output: Path = PRIVATE,
+    arm_path: Path,
+    output: Path,
 ) -> None:
-    """A missing, withdrawn, or invalid diagnostic never disrupts the official browser."""
-    arm = _read_arm(arm_path)
-    if arm is None or not arm.allows(fence, datetime.now(UTC)):
-        return
     ordinal = 0
     latest: tuple[_ProbeStatus, _ProbeObservation] | None = None
     loop = asyncio.get_running_loop()
@@ -212,3 +210,32 @@ async def probe_room_list(
             await asyncio.wait_for(stopping.wait(), _SAMPLE_SECONDS)
         except TimeoutError:
             continue
+
+
+async def probe_room_list(
+    fence: ProfileFence,
+    tabs: RoomListTabs,
+    stopping: asyncio.Event,
+    *,
+    arm_path: Path = ARM_PATH,
+    output: Path = PRIVATE,
+) -> None:
+    """Wait for a protected arm, independently of the lifetime of a Studio viewer."""
+    if fence.mode != "MANUAL":
+        return
+    last_armed_at: datetime | None = None
+    while not stopping.is_set():
+        arm = _read_arm(arm_path)
+        if (
+            arm is not None
+            and arm.allows(fence, datetime.now(UTC))
+            and (last_armed_at is None or arm.created_at > last_armed_at)
+        ):
+            # A removed, used or exhausted arm cannot restart this scan after reconnect.
+            last_armed_at = arm.created_at
+            await _sample_armed_list(arm, fence, tabs, stopping, arm_path=arm_path, output=output)
+        if not stopping.is_set():
+            try:
+                await asyncio.wait_for(stopping.wait(), _ARM_POLL_SECONDS)
+            except TimeoutError:
+                continue

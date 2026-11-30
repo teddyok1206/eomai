@@ -1,0 +1,506 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:eom:kakao:room-list-probe-sample:5.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "probe_id",
+    "ordinal",
+    "observed_at",
+    "status",
+    "view",
+    "structure"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "kakao-room-list-probe-sample/5.0"
+    },
+    "probe_id": {
+      "type": "string",
+      "pattern": "^kakaorosterprobe_[0-9a-f]{32}$"
+    },
+    "ordinal": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 24
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "status": {
+      "enum": [
+        "VIEW",
+        "MULTIPLE_TABS",
+        "NOT_READY",
+        "IDENTITY",
+        "LIMIT",
+        "POPUP_MARKER_RENDERED",
+        "LIST_MARKER_MISSING",
+        "LIST_MARKER_NOT_RENDERED",
+        "LIST_MARKER_MULTIPLE_RENDERED",
+        "SCROLL_VIEWPORT_UNAVAILABLE"
+      ]
+    },
+    "view": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "layout",
+        "loaded",
+        "previous_overlap",
+        "top",
+        "viewport_height",
+        "content_height",
+        "loading_marked",
+        "clues"
+      ],
+      "properties": {
+        "layout": {
+          "enum": [
+            "FIXED_MARKER",
+            "IDENTITY_LIST_CANDIDATE"
+          ]
+        },
+        "loaded": {
+          "$ref": "#/$defs/count"
+        },
+        "previous_overlap": {
+          "$ref": "#/$defs/count"
+        },
+        "top": {
+          "$ref": "#/$defs/pixel"
+        },
+        "viewport_height": {
+          "$ref": "#/$defs/height"
+        },
+        "content_height": {
+          "$ref": "#/$defs/height"
+        },
+        "loading_marked": {
+          "type": "boolean"
+        },
+        "clues": {
+          "$ref": "#/$defs/clues"
+        }
+      },
+      "if": {
+        "properties": {
+          "layout": {
+            "const": "IDENTITY_LIST_CANDIDATE"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "loaded": {
+            "minimum": 1
+          }
+        }
+      }
+    },
+    "structure": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "reason",
+        "visible_tab",
+        "iframe_present",
+        "keyed_button_present",
+        "row_markers",
+        "layout"
+      ],
+      "properties": {
+        "reason": {
+          "enum": [
+            "NO_KNOWN_ROWS",
+            "BACKGROUND_TAB",
+            "SPLIT_ROW_PARENTS",
+            "PARENT_UNCONFIRMED",
+            "ROW_IDENTITY_UNCONFIRMED",
+            "SCROLL_UNCONFIRMED"
+          ]
+        },
+        "visible_tab": {
+          "type": "boolean"
+        },
+        "iframe_present": {
+          "type": "boolean"
+        },
+        "keyed_button_present": {
+          "type": "boolean"
+        },
+        "row_markers": {
+          "$ref": "#/$defs/count"
+        },
+        "layout": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/unknown_layout"
+            }
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "reason": {
+            "const": "NO_KNOWN_ROWS"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "row_markers": {
+            "const": 0
+          },
+          "layout": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/unknown_layout"
+              }
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "row_markers": {
+            "minimum": 1
+          },
+          "layout": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "VIEW"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "view": {
+            "type": "object"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "view": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "LIST_MARKER_MISSING"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "structure": {
+            "type": "object"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "structure": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 512
+    },
+    "pixel": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 33554432
+    },
+    "height": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 33554432
+    },
+    "position": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50000
+    },
+    "control": {
+      "enum": [
+        "IN_PROGRESS",
+        "UNREAD",
+        "UNANSWERED",
+        "ANSWERED",
+        "COMPLETED",
+        "LABEL",
+        "ASSIGNEE",
+        "PERIOD",
+        "PREVIOUS_PAGE",
+        "NEXT_PAGE"
+      ]
+    },
+    "controls": {
+      "type": "array",
+      "maxItems": 10,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/control"
+      }
+    },
+    "clues": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "visible_controls",
+        "marked_controls",
+        "list_announcement_marked",
+        "advertised_rows"
+      ],
+      "properties": {
+        "visible_controls": {
+          "$ref": "#/$defs/controls"
+        },
+        "marked_controls": {
+          "$ref": "#/$defs/controls"
+        },
+        "list_announcement_marked": {
+          "type": "boolean"
+        },
+        "advertised_rows": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "first",
+            "last",
+            "size"
+          ],
+          "properties": {
+            "first": {
+              "$ref": "#/$defs/position"
+            },
+            "last": {
+              "$ref": "#/$defs/position"
+            },
+            "size": {
+              "$ref": "#/$defs/position"
+            }
+          }
+        }
+      }
+    },
+    "node_shape": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tag",
+        "role",
+        "class_terms"
+      ],
+      "properties": {
+        "tag": {
+          "enum": [
+            "DIV",
+            "SECTION",
+            "ASIDE",
+            "MAIN",
+            "UL",
+            "OL",
+            "LI",
+            "BUTTON",
+            "A",
+            "TABLE",
+            "TBODY",
+            "TR",
+            "SPAN",
+            "OTHER"
+          ]
+        },
+        "role": {
+          "enum": [
+            "NONE",
+            "LIST",
+            "LISTBOX",
+            "FEED",
+            "GRID",
+            "TABLE",
+            "ROWGROUP",
+            "LISTITEM",
+            "OPTION",
+            "ROW",
+            "LINK",
+            "BUTTON",
+            "REGION",
+            "OTHER"
+          ]
+        },
+        "class_terms": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 8,
+          "items": {
+            "enum": [
+              "CHAT",
+              "ROOM",
+              "TALK",
+              "LIST",
+              "ITEM",
+              "ROW",
+              "SCROLL",
+              "PANEL",
+              "WRAP",
+              "VIRTUAL",
+              "CONTENT",
+              "CONVERSATION",
+              "CONSULT",
+              "CHANNEL"
+            ]
+          }
+        }
+      }
+    },
+    "row_group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "parent",
+        "row",
+        "repeated",
+        "controls",
+        "marker_fields"
+      ],
+      "properties": {
+        "parent": {
+          "$ref": "#/$defs/node_shape"
+        },
+        "row": {
+          "$ref": "#/$defs/node_shape"
+        },
+        "repeated": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 512
+        },
+        "controls": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 5,
+          "items": {
+            "enum": [
+              "BUTTON",
+              "LINK",
+              "NAVIGABLE_LINK",
+              "FOCUSABLE",
+              "POINTER"
+            ]
+          }
+        },
+        "marker_fields": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 9,
+          "items": {
+            "enum": [
+              "CHAT_ID",
+              "ROOM_ID",
+              "CHATROOM_ID",
+              "CONVERSATION_ID",
+              "DATA_ID",
+              "DATA_KEY",
+              "DOM_ID",
+              "POSITION",
+              "SIZE"
+            ]
+          }
+        }
+      }
+    },
+    "candidate_panel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "panel",
+        "near_heading",
+        "overflowed",
+        "group"
+      ],
+      "properties": {
+        "panel": {
+          "$ref": "#/$defs/node_shape"
+        },
+        "near_heading": {
+          "type": "boolean"
+        },
+        "overflowed": {
+          "type": "boolean"
+        },
+        "group": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/row_group"
+            }
+          ]
+        }
+      }
+    },
+    "unknown_layout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "heading_markers",
+        "candidates"
+      ],
+      "properties": {
+        "heading_markers": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16
+        },
+        "candidates": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/candidate_panel"
+          }
+        }
+      }
+    }
+  }
+}

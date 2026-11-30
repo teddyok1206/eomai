@@ -75,9 +75,16 @@ def test_probe_wont_inspect_any_page_if_not_armed(tmp_path, monkeypatch, variati
     stopping = asyncio.Event()
     if variation == "stopping":
         stopping.set()
-    asyncio.run(
-        probe.probe_room_list(fence, SimpleNamespace(pages=[page]), stopping, output=tmp_path)
-    )
+
+    async def run():
+        task = asyncio.create_task(
+            probe.probe_room_list(fence, SimpleNamespace(pages=[page]), stopping, output=tmp_path)
+        )
+        await asyncio.sleep(0)
+        stopping.set()
+        await task
+
+    asyncio.run(run())
     assert page.reads == 0 and not tuple(tmp_path.iterdir())
 
 
@@ -99,7 +106,7 @@ def test_layout_receipt_has_only_the_fixed_reason_and_no_view(issue):
     assert (status, view) == (issue, None)
     document = json.loads(probe._sample(arm, 1, arm.created_at, status, view, None))
     assert document["status"] == issue.value and document["view"] is None
-    assert document["schema_version"] == "kakao-room-list-probe-sample/4.0"
+    assert document["schema_version"] == "kakao-room-list-probe-sample/5.0"
     assert document["structure"] is None
     assert not probe._validator("sample").is_valid(document | {"view": {"raw_dom": "PRIVATE"}})
     assert not probe._validator("sample").is_valid(document | {"status": "PRIVATE"})
@@ -110,8 +117,8 @@ def test_historical_layout_receipt_keeps_its_own_schema():
     arm, _ = arm_and_fence()
     document = json.loads(probe._sample(arm, 1, arm.created_at, "NOT_READY", None, None))
     current = probe._validator("sample")
-    for version, reason in ((2, "LAYOUT"), (3, "LIST_MARKER_MISSING")):
-        old = {key: val for key, val in document.items() if key != "structure"} | {
+    for version, reason in ((2, "LAYOUT"), (3, "LIST_MARKER_MISSING"), (4, "NOT_READY")):
+        old = {key: val for key, val in document.items() if key != "structure" or version == 4} | {
             "schema_version": f"kakao-room-list-probe-sample/{version}.0",
             "status": reason,
         }
@@ -130,12 +137,41 @@ def test_missing_marker_receipt_records_shape_without_accepting_a_list():
     status, shape = asyncio.run(probe._observe(SimpleNamespace(pages=[page]), CHANNEL))
     document = json.loads(probe._sample(arm, 1, arm.created_at, status, shape, None))
     assert document["status"] == "LIST_MARKER_MISSING" and document["view"] is None
-    assert document["structure"] == page.result
+    assert document["structure"] == page.result | {"layout": None}
     current = probe._validator("sample")
     assert not current.is_valid(
         document | {"structure": document["structure"] | {"raw": "PRIVATE"}}
     )
     assert not current.is_valid(document | {"status": "NOT_READY"})
+
+
+def test_missing_marker_receipt_uses_only_enum_structure():
+    arm, _ = arm_and_fence()
+    layout = {
+        "heading_markers": 1,
+        "candidates": [
+            {
+                "panel": {"tag": "DIV", "role": "LISTBOX", "class_terms": ["ROOM"]},
+                "near_heading": True,
+                "overflowed": True,
+                "group": {
+                    "parent": {"tag": "DIV", "role": "NONE", "class_terms": []},
+                    "row": {"tag": "DIV", "role": "OPTION", "class_terms": ["ITEM"]},
+                    "repeated": 3,
+                    "controls": ["BUTTON"],
+                    "marker_fields": ["ROOM_ID"],
+                },
+            }
+        ],
+    }
+    page = FixturePage(result=STRUCTURE | {"layout": layout})
+    status, shape = asyncio.run(probe._observe(SimpleNamespace(pages=[page]), CHANNEL))
+    document = json.loads(probe._sample(arm, 1, arm.created_at, status, shape, None))
+    assert document["structure"]["layout"] == layout and document["view"] is None
+    assert not probe._validator("sample").is_valid(
+        document
+        | {"structure": document["structure"] | {"layout": layout | {"inner_html": "PRIVATE"}}}
+    )
 
 
 def test_structural_candidate_sample_is_labeled_and_contains_no_room_keys():
@@ -159,6 +195,7 @@ def test_same_counts_changed_membership_appears_only_as_overlap_and_withdrawal_s
     monkeypatch.setattr(probe, "_SAMPLE_SECONDS", 0.001)
     real_write = probe.write_capture_receipt
     page = probe_page()
+    stopping = asyncio.Event()
 
     def write(path, raw):
         nonlocal available
@@ -174,18 +211,17 @@ def test_same_counts_changed_membership_appears_only_as_overlap_and_withdrawal_s
             }
         else:
             available = None
+            stopping.set()
 
     monkeypatch.setattr(probe, "write_capture_receipt", write)
     asyncio.run(
-        probe.probe_room_list(
-            fence, SimpleNamespace(pages=[page]), asyncio.Event(), output=tmp_path
-        )
+        probe.probe_room_list(fence, SimpleNamespace(pages=[page]), stopping, output=tmp_path)
     )
     results = [path.read_bytes() for path in sorted(tmp_path.iterdir())]
     assert len(results) == 3
     assert all(b"synthetic" not in raw and b"fixture" not in raw for raw in results)
     documents = [json.loads(raw) for raw in results]
-    assert {doc["schema_version"] for doc in documents} == {"kakao-room-list-probe-sample/4.0"}
+    assert {doc["schema_version"] for doc in documents} == {"kakao-room-list-probe-sample/5.0"}
     assert [doc["view"]["loaded"] for doc in documents] == [2, 2, 2]
     assert [doc["view"]["previous_overlap"] for doc in documents] == [0, 1, 2]
     assert [doc["view"]["clues"]["marked_controls"] for doc in documents] == [[], [], ["COMPLETED"]]
@@ -195,14 +231,69 @@ def test_same_counts_changed_membership_appears_only_as_overlap_and_withdrawal_s
 def test_probe_emits_no_view_on_file_failure_and_does_not_raise(tmp_path, monkeypatch):
     arm, fence = arm_and_fence()
     monkeypatch.setattr(probe, "_read_arm", lambda _: arm)
+    stopping = asyncio.Event()
 
     def fail(*_):
+        stopping.set()
         raise OSError("diagnostic-only")
 
     monkeypatch.setattr(probe, "write_capture_receipt", fail)
     asyncio.run(
         probe.probe_room_list(
-            fence, SimpleNamespace(pages=[probe_page()]), asyncio.Event(), output=tmp_path
+            fence, SimpleNamespace(pages=[probe_page()]), stopping, output=tmp_path
         )
     )
     assert not tuple(tmp_path.iterdir())
+
+
+def test_already_open_window_accepts_late_arm_and_never_reuses_it(tmp_path, monkeypatch):
+    arm, fence = arm_and_fence()
+    next_arm = arm.model_copy(
+        update={
+            "probe_id": "kakaorosterprobe_" + "d" * 32,
+            "created_at": arm.created_at + timedelta(milliseconds=1),
+        }
+    )
+    armed = None
+    monkeypatch.setattr(probe, "_read_arm", lambda _: armed)
+    monkeypatch.setattr(probe, "_ARM_POLL_SECONDS", 0.002)
+    monkeypatch.setattr(probe, "_SAMPLE_SECONDS", 0.002)
+    monkeypatch.setattr(probe, "MAX_PROBE_SAMPLES", 1)
+    page = probe_page()
+    real_write = probe.write_capture_receipt
+
+    async def run():
+        nonlocal armed
+        stopping, received = asyncio.Event(), asyncio.Event()
+
+        def write(path, raw):
+            real_write(path, raw)
+            received.set()
+
+        monkeypatch.setattr(probe, "write_capture_receipt", write)
+        task = asyncio.create_task(
+            probe.probe_room_list(fence, SimpleNamespace(pages=[page]), stopping, output=tmp_path)
+        )
+        try:
+            await asyncio.sleep(0.01)
+            assert page.reads == 0
+            armed = arm
+            await asyncio.wait_for(received.wait(), 0.2)
+            armed = None
+            await asyncio.sleep(0.01)
+            received.clear()
+            armed = arm
+            await asyncio.sleep(0.01)
+            assert page.reads == 1 and not received.is_set()
+            armed = next_arm
+            await asyncio.wait_for(received.wait(), 0.2)
+            assert page.reads == 2
+        finally:
+            stopping.set()
+            await task
+
+    asyncio.run(run())
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        f"{arm.probe_id}-01.json",
+        f"{next_arm.probe_id}-01.json",
+    ]

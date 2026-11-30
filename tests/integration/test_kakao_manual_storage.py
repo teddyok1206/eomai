@@ -1,6 +1,7 @@
 """Real guarded disposable PostgreSQL only; all runtime observations are synthetic."""
 
 import importlib.util
+import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -42,6 +43,7 @@ from sqlalchemy import Engine, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
+from tests.integration.test_content_planning_runtime_role import catalog_role as catalog_role
 from tests.integration.test_kakao_archive_storage import create, make_actor
 
 pytestmark = [pytest.mark.integration, pytest.mark.api_integration]
@@ -265,6 +267,48 @@ def persistent(h: Harness):
         h.engine, profile_id=h.profile, clock=lambda: h.now, keep_browser_open=True
     )
     return h
+
+
+def test_retained_window_can_detach_and_end_with_only_catalog_privileges(
+    persistent: Harness, request: pytest.FixtureRequest
+) -> None:
+    state = Path(os.environ["EOM_EXTERNAL_ITEM_TEST_STATE"])
+    if not (state / "runtime.env").is_file():
+        pytest.skip("requires a guarded limited-role disposable database")
+    h = persistent
+    runtime = request.getfixturevalue("catalog_role")
+    h.service = KakaoManualService(
+        runtime, profile_id=h.profile, clock=lambda: h.now, keep_browser_open=True
+    )
+    with runtime.connect() as connection:
+        assert not connection.scalar(
+            text("SELECT has_table_privilege(current_user,'app.kakao_manual_windows','DELETE')")
+        )
+        assert not connection.scalar(
+            text(
+                "SELECT has_column_privilege(current_user,'app.kakao_manual_windows',"
+                "'owner_operator_id','UPDATE')"
+            )
+        )
+    first = h.ready()
+    h.now += timedelta(seconds=31)
+    h.service.reconcile_authority(first.lease_id)
+    h.service.accept_viewer_detached(
+        first.lease_id, observe_detached=lambda value: h.observe(value, gateway=False)
+    )
+    status = h.service.read_window(h.actor, ReadManualWindow(source_binding_id=h.binding))
+    assert status.resource_version is not None and status.viewer_state == "DETACHED"
+    closed = h.service.end_window(
+        h.actor,
+        EndManualWindow(
+            source_binding_id=h.binding,
+            window_run_id=first.browser_run_id,
+            expected_resource_version=status.resource_version,
+        ),
+    )
+    assert closed.phase == "CLOSING"
+    h.service.accept_closed(first.lease_id, observe_stopped=h.close)
+    assert h.service.get_current_intent() is None
 
 
 @pytest.mark.parametrize("elapsed", [timedelta(seconds=31), timedelta(minutes=21)])

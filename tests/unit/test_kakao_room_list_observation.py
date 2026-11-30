@@ -300,6 +300,80 @@ asyncio.run(run())
     _assert_isolated_chromium(fixture)
 
 
+def test_isolated_chromium_reports_new_shape_without_room_values_or_input():
+    _assert_isolated_chromium('''
+import asyncio
+from playwright.async_api import async_playwright
+from eom_kakao_archive_collector.profile import BrowserRuntimeError
+from eom_kakao_archive_collector.room_list_observation import (
+    RoomListProbeStructure, observe_room_list, observe_room_list_for_probe,
+)
+
+async def run():
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(headless=True, channel='chromium')
+        page = await browser.new_page(viewport={'width': 1000, 'height': 600})
+        path = '/space/fixture/channel/fixture/chats'
+        url = 'https://business.kakao.com' + path
+        rows = ''.join(
+            f'<div role="option" class="roomItem PRIVATE_STUDENT_{i}" style="height:40px"'
+            f' data-room-id="PRIVATE_ROOM_{i}" data-person="PRIVATE_PERSON_{i}">'
+            f'<button type="button" aria-label="PRIVATE_BUTTON_{i}">PRIVATE_TEXT_{i}</button></div>'
+            for i in range(5)
+        )
+        body = ('<main><h2><span>채팅 목록</span></h2>'
+                '<div role="listbox" class="chatListScroll PRIVATE_CONTAINER"'
+                ' style="width:280px;height:100px;overflow:auto">'
+                f'<section>{rows}</section></div></main>'
+                f'<div role="dialog" style="width:700px"><div role="list">{rows}</div></div>'
+                '<iframe hidden srcdoc="PRIVATE_FRAME"></iframe>')
+        requests = []
+
+        async def fixture(route):
+            requests.append(route.request.url)
+            if route.request.url == url:
+                await route.fulfill(content_type='text/html; charset=utf-8', body=body)
+            else:
+                await route.abort()
+
+        await page.route('**/*', fixture)
+        await page.goto(url, wait_until='load')
+        await page.evaluate("""() => {
+          window.effects = 0;
+          for (const event of ['click','submit','keydown','scroll','input','pointerdown'])
+            document.addEventListener(event, () => window.effects++, true);
+          new MutationObserver(() => window.effects++).observe(document.body, {
+              attributes:true, childList:true, subtree:true
+          });
+        }""")
+        view = await observe_room_list_for_probe(page, channel_path=path)
+        assert isinstance(view, RoomListProbeStructure) and view.reason == 'NO_KNOWN_ROWS', view
+        assert view.layout and view.layout.heading_markers == 1
+        assert len(view.layout.candidates) == 1, view.layout
+        lane = view.layout.candidates[0]
+        assert lane.near_heading and lane.overflowed and lane.panel.role == 'LISTBOX'
+        assert set(lane.panel.class_terms) == {'CHAT','LIST','SCROLL'}
+        assert lane.group.row.role == 'OPTION' and lane.group.repeated == 5, lane.group
+        assert lane.group.marker_fields == ('ROOM_ID',)
+        assert 'BUTTON' in lane.group.controls
+        assert 'PRIVATE' not in view.model_dump_json()
+        assert 'https' not in view.model_dump_json()
+        try:
+            await observe_room_list(page, channel_path=path)
+        except BrowserRuntimeError as error:
+            assert error.code == 'KAKAO_ROSTER_WINDOW_LAYOUT'
+        else:
+            raise AssertionError('the diagnostic promoted an unverified list')
+        assert await page.evaluate('window.effects') == 0
+        assert requests == [url], requests
+        assert await page.get_by_role('listbox').evaluate('node => node.scrollTop') == 0
+        assert page.url == url
+        await browser.close()
+
+asyncio.run(run())
+''')
+
+
 def test_isolated_chromium_distinguishes_layout_refusals_without_input():
     _assert_isolated_chromium('''
 import asyncio

@@ -353,6 +353,7 @@
       "source_paths": [
         "services/kakao_archive_collector/eom_kakao_archive_collector/room_list_observation.py",
         "services/kakao_archive_collector/eom_kakao_archive_collector/room_list_probe.py",
+        "services/kakao_archive_collector/eom_kakao_archive_collector/room_list_structure.py",
         "services/kakao_archive_collector/eom_kakao_archive_collector/room_list_traversal.py",
         "packages/kakao_archive_contracts/eom_kakao_archive_contracts/auto_inventory_command.py",
         "packages/kakao_archive_contracts/eom_kakao_archive_contracts/auto_browser_command.py",
@@ -367,7 +368,6 @@
         "schemas/kakao-archive/roster-schedule-resume-v1.schema.json",
         "schemas/kakao-archive/catalog-kakao-roster-recovery-v1.schema.json",
         "schemas/kakao-archive/room-inventory-observation-v1.schema.json",
-        "schemas/kakao-archive/roster-room-capability-v1.schema.json",
         "schemas/kakao-archive/roster-room-capability-v2.schema.json",
         "schemas/kakao-archive/roster-coverage-approval-v1.schema.json",
         "services/catalog_service/eom_catalog_service/kakao_room_service.py",
