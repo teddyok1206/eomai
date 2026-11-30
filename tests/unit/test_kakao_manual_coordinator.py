@@ -4,6 +4,7 @@ import fcntl
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -366,6 +367,60 @@ def test_runtime_teardown_closes_gateway_first_preserves_actual_reason(monkeypat
     assert runtime.gateway.stop.call_args.args[1].reason == expected
     assert observation.browser_stopped and observation.gateway_stopped
     runtime.gateway.renew.assert_not_called()
+
+
+def test_detach_closes_exact_viewer_and_confirms_same_locked_browser(monkeypatch):
+    value = running_intent(phase="STOPPING", ended_reason="EXPIRED")
+    runtime = os_runtime(value, monkeypatch)
+    before = runtime.browser.observe_dispatch.return_value
+    runtime.gateway.observe_for_stop.side_effect = [
+        runtime.gateway.observe_for_stop.return_value,
+        closed_gateway(value),
+    ]
+    detached = runtime.detach_viewer(value)
+    assert detached.browser_running and detached.profile_locked and not detached.gateway_running
+    assert detached.invocation_id == before.invocation_id and detached.main_pid == before.main_pid
+    assert runtime.gateway.stop.call_args.args[1].reason == "EXPIRED"
+    runtime.gateway.observe_idle.assert_called_once()
+    runtime.browser.stop.assert_not_called()
+    runtime.browser.start.assert_not_called()
+
+
+def test_detach_never_reports_success_for_live_gateway_or_replaced_browser(monkeypatch):
+    value = running_intent(phase="STOPPING", ended_reason="EXPIRED")
+    runtime = os_runtime(value, monkeypatch)
+    with pytest.raises(KakaoManualRuntimeError, match="STOP_UNCONFIRMED"):
+        runtime.detach_viewer(value)
+    runtime.gateway.observe_idle.assert_not_called()
+    runtime.browser.stop.assert_not_called()
+
+    runtime = os_runtime(value, monkeypatch)
+    before = runtime.browser.observe_dispatch.return_value
+    runtime.gateway.observe_for_stop.return_value = closed_gateway(value)
+    runtime.browser.observe_dispatch.side_effect = [
+        before,
+        replace(before, invocation_id="e" * 32),
+    ]
+    with pytest.raises(KakaoManualRuntimeError, match="BROWSER_CHANGED_DURING_DETACH"):
+        runtime.detach_viewer(value)
+    runtime.browser.stop.assert_not_called()
+
+
+def test_detach_cannot_stop_different_gateway_epoch_or_replace_explicit_end(monkeypatch):
+    value = running_intent(phase="STOPPING", ended_reason="EXPIRED")
+    runtime = os_runtime(value, monkeypatch)
+    runtime.gateway.observe_grant.return_value = recorded_manual_gateway_grant(value).model_copy(
+        update={"gateway_epoch": value.gateway_epoch + 1}
+    )
+    with pytest.raises(KakaoManualRuntimeError, match="GRANT_MISMATCH"):
+        runtime.detach_viewer(value)
+    runtime.gateway.stop.assert_not_called()
+
+    end = running_intent(phase="STOPPING", ended_reason="USER_ENDED")
+    runtime = os_runtime(end, monkeypatch)
+    with pytest.raises(KakaoManualRuntimeError, match="VIEWER_DETACH_INVALID"):
+        runtime.detach_viewer(end)
+    runtime.gateway.stop.assert_not_called()
 
 
 def test_runtime_never_marks_closed_while_profile_remains_locked(monkeypatch):

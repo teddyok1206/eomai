@@ -212,10 +212,14 @@ class FixedKakaoManualRuntime:
             observe_browser=self.browser.observe_run,
         )
 
-    def close(self, intent: KakaoManualIntent) -> KakaoManualClosureObservation:
-        """Gateway/viewers first; then browser and actual profile lock. No false flush claim."""
+    def _close_gateway(self, intent: KakaoManualIntent) -> None:
         value = self.gateway.observe_grant()
         if value is not None and value.lease_id == intent.lease_id:
+            if (value.fence_epoch, value.gateway_epoch) != (
+                intent.fence_epoch,
+                intent.gateway_epoch,
+            ) or (isinstance(value, GatewayLeaseGrant) and value.profile_id != intent.profile_id):
+                raise KakaoManualRuntimeError("KAKAO_MANUAL_GATEWAY_GRANT_MISMATCH")
             grant = value if isinstance(value, GatewayLeaseGrant) else recorded_grant(intent)
             run = self.gateway.observe_for_stop(grant, dispatched_boot_id=intent.dispatch_boot_id)
             if isinstance(run, GatewayRunHandle):
@@ -247,6 +251,24 @@ class FixedKakaoManualRuntime:
                 raise KakaoManualRuntimeError("KAKAO_MANUAL_STOP_UNCONFIRMED")
         else:
             self._prior_gateway(intent, value)
+
+    def detach_viewer(self, intent: KakaoManualIntent) -> KakaoManualRuntimeObservation:
+        """Close only the exact viewer; the owner still decides whether the browser can stay."""
+        if intent.phase != "STOPPING" or intent.ended_reason not in {"EXPIRED", "SESSION_REVOKED"}:
+            raise KakaoManualRuntimeError("KAKAO_MANUAL_VIEWER_DETACH_INVALID")
+        before = self._running_browser(intent)
+        self._close_gateway(intent)
+        after = self.observe_browser(intent)
+        if any(
+            getattr(before, pin) != getattr(after, pin)
+            for pin in ("boot_id", "invocation_id", "main_pid", "started_monotonic_us")
+        ):
+            raise KakaoManualRuntimeError("KAKAO_MANUAL_BROWSER_CHANGED_DURING_DETACH")
+        return after
+
+    def close(self, intent: KakaoManualIntent) -> KakaoManualClosureObservation:
+        """Gateway/viewers first; then browser and actual profile lock. No false flush claim."""
+        self._close_gateway(intent)
         stage = self.browser.observe_stage(profile_fence(intent))
         if stage.staged:
             browser = self._browser_dispatch(intent)

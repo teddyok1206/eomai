@@ -58,6 +58,12 @@ MANUAL 전용 `manual_driver.py`는 원격 크롬을 열 때 공식 파트너센
 AUTO 분기, 기존 인증 프로필, 프로필 잠금과 수집 권한은 바꾸지 않는다.
 worker command/task·source admission·상위 run 완료는 별도 경계다.
 
+원격 창과 viewer 수명 분리 설계는
+[지속 창](../architecture/KAKAO_PERSISTENT_MANUAL_WINDOW.md)에 있다. 기존 전체 종료와
+`FixedKakaoManualRuntime.detach_viewer`는 exact gateway 종료를 공유한다. 후자는 종료한
+게이트웨이와 같은 browser invocation/잠금 유지까지 확인하는 내부 동작이다. V1 Catalog는
+여전히 전체 종료를 호출하며, 이 내부 동작만으로 지속 창/재접속은 활성화되지 않는다.
+
 ### 같은 원격 창에서 한 방 수집
 
 [설계](../architecture/KAKAO_SUPERVISED_ROOM_READ.md)와 `supervised-room/1.0`·`2.0`,
