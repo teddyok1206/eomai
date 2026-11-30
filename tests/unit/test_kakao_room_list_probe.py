@@ -3,12 +3,15 @@
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from importlib.resources import files
 from types import SimpleNamespace
 
 import pytest
 from eom_kakao_archive_collector import room_list_probe as probe
+from eom_kakao_archive_collector.room_list_observation import RoomListLayoutIssue
 from eom_kakao_archive_contracts.kakao_remote import ProfileFence
 from eom_kakao_archive_contracts.render import canonical_bytes
+from jsonschema import Draft202012Validator
 
 from tests.unit.test_kakao_room_list_observation import CHANNEL, CLUES, ORIGIN, WINDOW, FixturePage
 
@@ -80,6 +83,31 @@ def test_one_matching_tab_only_and_no_data_from_duplicate_or_unrelated_tabs():
     assert limit == ("LIMIT", None) and left.reads == 0
 
 
+@pytest.mark.parametrize("issue", tuple(RoomListLayoutIssue))
+def test_layout_receipt_has_only_the_fixed_reason_and_no_view(issue):
+    arm, _ = arm_and_fence()
+    page = FixturePage(result=issue.value)
+    status, view = asyncio.run(probe._observe(SimpleNamespace(pages=[page]), CHANNEL))
+    assert (status, view) == (issue, None)
+    document = json.loads(probe._sample(arm, 1, arm.created_at, status, view, None))
+    assert document["status"] == issue.value and document["view"] is None
+    assert document["schema_version"] == "kakao-room-list-probe-sample/3.0"
+    assert not probe._validator("sample").is_valid(document | {"view": {"raw_dom": "PRIVATE"}})
+    assert not probe._validator("sample").is_valid(document | {"status": "PRIVATE"})
+    assert "fixture" not in str(document)
+
+
+def test_historical_layout_receipt_keeps_its_own_schema():
+    arm, _ = arm_and_fence()
+    document = json.loads(probe._sample(arm, 1, arm.created_at, "NOT_READY", None, None))
+    old = document | {"schema_version": "kakao-room-list-probe-sample/2.0", "status": "LAYOUT"}
+    path = files(probe.__package__).joinpath("schemas", "room-list-probe-sample-v2.schema.json")
+    assert Draft202012Validator(json.loads(path.read_bytes())).is_valid(old)
+    current = probe._validator("sample")
+    assert not current.is_valid(old)
+    assert not current.is_valid(document | {"status": "LAYOUT"})
+
+
 def test_same_counts_changed_membership_appears_only_as_overlap_and_withdrawal_stops(
     tmp_path, monkeypatch
 ):
@@ -117,7 +145,7 @@ def test_same_counts_changed_membership_appears_only_as_overlap_and_withdrawal_s
     assert len(results) == 3
     assert all(b"synthetic" not in raw and b"fixture" not in raw for raw in results)
     documents = [json.loads(raw) for raw in results]
-    assert {doc["schema_version"] for doc in documents} == {"kakao-room-list-probe-sample/2.0"}
+    assert {doc["schema_version"] for doc in documents} == {"kakao-room-list-probe-sample/3.0"}
     assert [doc["view"]["loaded"] for doc in documents] == [2, 2, 2]
     assert [doc["view"]["previous_overlap"] for doc in documents] == [0, 1, 2]
     assert [doc["view"]["clues"]["marked_controls"] for doc in documents] == [[], [], ["COMPLETED"]]

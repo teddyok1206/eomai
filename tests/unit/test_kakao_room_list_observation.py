@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from eom_kakao_archive_collector.profile import BrowserRuntimeError
 from eom_kakao_archive_collector.room_list_observation import (
+    RoomListLayoutIssue,
     observe_room_list,
     observe_room_list_for_probe,
 )
@@ -126,9 +127,36 @@ def test_diagnostic_uses_exact_route_and_rejects_navigation_race():
     assert moved.reads == 1
 
 
-def test_collects_visible_virtual_list_keys_in_real_isolated_chromium():
+@pytest.mark.parametrize("issue", tuple(RoomListLayoutIssue))
+def test_ordinary_observer_does_not_accept_a_diagnostic_only_result(issue):
+    with pytest.raises(BrowserRuntimeError, match=r"^KAKAO_ROSTER_WINDOW_INVALID$"):
+        observe(FixturePage(result=issue.value))
+
+
+def _assert_isolated_chromium(fixture):
     if not PYTHON.is_file() or not BROWSERS.is_dir():
         pytest.skip("optional isolated Kakao Chromium test environment is unavailable")
+    result = subprocess.run(
+        [str(PYTHON), "-B", "-c", fixture],
+        capture_output=True,
+        timeout=25,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "TZ": "UTC",
+            "PLAYWRIGHT_BROWSERS_PATH": str(BROWSERS),
+            "PYTHONPATH": ":".join(
+                str(ROOT / entry)
+                for entry in (
+                    "packages/kakao_archive_contracts",
+                    "services/kakao_archive_collector",
+                )
+            ),
+        },
+    )
+    assert result.returncode == 0, result.stderr.decode()
+
+
+def test_collects_visible_virtual_list_keys_in_real_isolated_chromium():
     fixture = '''
 import asyncio
 from playwright.async_api import async_playwright
@@ -245,21 +273,67 @@ async def run():
 
 asyncio.run(run())
 '''
-    result = subprocess.run(
-        [str(PYTHON), "-B", "-c", fixture],
-        capture_output=True,
-        timeout=25,
-        env={
-            "PATH": "/usr/bin:/bin",
-            "TZ": "UTC",
-            "PLAYWRIGHT_BROWSERS_PATH": str(BROWSERS),
-            "PYTHONPATH": ":".join(
-                str(ROOT / entry)
-                for entry in (
-                    "packages/kakao_archive_contracts",
-                    "services/kakao_archive_collector",
-                )
-            ),
-        },
-    )
-    assert result.returncode == 0, result.stderr.decode()
+    _assert_isolated_chromium(fixture)
+
+
+def test_isolated_chromium_distinguishes_layout_refusals_without_input():
+    _assert_isolated_chromium('''
+import asyncio
+from playwright.async_api import async_playwright
+from eom_kakao_archive_collector.profile import BrowserRuntimeError
+from eom_kakao_archive_collector.room_list_observation import (
+    observe_room_list, observe_room_list_for_probe, scroll_room_list,
+)
+
+async def expect_refusal(operation, code):
+    try:
+        await operation
+    except BrowserRuntimeError as error:
+        assert error.code == 'KAKAO_ROSTER_WINDOW_' + code, error.code
+    else:
+        raise AssertionError(f'unsafe layout was accepted: {code}')
+
+async def run():
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(headless=True, channel='chromium')
+        page = await browser.new_page()
+        path = '/space/fixture/channel/fixture/chats'
+        url = 'https://business.kakao.com' + path
+        valid = """<section id=viewport style='height:60px;overflow:auto'>
+            <ul class=list_chat style='height:120px'><li data-chat-id=alpha>
+            <button type=button data-chat-id=alpha>PRIVATE_LABEL</button></li></ul></section>"""
+
+        async def fixture(route):
+            if route.request.url == url:
+                await route.fulfill(content_type='text/html; charset=utf-8', body=valid)
+            else:
+                await route.abort()
+
+        await page.route('**/*', fixture)
+        await page.goto(url, wait_until='domcontentloaded')
+        before = await observe_room_list(page, channel_path=path)
+        cases = {
+            'POPUP_MARKER_RENDERED': '<div class=chat_popup>PRIVATE_CHAT</div>' + valid,
+            'LIST_MARKER_MISSING': valid.replace('list_chat', 'unverified_list'),
+            'LIST_MARKER_NOT_RENDERED': '<div aria-hidden=true>' + valid + '</div>',
+            'LIST_MARKER_MULTIPLE_RENDERED': valid + valid.replace('id=viewport', ''),
+            'SCROLL_VIEWPORT_UNAVAILABLE': valid.replace('height:60px', 'height:0px'),
+        }
+        for code, html in cases.items():
+            await page.set_content(html, wait_until='domcontentloaded')
+            await page.evaluate("""() => {
+              window.effects = 0;
+              for (const event of ['click','submit','keydown','scroll'])
+                document.addEventListener(event, () => window.effects++, true);
+            }""")
+            await expect_refusal(observe_room_list_for_probe(page, channel_path=path), code)
+            await expect_refusal(observe_room_list(page, channel_path=path), 'LAYOUT')
+            await expect_refusal(
+                scroll_room_list(page, channel_path=path, before=before, top=10), 'LAYOUT')
+            assert await page.evaluate('window.effects') == 0
+            assert await page.locator('#viewport').evaluate('node => node.scrollTop') == 0
+            assert page.url == url
+        await browser.close()
+
+asyncio.run(run())
+''')

@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:eom:kakao:room-list-probe-sample:3.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "probe_id", "ordinal", "observed_at", "status", "view"],
+  "properties": {
+    "schema_version": {"const": "kakao-room-list-probe-sample/3.0"},
+    "probe_id": {"type": "string", "pattern": "^kakaorosterprobe_[0-9a-f]{32}$"},
+    "ordinal": {"type": "integer", "minimum": 1, "maximum": 24},
+    "observed_at": {"type": "string", "format": "date-time", "pattern": "Z$"},
+    "status": {
+      "enum": ["VIEW", "MULTIPLE_TABS", "NOT_READY", "IDENTITY", "LIMIT",
+        "POPUP_MARKER_RENDERED", "LIST_MARKER_MISSING", "LIST_MARKER_NOT_RENDERED",
+        "LIST_MARKER_MULTIPLE_RENDERED", "SCROLL_VIEWPORT_UNAVAILABLE"]
+    },
+    "view": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["loaded", "previous_overlap", "top", "viewport_height", "content_height",
+        "loading_marked", "clues"],
+      "properties": {
+        "loaded": {"$ref": "#/$defs/count"},
+        "previous_overlap": {"$ref": "#/$defs/count"},
+        "top": {"$ref": "#/$defs/pixel"},
+        "viewport_height": {"$ref": "#/$defs/height"},
+        "content_height": {"$ref": "#/$defs/height"},
+        "loading_marked": {"type": "boolean"},
+        "clues": {"$ref": "#/$defs/clues"}
+      }
+    }
+  },
+  "if": {"properties": {"status": {"const": "VIEW"}}},
+  "then": {"properties": {"view": {"type": "object"}}},
+  "else": {"properties": {"view": {"type": "null"}}},
+  "$defs": {
+    "count": {"type": "integer", "minimum": 0, "maximum": 512},
+    "pixel": {"type": "integer", "minimum": 0, "maximum": 33554432},
+    "height": {"type": "integer", "minimum": 1, "maximum": 33554432},
+    "position": {"type": "integer", "minimum": 1, "maximum": 50000},
+    "control": {
+      "enum": ["IN_PROGRESS", "UNREAD", "UNANSWERED", "ANSWERED", "COMPLETED",
+        "LABEL", "ASSIGNEE", "PERIOD", "PREVIOUS_PAGE", "NEXT_PAGE"]
+    },
+    "controls": {
+      "type": "array", "maxItems": 10, "uniqueItems": true,
+      "items": {"$ref": "#/$defs/control"}
+    },
+    "clues": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["visible_controls", "marked_controls", "list_announcement_marked",
+        "advertised_rows"],
+      "properties": {
+        "visible_controls": {"$ref": "#/$defs/controls"},
+        "marked_controls": {"$ref": "#/$defs/controls"},
+        "list_announcement_marked": {"type": "boolean"},
+        "advertised_rows": {
+          "type": ["object", "null"], "additionalProperties": false,
+          "required": ["first", "last", "size"],
+          "properties": {
+            "first": {"$ref": "#/$defs/position"},
+            "last": {"$ref": "#/$defs/position"},
+            "size": {"$ref": "#/$defs/position"}
+          }
+        }
+      }
+    }
+  }
+}

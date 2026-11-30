@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+from enum import StrEnum
 from functools import lru_cache
 from importlib.resources import files
 from typing import Annotated, Literal, Protocol, Self
@@ -35,6 +36,17 @@ type _ControlClue = Literal[
     "NEXT_PAGE",
 ]
 
+
+class RoomListLayoutIssue(StrEnum):
+    """Fixed probe-only reasons, not claims about what a person sees."""
+
+    POPUP_MARKER_RENDERED = "POPUP_MARKER_RENDERED"
+    LIST_MARKER_MISSING = "LIST_MARKER_MISSING"
+    LIST_MARKER_NOT_RENDERED = "LIST_MARKER_NOT_RENDERED"
+    LIST_MARKER_MULTIPLE_RENDERED = "LIST_MARKER_MULTIPLE_RENDERED"
+    SCROLL_VIEWPORT_UNAVAILABLE = "SCROLL_VIEWPORT_UNAVAILABLE"
+
+
 # Only the row shape used by the exact single-room navigator is supported.
 # No link addresses, message text, click, keyboard or form operations.
 # Diagnostics compare fixed UI labels locally and return only the enum, never the text.
@@ -49,11 +61,17 @@ _LIST_WINDOW = r"""async (request) => {
   const rendered = node => node instanceof HTMLElement && node.isConnected &&
     !node.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable],form') &&
     node.checkVisibility({visibilityProperty:true,opacityProperty:true});
-  if (Array.from(document.querySelectorAll('.chat_popup')).some(rendered)) return 'LAYOUT';
-  const lists = Array.from(document.querySelectorAll('.list_chat')).filter(rendered);
-  if (lists.length !== 1) return 'LAYOUT';
+  const diagnostic = typeof request !== 'string' && request.mode === 'diagnostic';
+  const layoutError = issue => diagnostic ? issue : 'LAYOUT';
+  if (Array.from(document.querySelectorAll('.chat_popup')).some(rendered))
+    return layoutError('POPUP_MARKER_RENDERED');
+  const markers = Array.from(document.querySelectorAll('.list_chat'));
+  const lists = markers.filter(rendered);
+  if (lists.length === 0)
+    return layoutError(markers.length ? 'LIST_MARKER_NOT_RENDERED' : 'LIST_MARKER_MISSING');
+  if (lists.length > 1) return layoutError('LIST_MARKER_MULTIPLE_RENDERED');
   const list = lists[0];
-  const diagnosticRows = typeof request !== 'string' && request.mode === 'diagnostic' ? [] : null;
+  const diagnosticRows = diagnostic ? [] : null;
   const keys = new Set();
   for (const row of list.querySelectorAll('li[data-chat-id]')) {
     if (!rendered(row)) continue;
@@ -76,7 +94,7 @@ _LIST_WINDOW = r"""async (request) => {
       break;
     }
   }
-  if (!scroller || scroller.clientHeight <= 0) return 'LAYOUT';
+  if (!scroller || scroller.clientHeight <= 0) return layoutError('SCROLL_VIEWPORT_UNAVAILABLE');
   const view = {schema_version: 'kakao-room-list-window/1.0', room_keys: [...keys],
     scroll: {top: Math.max(0, Math.floor(scroller.scrollTop)),
       viewport_height: scroller.clientHeight, content_height: scroller.scrollHeight},
@@ -246,7 +264,10 @@ async def _evaluate(
         raise BrowserRuntimeError("KAKAO_ROSTER_WINDOW_UNAVAILABLE") from None
     if page.url != original:
         raise BrowserRuntimeError("KAKAO_ROSTER_WINDOW_CONTEXT")
-    if isinstance(result, str) and result in _REFUSALS:
+    diagnostic = isinstance(request, dict) and request.get("mode") == "diagnostic"
+    if isinstance(result, str) and (
+        result in _REFUSALS or (diagnostic and result in RoomListLayoutIssue)
+    ):
         raise BrowserRuntimeError(f"KAKAO_ROSTER_WINDOW_{result}")
     return result
 

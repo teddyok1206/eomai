@@ -18,7 +18,12 @@ from pydantic import Field, model_validator
 from .manual_capture_files import write_capture_receipt
 from .manual_observation import download_page_path
 from .profile import BrowserRuntimeError, read_protected
-from .room_list_observation import RoomListPage, RoomListProbeView, observe_room_list_for_probe
+from .room_list_observation import (
+    RoomListLayoutIssue,
+    RoomListPage,
+    RoomListProbeView,
+    observe_room_list_for_probe,
+)
 from .supervisor import PRIVATE
 
 ARM_PATH = Path("/etc/eom/kakao-room-list-probe.json")
@@ -32,14 +37,16 @@ _SCHEMAS = {
         "sha256:c46ddcd6d9e27dcba95ea6c5277b72f3d13f0d94a12359bc4e9198df5a8c7353",
     ),
     "sample": (
-        "room-list-probe-sample-v2.schema.json",
-        "sha256:777b6e1430039eb71e6db6c437121fa1e3be63cc9d1f8c5c23b91c98f4471937",
+        "room-list-probe-sample-v3.schema.json",
+        "sha256:7408200153dc0351f336909b0bde93f98205c14728b00742f16df535a3301314",
     ),
 }
 _ProbeId = Annotated[str, Field(pattern=r"^kakaorosterprobe_[0-9a-f]{32}$")]
-type _ProbeStatus = Literal["VIEW", "MULTIPLE_TABS", "NOT_READY", "LAYOUT", "IDENTITY", "LIMIT"]
+type _ProbeStatus = (
+    Literal["VIEW", "MULTIPLE_TABS", "NOT_READY", "IDENTITY", "LIMIT"] | RoomListLayoutIssue
+)
 _OUTCOMES: dict[str, _ProbeStatus] = {
-    "KAKAO_ROSTER_WINDOW_LAYOUT": "LAYOUT",
+    **{f"KAKAO_ROSTER_WINDOW_{issue}": issue for issue in RoomListLayoutIssue},
     "KAKAO_ROSTER_WINDOW_IDENTITY": "IDENTITY",
     "KAKAO_ROSTER_WINDOW_DOM_LIMIT": "LIMIT",
 }
@@ -143,7 +150,7 @@ def _sample(
             clues=observation.clues.model_dump(mode="json"),
         )
     document = dict(
-        schema_version="kakao-room-list-probe-sample/2.0",
+        schema_version="kakao-room-list-probe-sample/3.0",
         probe_id=arm.probe_id,
         ordinal=ordinal,
         observed_at=at.isoformat().replace("+00:00", "Z"),
