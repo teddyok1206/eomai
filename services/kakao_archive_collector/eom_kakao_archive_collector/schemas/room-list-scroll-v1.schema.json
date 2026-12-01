@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:eom:kakao:room-list-scroll:1.0",
+  "oneOf": [{"$ref": "#/$defs/arm"}, {"$ref": "#/$defs/receipt"}],
+  "$defs": {
+    "probe_id": {"type": "string", "pattern": "^kakaorosterprobe_[0-9a-f]{32}$"},
+    "provider_key": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+    "utc": {"type": "string", "format": "date-time", "pattern": "Z$"},
+    "pixel": {"type": "integer", "minimum": 0, "maximum": 33554432},
+    "height": {"type": "integer", "minimum": 1, "maximum": 33554432},
+    "viewport": {
+      "type": "object", "additionalProperties": false,
+      "required": ["top", "viewport_height", "content_height", "rendered_rows"],
+      "properties": {
+        "top": {"$ref": "#/$defs/pixel"},
+        "viewport_height": {"$ref": "#/$defs/height"},
+        "content_height": {"$ref": "#/$defs/height"},
+        "rendered_rows": {"type": "integer", "minimum": 2, "maximum": 512}
+      }
+    },
+    "arm": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema_version", "probe_id", "action", "profile_id", "browser_run_id",
+        "fence_epoch", "space_key", "channel_key", "created_at", "expires_at"],
+      "properties": {
+        "schema_version": {"const": "kakao-room-list-probe-arm/2.0"},
+        "probe_id": {"$ref": "#/$defs/probe_id"},
+        "action": {"const": "SCROLL_ONCE"},
+        "profile_id": {"type": "string", "pattern": "^kakaoprofile_[0-9a-f]{32}$"},
+        "browser_run_id": {"type": "string", "pattern": "^kakaobrowserrun_[0-9a-f]{32}$"},
+        "fence_epoch": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "space_key": {"$ref": "#/$defs/provider_key"},
+        "channel_key": {"$ref": "#/$defs/provider_key"},
+        "created_at": {"$ref": "#/$defs/utc"},
+        "expires_at": {"$ref": "#/$defs/utc"}
+      }
+    },
+    "receipt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema_version", "probe_id", "command_sha256", "observed_at", "status",
+        "reason", "before", "after"],
+      "properties": {
+        "schema_version": {"const": "kakao-room-list-scroll-receipt/1.0"},
+        "probe_id": {"$ref": "#/$defs/probe_id"},
+        "command_sha256": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
+        "observed_at": {"$ref": "#/$defs/utc"},
+        "status": {"enum": ["CLAIMED", "SCROLLED", "AT_VIEWPORT_BOUNDARY", "REFUSED",
+          "NOT_CONFIRMED"]},
+        "reason": {"enum": [null, "LOADING", "LAYOUT", "CONTEXT", "DOM_LIMIT", "STALE",
+          "UNAVAILABLE", "BUSY", "WITHDRAWN", "TAB_UNAVAILABLE", "NO_MOVEMENT"]},
+        "before": {"oneOf": [{"$ref": "#/$defs/viewport"}, {"type": "null"}]},
+        "after": {"oneOf": [{"$ref": "#/$defs/viewport"}, {"type": "null"}]}
+      }
+    }
+  }
+}

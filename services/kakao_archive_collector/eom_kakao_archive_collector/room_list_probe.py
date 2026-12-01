@@ -2,12 +2,14 @@
 
 import asyncio
 import json
-from collections.abc import Sequence
+import os
+from collections.abc import Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
-from typing import Annotated, Literal, Protocol, Self
+from typing import Literal, Protocol, Self
 
 from eom_kakao_archive_contracts.auto_room_command import ProviderKey
 from eom_kakao_archive_contracts.kakao_remote import ProfileFence, ProfileId, UtcDatetime
@@ -24,6 +26,15 @@ from .room_list_observation import (
     RoomListProbeStructure,
     RoomListProbeView,
     observe_room_list_for_probe,
+)
+from .room_list_scroll import (
+    SCROLL_ARM_VERSION,
+    ListScrollRefusal,
+    RoomListProbeId,
+    RoomListScrollArm,
+    RoomListScrollReceipt,
+    scroll_receipt,
+    viewport_step,
 )
 from .supervisor import PRIVATE
 
@@ -43,12 +54,12 @@ _SCHEMAS = {
         "sha256:aa02c3b2ca1c14a791f02118c68b5177f7fd199f07b1e1a44521cb9521b1a05b",
     ),
 }
-_ProbeId = Annotated[str, Field(pattern=r"^kakaorosterprobe_[0-9a-f]{32}$")]
 type _ProbeStatus = (
     Literal["VIEW", "MULTIPLE_TABS", "NOT_READY", "IDENTITY", "LIMIT", "LIST_MARKER_MISSING"]
     | RoomListLayoutIssue
 )
 type _ProbeObservation = RoomListProbeView | RoomListProbeStructure | None
+type ScrollGuard = Callable[[], AbstractAsyncContextManager[bool]]
 _OUTCOMES: dict[str, _ProbeStatus] = {
     **{f"KAKAO_ROSTER_WINDOW_{issue}": issue for issue in RoomListLayoutIssue},
     "KAKAO_ROSTER_WINDOW_IDENTITY": "IDENTITY",
@@ -69,7 +80,7 @@ def _validator(kind: Literal["arm", "sample"]) -> Draft202012Validator:
 
 class RoomListProbeArm(FrozenModel):
     schema_version: Literal["kakao-room-list-probe-arm/1.0"]
-    probe_id: _ProbeId
+    probe_id: RoomListProbeId
     profile_id: ProfileId
     space_key: ProviderKey = Field(repr=False)
     channel_key: ProviderKey = Field(repr=False)
@@ -84,7 +95,10 @@ class RoomListProbeArm(FrozenModel):
 
     @classmethod
     def decode(cls, raw: bytes) -> Self:
-        document = json.loads(raw)
+        return cls._from_document(raw, json.loads(raw))
+
+    @classmethod
+    def _from_document(cls, raw: bytes, document: object) -> Self:
         _validator("arm").validate(document)
         if canonical_bytes(document) != raw:
             raise ValueError("KAKAO_ROSTER_PROBE_INVALID")
@@ -102,12 +116,17 @@ class RoomListProbeArm(FrozenModel):
         return f"/space/{self.space_key}/channel/{self.channel_key}/chats"
 
 
-def _read_arm(path: Path) -> RoomListProbeArm | None:
+def _read_arm(path: Path) -> RoomListProbeArm | RoomListScrollArm | None:
     try:
         raw = read_protected(
             path, uid=0, limit=2048, allowed_uids=frozenset({0}), required_mode=0o640
         )
-        return RoomListProbeArm.decode(raw)
+        document = json.loads(raw)
+        if isinstance(document, dict) and document.get("schema_version") == SCROLL_ARM_VERSION:
+            if canonical_bytes(document) != raw:
+                return None
+            return RoomListScrollArm.model_validate(document)
+        return RoomListProbeArm._from_document(raw, document)
     except (OSError, BrowserRuntimeError, ValueError, ValidationError):
         return None
 
@@ -212,6 +231,102 @@ async def _sample_armed_list(
             continue
 
 
+def _one_tab(tabs: RoomListTabs, channel_path: str) -> RoomListPage | None:
+    pages = tabs.pages
+    if len(pages) > _MAX_TABS:
+        return None
+    matches = [page for page in pages if download_page_path(page) == channel_path]
+    return matches[0] if len(matches) == 1 else None
+
+
+async def _scroll_once(
+    arm: RoomListScrollArm,
+    fence: ProfileFence,
+    tabs: RoomListTabs,
+    stopping: asyncio.Event,
+    arm_path: Path,
+) -> RoomListScrollReceipt:
+    def armed() -> bool:
+        return (
+            not stopping.is_set()
+            and arm.allows(fence, datetime.now(UTC))
+            and _read_arm(arm_path) == arm
+        )
+
+    if not armed():
+        return scroll_receipt(arm, "REFUSED", reason="WITHDRAWN")
+    page = _one_tab(tabs, arm.path)
+    if page is None:
+        return scroll_receipt(arm, "REFUSED", reason="TAB_UNAVAILABLE")
+    url = page.url
+    try:
+        before = await viewport_step(page, channel_path=arm.path, expected_url=url)
+    except ListScrollRefusal as error:
+        return scroll_receipt(arm, "REFUSED", reason=error.reason)
+    if not armed():
+        return scroll_receipt(arm, "REFUSED", reason="WITHDRAWN", before=before)
+    if _one_tab(tabs, arm.path) is not page or page.url != url:
+        return scroll_receipt(arm, "REFUSED", reason="CONTEXT", before=before)
+    if before.next_top == before.top:
+        return scroll_receipt(arm, "AT_VIEWPORT_BOUNDARY", before=before)
+    try:
+        after = await viewport_step(page, channel_path=arm.path, expected_url=url, before=before)
+    except ListScrollRefusal as error:
+        # Playwright may not have delivered a reply even if the synchronous scroll ran.
+        return scroll_receipt(arm, "NOT_CONFIRMED", reason=error.reason, before=before)
+    if not armed():
+        return scroll_receipt(arm, "NOT_CONFIRMED", reason="WITHDRAWN", before=before, after=after)
+    if _one_tab(tabs, arm.path) is not page or page.url != url:
+        return scroll_receipt(arm, "NOT_CONFIRMED", reason="CONTEXT", before=before, after=after)
+    if not before.top < after.top <= before.next_top:
+        return scroll_receipt(
+            arm, "NOT_CONFIRMED", reason="NO_MOVEMENT", before=before, after=after
+        )
+    return scroll_receipt(arm, "SCROLLED", before=before, after=after)
+
+
+async def _claimed_scroll(
+    arm: RoomListScrollArm,
+    fence: ProfileFence,
+    tabs: RoomListTabs,
+    stopping: asyncio.Event,
+    arm_path: Path,
+    output: Path,
+    guard: ScrollGuard | None,
+) -> None:
+    """Never retry an ID after the durable claim, even if no final result was written."""
+    name = f"{arm.probe_id}.scroll"
+    final = output / f"{name}.json"
+    try:
+        if final.exists() or final.is_symlink():
+            return
+        write_capture_receipt(
+            output / f"{name}.claim.json", scroll_receipt(arm, "CLAIMED").encoded()
+        )
+    except (OSError, BrowserRuntimeError, ValueError, ValidationError):
+        return
+    if guard is None:
+        receipt = scroll_receipt(arm, "REFUSED", reason="UNAVAILABLE")
+    else:
+        async with guard() as permitted:
+            if permitted:
+                receipt = await _scroll_once(arm, fence, tabs, stopping, arm_path)
+            else:
+                receipt = scroll_receipt(arm, "REFUSED", reason="BUSY")
+    try:
+        pending = output / f"{name}.next"
+        write_capture_receipt(pending, receipt.encoded())
+        os.link(pending, final, follow_symlinks=False)
+        pending.unlink()
+        directory = os.open(output, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except (OSError, BrowserRuntimeError, ValueError, ValidationError):
+        return
+
+
 async def probe_room_list(
     fence: ProfileFence,
     tabs: RoomListTabs,
@@ -219,6 +334,7 @@ async def probe_room_list(
     *,
     arm_path: Path = ARM_PATH,
     output: Path = PRIVATE,
+    scroll_guard: ScrollGuard | None = None,
 ) -> None:
     """Wait for a protected arm, independently of the lifetime of a Studio viewer."""
     if fence.mode != "MANUAL":
@@ -233,7 +349,12 @@ async def probe_room_list(
         ):
             # A removed, used or exhausted arm cannot restart this scan after reconnect.
             last_armed_at = arm.created_at
-            await _sample_armed_list(arm, fence, tabs, stopping, arm_path=arm_path, output=output)
+            if isinstance(arm, RoomListScrollArm):
+                await _claimed_scroll(arm, fence, tabs, stopping, arm_path, output, scroll_guard)
+            else:
+                await _sample_armed_list(
+                    arm, fence, tabs, stopping, arm_path=arm_path, output=output
+                )
         if not stopping.is_set():
             try:
                 await asyncio.wait_for(stopping.wait(), _ARM_POLL_SECONDS)

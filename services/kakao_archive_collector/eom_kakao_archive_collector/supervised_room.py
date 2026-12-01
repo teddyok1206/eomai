@@ -557,6 +557,11 @@ class SupervisedRoomDriver:
         if not handback and not self.stopping.is_set():
             raise BrowserRuntimeError("KAKAO_SUPERVISED_HAND_BACK_UNCONFIRMED")
 
+    @property
+    def busy(self) -> bool:
+        # A finished task is still held until advance checks its input handback.
+        return self._task is not None
+
     def advance(self) -> None:
         if self._task is not None:
             if not self._task.done():

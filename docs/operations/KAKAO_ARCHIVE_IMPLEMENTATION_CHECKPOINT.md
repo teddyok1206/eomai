@@ -1,5 +1,24 @@
 # KakaoTalk 구현 체크포인트
 
+## MANUAL 상담 목록 한 단계 스크롤 — 2026-12-01 16:42 UTC, 소스 검증
+
+- 실제 목록의 반복 행/스크롤 영역 모양을 기준으로, 버튼/키나 물리 좌표 없이 확인된
+  DOM 컨테이너만 한 화면 절반 이내로 한 번 내리는 2.0 보호 arm을 추가했다.
+  기존 읽기 전용 arm, 한 방 수집과 AUTO/주기 수집 인가 경계는 변경하지 않는다.
+  같은 ID의 선행 claim은 새 브라우저 입력을 금지하고 애매한 결과는 성공이 아니다.
+- 권한 있는 서버 운영자의 설치본 명령은 `python -I -B -m
+  eom_kakao_archive_collector.room_list_scroll_operator request --binding … --space …
+  --channel …`이다. 현재 MANUAL browser/정확한 viewer grant와 종료 기한을 다시
+  확인한다. 완료 후 같은 요청 ID는 `result <request_id>`로 조회만 한다. 동일 요청의
+  판정이 불명확해도 요청을 자동 반복하지 않는다. 공개 Studio 버튼과 새 정책은 없다.
+- 집중 회귀 123건 및 formatter/lint/type을 통과했다. 격리 Chromium에서 실제 DOM
+  스크롤, 팝업/로딩/중복 목록 거절, 사이드바·문서 위치·클릭·키 입력·기타 요청 0건을
+  검증했다. 현재 기록은 운영 설치나 실제 한 단계 스크롤 성공이 아니다.
+- 별개 관측: 16:07 UTC에 시작한 운영 창은 viewer 절대 만료 직후 닫혔다. 기존
+  창 행은 `CLOSED/RUNTIME_FAILED`, viewer는 `ENDED/EXPIRED/STOP_UNCONFIRMED`다.
+  닫힘 요청·기록 수정·재실행은 하지 않았다. 이 스크롤 변경은 기존 viewer 종료에서
+  실패를 분류하는 로직을 고치지 않는다.
+
 ## 실제 상담 목록 V5 진단 및 제한 스크롤 — 2026-12-01 16:09–16:17 UTC
 
 - 운영자가 연 MANUAL 창에서 배포한 V5 보호 진단을 뒤늦게 켰고, 기존 채널 exact 경로의

@@ -18,7 +18,9 @@ from .profile import BrowserRuntimeError
 from .room_list_structure import ROOM_LIST_SHAPE_JS, UnknownRoomListLayout
 
 _SCHEMA_SHA256 = "sha256:bec1d4eaa3f4170f849558a3ca43c3fbe540c44df9e8d266cd85b6a5fb1f05b8"
-_CHANNEL_LIST = re.compile(r"/space/[A-Za-z0-9_-]{1,128}/channel/[A-Za-z0-9_-]{1,128}/chats")
+ROOM_LIST_CHANNEL_PATH = re.compile(
+    r"/space/[A-Za-z0-9_-]{1,128}/channel/[A-Za-z0-9_-]{1,128}/chats"
+)
 _REFUSALS = frozenset({"CONTEXT", "LOADING", "DOM_LIMIT", "LAYOUT", "IDENTITY", "STALE"})
 _OBSERVE_SECONDS = 1.5
 _ScrollPixel = Annotated[int, Field(strict=True, ge=0, le=33554432)]
@@ -318,7 +320,10 @@ _PROBE_RESULT: TypeAdapter[RoomListProbeView | RoomListProbeStructure] = TypeAda
 async def _evaluate(
     page: RoomListPage, channel_path: str, request: str | dict[str, object]
 ) -> object:
-    if not _CHANNEL_LIST.fullmatch(channel_path) or download_page_path(page) != channel_path:
+    if (
+        not ROOM_LIST_CHANNEL_PATH.fullmatch(channel_path)
+        or download_page_path(page) != channel_path
+    ):
         raise BrowserRuntimeError("KAKAO_ROSTER_WINDOW_CONTEXT")
     original = page.url
     try:

@@ -12,7 +12,8 @@ import socket
 import stat
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Protocol, cast
 
@@ -249,8 +250,31 @@ async def run_manual(config: setup.ManualSetup, stopping: asyncio.Event) -> None
         input_control = XvncInputControl(
             lambda arguments: run_input_config(arguments, setup.child_environment())
         )
-        supervised = SupervisedRoomDriver(config.fence, opened, downloads, input_control, stopping)
-        roster_probe = asyncio.create_task(probe_room_list(config.fence, opened, stopping))
+        collection = supervised = SupervisedRoomDriver(
+            config.fence, opened, downloads, input_control, stopping
+        )
+        scrolling = False
+
+        @asynccontextmanager
+        async def scroll_guard() -> AsyncIterator[bool]:
+            nonlocal scrolling
+            if scrolling or collection.busy or stopping.is_set() or closed.is_set():
+                yield False
+                return
+            # This flag and advance are checked in the same browser event loop.
+            scrolling = True
+            try:
+                try:
+                    _, pointer, _ = await input_control.snapshot()
+                except BrowserRuntimeError:
+                    pointer = "0"
+                yield pointer == "1" and not stopping.is_set() and not closed.is_set()
+            finally:
+                scrolling = False
+
+        roster_probe = asyncio.create_task(
+            probe_room_list(config.fence, opened, stopping, scroll_guard=scroll_guard)
+        )
         while not stopping.is_set():
             if child.poll() is not None:
                 raise BrowserRuntimeError("KAKAO_BROWSER_XVNC_EXITED")
@@ -259,7 +283,8 @@ async def run_manual(config: setup.ManualSetup, stopping: asyncio.Event) -> None
             downloads.observe_incoming()
             if downloads.failure is not None:
                 raise downloads.failure
-            supervised.advance()
+            if not scrolling:
+                collection.advance()
             try:
                 await asyncio.wait_for(stopping.wait(), timeout=0.1)
             except TimeoutError:
