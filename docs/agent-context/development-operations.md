@@ -84,6 +84,10 @@ KakaoTalk 학생 명부·보관·보고서용 0105는 protected context/admissio
 KakaoTalk 주기 수집 0111은 별도 context/admission 1.36으로 정해진 0105에서만
 이행한다. 이미 0111이면 조회만 한다. 합성 DB 검증과 배포 빌드는 모드 전환이 아니며,
 한 방 모드 및 worker/GPU·QUERY pin 보존과 실방 범위 승인·주기 활성화는 별개다.
+창 유지 0112는 context/admission 1.37로 같은 0105에서 이행한다. 새 head에서는 이미
+검증한 0112 묶음을 유지하고, 창 유지 문제에만 기존 Catalog 옵션을 끄는 복귀를 쓴다.
+운영 설치와 실제 채팅 목록 진단은
+[체크포인트](../operations/KAKAO_ARCHIVE_IMPLEMENTATION_CHECKPOINT.md)에서 구분한다.
 
 Excel 콘텐츠 편성0075/0076은 같은 protected operator의 context/admission1.22를 사용한다.
 정확한0074 predecessor부터 `MIGRATION_UPGRADE_0076_FROM_0074`로 이동하며 기존 migration은

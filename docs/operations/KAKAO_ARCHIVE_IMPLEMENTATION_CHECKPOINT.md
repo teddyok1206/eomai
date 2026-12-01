@@ -1,5 +1,28 @@
 # KakaoTalk 구현 체크포인트
 
+## 창 유지 및 목록 읽기 진단 운영 설치 — 2026-12-01 02:27 UTC
+
+- 운영자가 승인한 동일 콘솔에서 `45cd982b`의 보호 context 1.37 `ADMIT`을 완료했다.
+  별도로 `ebc9b6b4`의 V5 수집기만 기존 세 잠금과 원격 창 정지 상태에서 교체했다.
+  실제 수집기 시스템 계정에서 설치 wheel·스키마·MANUAL hook을 확인했다. 이전 V4 파일은
+  `/opt/eom/kakao-browser/roster-probe-ebc9b6b4/activation.kInzSx03/previous`에 남긴다.
+- 동일 보호 소스에서 Web 전체 wheel closure를 오프라인 검증했고, 새 runtime에서
+  API/Catalog/Web 실제 서비스 계정의 import를 확인했다. 새 설치 경로는
+  `/opt/eom/api-releases/45cd982b0050195f067c22966a1d91b2564409d3`다.
+- 전환 전 보호 NAS backup dump/manifest를 생성하고 TOC, 크기·SHA-256을 확인했다.
+  백업은 `eom_20261201T021346Z_23e147377a9d.dump` 14,963,243,121바이트다.
+  사전 점검에서 11월 23일 이전의 대기 명령 14건 및 상태가 남은 job 62건을 구분했다.
+  현재 실행 중 lease·명령과 HWPX/채팅/Kakao 작업은 0건이었고 위 기록은 변경하지 않았다.
+- `MIGRATION_UPGRADE_0112_FROM_0105`, `CATALOG_ROLE_RECONCILE`,
+  `MIGRATION_VERIFY_0112`, `API_ISOLATION_VERIFY`가 통과했다. 실제 Studio HTTPS
+  READY와 제공된 Kakao Web JS의 설치 SHA-256을 대조했다. API/Catalog/Studio만
+  새 설치본으로 바뀌었고 Workflow·HWPX PID 및 GPU/QUERY 설치 pin은 그대로다.
+- 실제 Catalog 실행 환경에서 `EOM_KAKAO_MANUAL_WINDOW_RETENTION=ENABLED` 및
+  `EOM_KAKAO_COLLECTION_MODE=ONE_ROOM`을 확인했다. 진단의 보호 scope 후보가
+  1개인 것만 확인했으며 아직 진단 arm, 실제 Kakao 화면 관측·사용자 재접속 검증,
+  전체 목록 승인 또는 주기 수집 활성화는 하지 않았다. 다음은 사용자가 연 기존 관리
+  채널의 상담 목록에서 구조 집계 한 번을 읽는 것이다. 클릭·전송·수집은 하지 않는다.
+
 ## 창 유지 배포 후보의 설치본 검증과 복귀 방식 — 2026-11-30 17:36 UTC, 운영 미변경
 
 - 실제 운영 0105 패키지 `588404f2`와 배포 후보 `45cd982b`를 같은 보호 표시자
