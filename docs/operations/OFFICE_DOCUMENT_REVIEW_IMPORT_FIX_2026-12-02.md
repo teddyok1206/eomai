@@ -22,6 +22,10 @@
   원본의 쪽 번호/수식 속성을 덮어쓰거나 오류 glyph를 숨기지 않았다.
 - 최종 OXT의 실제 Java 클래스, Catalog 검토 연결/기존 미리보기와 converter의 기존
   회귀 117건, formatter/linter, 변경 Python 모듈 type 검사와 unit 구문 검사를 통과했다.
+- 배포 후보 platform wheel의 RECORD 3,091개를 검증했다. 운영 설치와 대조한 실행 코드
+  차이는 자료 검토 intake, 고정 변환기와 profile 3개뿐이다. 격리 설치본 회귀 58건이
+  통과했다. wheel SHA-256은
+  `d087631cd88ced24e289e350408c8da94b2992a2b1bcaff0e4f32a2570f35c69`다.
 - 현재 단일 자료 검토 계약은 최대 32쪽(`PdfDocumentReviewRequest`)이다. 이 86쪽
   변환 성공은 전체 검토 처리의 증거가 아니다. 지원 범위로 나눠 제출하거나 별도 큰 문서
   검토 설계가 필요하다. 문서를 몰래 자르거나 계약 상한을 바꾸지는 않았다.
