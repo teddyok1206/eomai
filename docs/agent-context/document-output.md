@@ -88,6 +88,11 @@ lock으로 직렬화한다. 재조회는 변환하지 않는다. `office_pdf_qua
 읽는 고정 후속 profile이다. DB 미리보기의 choice-layout-v3와 학습 입력은 그대로다.
 변환된 PDF의 품질 통과와 검토 request의 쪽수·이미지 용량 허용은 각각 확인한다.
 
+단일 자료 검토의 32쪽 제한 제거는 [대형 단일 자료 검토](../architecture/SINGLE_DOCUMENT_REVIEW_EXTENDED_PAGES.md)를
+본다. 32쪽 이하는 기존 request/definition 그대로, 33쪽부터 동일 교과서 정책의 새 전송
+계약에서 전체 페이지를 검증한다. 짝 검토 제한과 공통 입력 자원 제한은 바뀌지 않는다.
+실제 활성화에는 호환 API·Catalog·runner·Studio와 새 definition import가 모두 필요하다.
+
 PDF·HWP·HWPX 입력을 검증하고, Office 입력에는 앞단 변환을 붙여 검토용 PDF/페이지를
 사용한다. 문제지·해설지는 각 역할과 source/page identity를 유지한다. 원본 PDF 자체는
 고치지 않는다. 위치 표시와 annotation/comment-panel PDF는 별도 파생 결과다. HWPX 교정은

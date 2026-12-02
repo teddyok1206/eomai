@@ -125,7 +125,11 @@ def test_fixed_worker_argument_selects_only_its_own_bundle(monkeypatch, argument
         instance,
         h2orestart_bundle=profile.h2orestart_bundle,
         h2orestart_bundle_sha256=profile.h2orestart_sha256,
-        pdf_quality_validator=worker.require_office_pdf_math_quality,
+        pdf_quality_validator=(
+            worker._require_review_pdf_math_quality
+            if profile == DOCUMENT_REVIEW_OFFICE_PROFILE
+            else worker.require_office_pdf_math_quality
+        ),
     )
     outcome.assert_called_once_with(
         instance, error=None, h2orestart_bundle=profile.h2orestart_bundle

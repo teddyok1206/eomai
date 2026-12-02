@@ -3479,11 +3479,17 @@ class QueryAdapter:
                 if isinstance(result, PdfDocumentReviewRoleResultV4)
                 else PdfDocumentReviewResultMemberPointer
             )
-            return pointer_model(
-                artifact_id=result.artifact.logical_artifact_id,
-                artifact_revision_id=result.artifact.revision_id,
-                sha256=expected_sha256,
-                content_length=revision.content_bytes,
+            schema_ref = single_document_review_contract_for_definition(
+                workflow.definition_version
+            ).schema_ref
+            return pointer_model.model_validate(
+                {
+                    "artifact_id": result.artifact.logical_artifact_id,
+                    "artifact_revision_id": result.artifact.revision_id,
+                    "sha256": expected_sha256,
+                    "content_length": revision.content_bytes,
+                    "schema_ref": schema_ref,
+                }
             )
 
     def document_review_annotation_inputs(
@@ -3524,6 +3530,7 @@ class QueryAdapter:
                 "https://eom.local/schemas/workflow/roles/pdf-document-review-result-v1.schema.json",
                 "https://eom.local/schemas/workflow/roles/pdf-document-review-result-v4.schema.json",
                 "https://eom.local/schemas/workflow/roles/pdf-document-review-result-v5.schema.json",
+                "https://eom.local/schemas/workflow/roles/pdf-document-review-result-v7.schema.json",
                 "https://eom.local/schemas/workflow/roles/paired-document-review-result-v2.schema.json",
                 "https://eom.local/schemas/workflow/roles/paired-document-review-result-v3.schema.json",
                 "https://eom.local/schemas/workflow/roles/paired-document-review-result-v4.schema.json",
@@ -3590,7 +3597,13 @@ class QueryAdapter:
                     artifact_revision_id=result.artifact.revision_id,
                     sha256=expected_sha256,
                     content_length=revision.content_bytes,
-                    schema_ref="https://eom.local/schemas/workflow/roles/pdf-document-review-result-v5.schema.json",
+                    schema_ref=cast(
+                        Literal[
+                            "https://eom.local/schemas/workflow/roles/pdf-document-review-result-v5.schema.json",
+                            "https://eom.local/schemas/workflow/roles/pdf-document-review-result-v7.schema.json",
+                        ],
+                        schema_ref,
+                    ),
                 )
                 if isinstance(result, PdfDocumentReviewRoleResultV5)
                 else DocumentReviewResultMemberPointerV2(
@@ -3910,7 +3923,7 @@ class QueryAdapter:
             "content_hash": pointer.content_hash,
         }
         worker_request = worker_input.request if worker_input is not None else None
-        if contract.result_schema == "pdf-document-review-result@5.0":
+        if contract.textbook_grounded:
             try:
                 if not isinstance(result, PdfDocumentReviewRoleResultV5) or not isinstance(
                     worker_request, PdfDocumentReviewWorkerRequestV5
@@ -4004,7 +4017,8 @@ class QueryAdapter:
             or job.request_hash != expected_request_hash
             or job.logical_artifact_id != pointer.logical_artifact_id
             or job.revision_id != pointer.revision_id
-            or job.worker_slot_id != "06"
+            or job.worker_slot_id is None
+            or (not contract.textbook_grounded and job.worker_slot_id != "06")
             or worker_input.protocol_version != job.protocol_version
             or worker_input.workflow_id != workflow_id
             or worker_input.step_run_id != step.step_run_id
@@ -4032,7 +4046,7 @@ class QueryAdapter:
             or manifest.content_hash != pointer.content_hash
             or manifest.file_name != "result.json"
             or manifest.media_type != "application/json"
-            or manifest.worker_slot != "06"
+            or manifest.worker_slot != job.worker_slot_id
             or event.job_id != pointer.job_id
             or event.from_state != "COMMITTING"
             or event.to_state != "SUCCEEDED"

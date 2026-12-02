@@ -322,6 +322,7 @@ class PdfDocumentReviewResultMemberPointerV3(PdfDocumentReviewResultMemberPointe
         "https://eom.local/schemas/workflow/roles/pdf-document-review-result-v1.schema.json",
         "https://eom.local/schemas/workflow/roles/pdf-document-review-result-v4.schema.json",
         "https://eom.local/schemas/workflow/roles/pdf-document-review-result-v5.schema.json",
+        "https://eom.local/schemas/workflow/roles/pdf-document-review-result-v7.schema.json",
     ] = "https://eom.local/schemas/workflow/roles/pdf-document-review-result-v5.schema.json"  # type: ignore[assignment]
 
 
@@ -750,6 +751,7 @@ class DocumentReviewResultMemberPointerV3(DocumentReviewResultMemberPointerV2):
         "https://eom.local/schemas/workflow/roles/paired-document-review-result-v2.schema.json",
         "https://eom.local/schemas/workflow/roles/pdf-document-review-result-v4.schema.json",
         "https://eom.local/schemas/workflow/roles/pdf-document-review-result-v5.schema.json",
+        "https://eom.local/schemas/workflow/roles/pdf-document-review-result-v7.schema.json",
     ]
 
 

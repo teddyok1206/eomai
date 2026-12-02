@@ -82,6 +82,7 @@ from eom_workflow.document_review import (
     PairedDocumentReviewRequest,
     PairedDocumentReviewRequestV2,
     PdfDocumentReviewRequest,
+    PdfDocumentReviewRequestV2,
 )
 from eom_workflow.item_production_settings import SETTINGS_DEFINITION_KEY, SETTINGS_ROLE_PROTOCOL
 from eom_workflow.models import CustomerSupportCase, ExpectedWorkflowResolution
@@ -106,6 +107,7 @@ from eom_workflow.similarity_control import (
     validate_similarity_plan_context,
 )
 from eom_workflow.single_document_review_contract import (
+    EXTENDED_SINGLE_DOCUMENT_REVIEW,
     single_document_review_contract_for_definition,
 )
 from jsonschema import ValidationError as JsonSchemaValidationError
@@ -1232,12 +1234,15 @@ def resolve_pdf_document_review_plan(
         )
     except ValueError as exc:
         raise ControlPlaneError("CONTROL_WORKFLOW_PROTOCOL_INVALID", str(exc)) from exc
-    if workflow_role_schema_version != review_contract.protocol_version:
+    if workflow_role_schema_version != review_contract.protocol_version or isinstance(
+        review_request, PdfDocumentReviewRequestV2
+    ) != (review_contract == EXTENDED_SINGLE_DOCUMENT_REVIEW):
         raise ControlPlaneError(
             "CONTROL_WORKFLOW_PROTOCOL_INVALID",
             "single document review protocol differs from its pinned definition",
         )
-    textbook_successor = review_contract.result_schema == "pdf-document-review-result@5.0"
+    textbook_successor = review_contract.textbook_grounded
+    preset_protocol = review_contract.preset_protocol_version
     if textbook_successor != (textbook_evidence is not None) or (
         textbook_evidence is not None
         and textbook_evidence.review_input_sha256 != review_request.request_sha256
@@ -1305,15 +1310,13 @@ def resolve_pdf_document_review_plan(
         or revision is None
         or revision.preset_id != logical.preset_id
         or revision.state != "RELEASED"
-        or workflow_role_schema_version not in revision.compatible_workflow_protocols
+        or preset_protocol not in revision.compatible_workflow_protocols
     ):
         raise ControlPlaneError(
             "CONTROL_PRESET_NOT_PUBLISHED",
             "PDF document review preset is not published",
         )
-    preset = _document_review_preset(
-        revision, workflow_role_schema_version=workflow_role_schema_version
-    )
+    preset = _document_review_preset(revision, workflow_role_schema_version=preset_protocol)
     if textbook_evidence is not None:
         retrieval_policy = (
             preset.retrieval_policy if isinstance(preset, ExecutionPresetRevisionV2) else None

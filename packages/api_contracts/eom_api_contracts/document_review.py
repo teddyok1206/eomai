@@ -489,7 +489,7 @@ class DocumentReviewCorrectionView(ApiModel):
 
 
 class PdfDocumentReviewPageView(ApiModel):
-    page_number: int = Field(ge=1, le=32)
+    page_number: int = Field(ge=1)
     width_px: int = Field(ge=64, le=16384)
     height_px: int = Field(ge=64, le=16384)
     rotation_degrees: Literal[0, 90, 180, 270]
@@ -498,7 +498,7 @@ class PdfDocumentReviewPageView(ApiModel):
     image_url: str = Field(
         pattern=(
             r"^/api/v1/pdf-document-reviews/workflow_[0-9a-f]{32}/pages/"
-            r"(?:[1-9]|[12][0-9]|3[0-2])/image$"
+            r"[1-9][0-9]*/image$"
         )
     )
 
@@ -644,8 +644,8 @@ class PdfDocumentReviewView(ApiModel):
     )
     source_format: DocumentReviewSourceFormat = "PDF"
     source_pdf_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-    page_count: int = Field(ge=1, le=32)
-    pages: tuple[PdfDocumentReviewPageView, ...] = Field(min_length=1, max_length=32)
+    page_count: int = Field(ge=1)
+    pages: tuple[PdfDocumentReviewPageView, ...] = Field(min_length=1)
     preset_key: PdfReviewPresetKey
     preset_display_name: Literal["N제", "주간지", "모의고사"]
     additional_guidance_sha256: str | None = Field(

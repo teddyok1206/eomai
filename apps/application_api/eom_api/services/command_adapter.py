@@ -74,6 +74,7 @@ from eom_workflow import (
     PairedDocumentReviewRequest,
     PairedDocumentReviewRequestV2,
     PdfDocumentReviewRequest,
+    PdfDocumentReviewRequestV2,
     ResolvedExecutionPlan,
     ResolvedExecutionPlanV3,
     WorkflowRequest,
@@ -89,6 +90,11 @@ from eom_workflow.control_plane import (
 )
 from eom_workflow.schemas import result_schema_protocol
 from eom_workflow.similarity_control import parse_post_registration_grounded_plan
+from eom_workflow.single_document_review_contract import (
+    EXTENDED_SINGLE_DOCUMENT_REVIEW,
+    TEXTBOOK_SINGLE_DOCUMENT_REVIEW,
+    single_document_review_contract_for_definition,
+)
 from eom_workflow_runner.errors import WorkflowError, WorkflowErrorCode
 from eom_workflow_runner.item_similarity_preparation import SupportedPreparedItemSimilarity
 from eom_workflow_runner.models import (
@@ -1144,7 +1150,13 @@ class CommandAdapter:
         *,
         idempotency_key: str,
     ) -> tuple[str, str, int]:
-        """Create one successor PDF review after authorized textbook Graph publication."""
+        """Create one PDF review after authorized textbook Graph publication."""
+
+        review_contract = (
+            EXTENDED_SINGLE_DOCUMENT_REVIEW
+            if isinstance(review_request, PdfDocumentReviewRequestV2)
+            else TEXTBOOK_SINGLE_DOCUMENT_REVIEW
+        )
 
         replay = self._single_document_review_start_replay(
             review_request, actor=actor, idempotency_key=idempotency_key
@@ -1156,7 +1168,7 @@ class CommandAdapter:
                 preset = current_knowledge_backed_preset(
                     preflight_session,
                     preset_key="pdf-document-review",
-                    workflow_role_schema_version="workflow-role/1.31.0",
+                    workflow_role_schema_version=review_contract.preset_protocol_version,
                 )
             except ControlPlaneError as exc:
                 raise ApiError(
@@ -1225,7 +1237,7 @@ class CommandAdapter:
             actor=actor,
             idempotency_key=idempotency_key,
             definition_key="pdf-document-review",
-            definition_version="1.4.0",
+            definition_version=review_contract.definition_version,
         )
         if replay is not None:
             return replay
@@ -1233,7 +1245,7 @@ class CommandAdapter:
             definition = admitted_workflow_definition(
                 session,
                 definition_key="pdf-document-review",
-                definition_version="1.4.0",
+                definition_version=review_contract.definition_version,
             )
             if definition is None:
                 raise ApiError(
@@ -1252,7 +1264,7 @@ class CommandAdapter:
                 for step in compiled.definition.steps
                 if isinstance(step, AgentStep)
             }
-            if protocols != {"workflow-role/1.31.0"}:
+            if protocols != {review_contract.protocol_version}:
                 raise ApiError(
                     503,
                     "PDF_DOCUMENT_REVIEW_CONTRACT_INVALID",
@@ -1535,6 +1547,9 @@ class CommandAdapter:
             if workflow is None:
                 return None
             try:
+                review_contract = single_document_review_contract_for_definition(
+                    workflow.definition_version
+                )
                 stored = load_persisted_workflow_request(workflow.initial_request)
             except ValueError as exc:
                 raise WorkflowError(
@@ -1545,12 +1560,14 @@ class CommandAdapter:
                 workflow.created_actor_type != "human"
                 or workflow.created_actor_id != actor.actor_id
                 or workflow.definition_key != "pdf-document-review"
-                or workflow.definition_version not in {"1.0.0", "1.3.0", "1.4.0"}
+                or not isinstance(stored, WorkflowRequest)
+                or isinstance(request, PdfDocumentReviewRequestV2)
+                != (review_contract == EXTENDED_SINGLE_DOCUMENT_REVIEW)
                 or stored.request_name != "PDF_DOCUMENT_REVIEW_REQUEST"
                 or stored.pdf_document_review_request != request
                 or (
                     (stored.document_review_textbook_evidence is not None)
-                    != (workflow.definition_version == "1.4.0")
+                    != review_contract.textbook_grounded
                 )
             ):
                 raise WorkflowError(

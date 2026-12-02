@@ -25,6 +25,7 @@ declare -A FILES=(
   ["${REPOSITORY_ROOT}/config/workflows/pdf-document-review.v1.3.yaml"]="${WORKFLOW_ROOT}/pdf-document-review-single.yaml"
   ["${REPOSITORY_ROOT}/config/workflows/pdf-document-review.v1.4.yaml"]="${WORKFLOW_ROOT}/pdf-document-review-textbook.yaml"
   ["${REPOSITORY_ROOT}/config/workflows/pdf-document-review.v1.5.yaml"]="${WORKFLOW_ROOT}/pdf-document-review-paired-textbook.yaml"
+  ["${REPOSITORY_ROOT}/config/workflows/pdf-document-review.v1.6.yaml"]="${WORKFLOW_ROOT}/pdf-document-review-extended.yaml"
   ["${REPOSITORY_ROOT}/config/workflows/legacy-item-extraction.v1.yaml"]="${WORKFLOW_ROOT}/legacy-item-extraction.yaml"
   ["${REPOSITORY_ROOT}/config/workflows/external-item-learning.v1.yaml"]="${WORKFLOW_ROOT}/external-item-learning.yaml"
   ["${REPOSITORY_ROOT}/config/workflows/legacy-item-editorial-compatibility.v1.yaml"]="${WORKFLOW_ROOT}/legacy-item-editorial-compatibility.yaml"

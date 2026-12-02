@@ -24,6 +24,9 @@ from eom_workflow import (
     validate_single_document_review_textbook_usage,
 )
 from eom_workflow.shared_model_execution_plans import SharedPairedReviewPlan, SharedSingleReviewPlan
+from eom_workflow.single_document_review_contract import (
+    single_document_review_contract_for_definition,
+)
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from sqlalchemy.orm import Session
 
@@ -65,6 +68,7 @@ def validate_single_document_textbook_for_commit(
             else ResolvedExecutionPlanV25
         )
         plan = kind.model_validate(record.canonical_document)
+        contract = single_document_review_contract_for_definition(plan.workflow_definition_version)
     except ValueError as exc:
         raise EvidenceUsageValidationError(
             "REVIEW_TEXTBOOK_PLAN_INVALID", "textbook review plan is invalid"
@@ -80,9 +84,10 @@ def validate_single_document_textbook_for_commit(
         or plan.review_request_sha256 != request.review_request.request_sha256
         or plan.document != request.review_request.document
         or plan.textbook_evidence != binding
-        or worker_input.protocol_version != "workflow-role/1.31.0"
+        or not contract.textbook_grounded
+        or worker_input.protocol_version != contract.protocol_version
         or worker_input.role != "support"
-        or result.protocol_version != "workflow-role/1.31.0"
+        or result.protocol_version != contract.protocol_version
         or result.role != "support"
         or result.job_id != worker_input.job_id
         or result.step_run_id != worker_input.step_run_id

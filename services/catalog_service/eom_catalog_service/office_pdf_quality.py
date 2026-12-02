@@ -13,13 +13,16 @@ class OfficePdfMathQualityError(ValueError):
     """The derived PDF is unreadable or contains a known renderer error marker."""
 
 
-def require_office_pdf_math_quality(path: Path) -> None:
+def require_office_pdf_math_quality(
+    path: Path, *, max_pages: int | None = MAX_QUALITY_PAGES
+) -> None:
     try:
         with fitz.open(path) as document:
             if (
                 not document.is_pdf
                 or document.is_encrypted
-                or not 1 <= len(document) <= MAX_QUALITY_PAGES
+                or len(document) < 1
+                or (max_pages is not None and len(document) > max_pages)
             ):
                 raise OfficePdfMathQualityError("Office PDF page range or encryption is invalid")
             count = 0

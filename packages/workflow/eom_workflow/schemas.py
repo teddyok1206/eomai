@@ -72,6 +72,7 @@ from eom_workflow.document_review import (
     PairedDocumentReviewWorkerRequestV3,
     PdfDocumentReviewWorkerRequest,
     PdfDocumentReviewWorkerRequestV5,
+    PdfDocumentReviewWorkerRequestV7,
 )
 from eom_workflow.inference_transfer import (
     InferenceTransferPairWorkerRequest,
@@ -183,6 +184,7 @@ from eom_workflow.models import (
     PdfDocumentReviewRoleResult,
     PdfDocumentReviewRoleResultV4,
     PdfDocumentReviewRoleResultV5,
+    PdfDocumentReviewRoleResultV7,
     RegistrationRoleResult,
     ReviewRoleResult,
     RoleResult,
@@ -302,6 +304,7 @@ ROLE_ALLOWED_RESULT_SCHEMAS: dict[str, frozenset[str]] = {
             "pdf-document-review-result@4.0",
             "pdf-document-review-result@5.0",
             "pdf-document-review-result@6.0",
+            "pdf-document-review-result@7.0",
             "item-inference-transfer-pair-result@1.0",
             "item-inference-transfer-pair-result@1.1",
         }
@@ -390,6 +393,7 @@ RESULT_SCHEMA_FILES = {
     "pdf-document-review-result@3.0": "paired-document-review-result-v3.schema.json",
     "pdf-document-review-result@4.0": "pdf-document-review-result-v4.schema.json",
     "pdf-document-review-result@5.0": "pdf-document-review-result-v5.schema.json",
+    "pdf-document-review-result@7.0": "pdf-document-review-result-v7.schema.json",
     "pdf-document-review-result@6.0": "paired-document-review-result-v4.schema.json",
     "item-inference-transfer-pair-result@1.0": "item-inference-transfer-pair-result-v1.schema.json",
     "item-inference-transfer-pair-result@1.1": "item-inference-transfer-pair-result-v2.schema.json",
@@ -443,6 +447,7 @@ INPUT_SCHEMA_FILES_V1_40 = {"support": "material-learning-input-v3.schema.json"}
 INPUT_SCHEMA_FILES_V1_41 = {"support": "kakao-concepts-input-v1.schema.json"}
 INPUT_SCHEMA_FILES_V1_42 = {"authoring": "item-production-settings-input-v1.schema.json"}
 INPUT_SCHEMA_FILES_V1_43 = {"support": "kakao-report-coupling-input-v1.schema.json"}
+INPUT_SCHEMA_FILES_V1_44 = {"support": "pdf-document-review-input-v7.schema.json"}
 RESULT_SCHEMA_PROTOCOLS = {
     **{schema_id: "workflow-role/1.0.1" for schema_id in ROLE_RESULT_SCHEMAS.values()},
     **{
@@ -477,6 +482,7 @@ RESULT_SCHEMA_PROTOCOLS = {
     "pdf-document-review-result@3.0": "workflow-role/1.27.0",
     "pdf-document-review-result@4.0": "workflow-role/1.28.0",
     "pdf-document-review-result@5.0": "workflow-role/1.31.0",
+    "pdf-document-review-result@7.0": "workflow-role/1.44.0",
     "pdf-document-review-result@6.0": "workflow-role/1.32.0",
     "item-inference-transfer-pair-result@1.0": "workflow-role/1.29.0",
     "item-inference-transfer-pair-result@1.1": "workflow-role/1.30.0",
@@ -569,6 +575,7 @@ PROTOCOL_INPUT_SCHEMAS = {
     "workflow-role/1.41.0": INPUT_SCHEMA_FILES_V1_41,
     SETTINGS_ROLE_PROTOCOL: INPUT_SCHEMA_FILES_V1_42,
     REPORT_ROLE_PROTOCOL: INPUT_SCHEMA_FILES_V1_43,
+    "workflow-role/1.44.0": INPUT_SCHEMA_FILES_V1_44,
 }
 WorkflowProtocolVersion = Literal[
     "workflow-role/1.0.1",
@@ -615,6 +622,7 @@ WorkflowProtocolVersion = Literal[
     "workflow-role/1.41.0",
     "workflow-role/1.42.0",
     "workflow-role/1.43.0",
+    "workflow-role/1.44.0",
 ]
 ROLE_SCHEMA_FILES = tuple(
     sorted(
@@ -657,6 +665,7 @@ ROLE_SCHEMA_FILES = tuple(
             *INPUT_SCHEMA_FILES_V1_41.values(),
             *INPUT_SCHEMA_FILES_V1_42.values(),
             *INPUT_SCHEMA_FILES_V1_43.values(),
+            *INPUT_SCHEMA_FILES_V1_44.values(),
         }
     )
 )
@@ -1949,6 +1958,7 @@ def _role_input_schema(role: str, protocol_version: str = "workflow-role/1.0.1")
             "workflow-role/1.41.0",
             SETTINGS_ROLE_PROTOCOL,
             REPORT_ROLE_PROTOCOL,
+            "workflow-role/1.44.0",
         },
     )
 
@@ -1995,6 +2005,7 @@ def _role_result_schema(schema_id: str) -> dict[str, Any]:
             "item-inference-transfer-pair-result@1.1",
             "pdf-document-review-result@5.0",
             "pdf-document-review-result@6.0",
+            "pdf-document-review-result@7.0",
         },
     )
 
@@ -2259,6 +2270,7 @@ def validate_role_result(value: object, role: str, schema_id: str) -> RoleResult
             "pdf-document-review-result@4.0",
             "pdf-document-review-result@5.0",
             "pdf-document-review-result@6.0",
+            "pdf-document-review-result@7.0",
         }
         and role == "support"
     ):
@@ -2440,6 +2452,8 @@ def validate_role_result(value: object, role: str, schema_id: str) -> RoleResult
             return PdfDocumentReviewRoleResultV4.model_validate(canonical_value)
         if schema_id == "pdf-document-review-result@5.0" and role == "support":
             return PdfDocumentReviewRoleResultV5.model_validate(canonical_value)
+        if schema_id == "pdf-document-review-result@7.0" and role == "support":
+            return PdfDocumentReviewRoleResultV7.model_validate(canonical_value)
         if schema_id == "pdf-document-review-result@2.0" and role == "support":
             return PairedDocumentReviewRoleResult.model_validate(canonical_value)
         if schema_id == "pdf-document-review-result@3.0" and role == "support":
@@ -3843,13 +3857,15 @@ def constrained_result_schema(
         "pdf-document-review-result@1.0",
         "pdf-document-review-result@4.0",
         "pdf-document-review-result@5.0",
+        "pdf-document-review-result@7.0",
     }:
-        expected_request = (
-            PdfDocumentReviewWorkerRequestV5
-            if schema_id == "pdf-document-review-result@5.0"
-            else PdfDocumentReviewWorkerRequest
-        )
-        if not isinstance(worker_input.request, expected_request):
+        expected_request = {
+            "pdf-document-review-result@5.0": PdfDocumentReviewWorkerRequestV5,
+            "pdf-document-review-result@7.0": PdfDocumentReviewWorkerRequestV7,
+        }.get(schema_id, PdfDocumentReviewWorkerRequest)
+        if not isinstance(worker_input.request, expected_request) or (
+            worker_input.protocol_version != result_schema_protocol(schema_id)
+        ):
             raise WorkflowSchemaError("PDF document review result requires its typed request")
         pdf_request = worker_input.request.review_request
         _describe_document_review_result_order(definitions)
@@ -3858,10 +3874,17 @@ def constrained_result_schema(
             "Sort page numbers in ascending numeric order with no duplicates. Every target "
             "anchor must refer to one of these pages."
         )
+        if schema_id == "pdf-document-review-result@7.0":
+            target_properties["page_numbers"]["description"] += (
+                f" Report the actual pages inspected by each check. The union of all ten "
+                "lists must cover every assigned page "
+                f"(1 through {len(pdf_request.document.pages)})."
+            )
         output_properties = _mapping(_mapping(definitions, "output"), "properties")
         if schema_id in {
             "pdf-document-review-result@4.0",
             "pdf-document-review-result@5.0",
+            "pdf-document-review-result@7.0",
         }:
             output_properties["review_status"]["description"] = (
                 "Return NEEDS_HUMAN_DECISION if any of the ten verification targets is FAILED "
@@ -3891,21 +3914,34 @@ def constrained_result_schema(
         anchor_properties = _mapping(_mapping(definitions, "anchor"), "properties")
         page_numbers = _mapping(anchor_properties, "page_number")
         page_numbers.clear()
-        page_numbers.update(
-            {
-                "type": "integer",
-                "enum": [page.page_number for page in pdf_request.document.pages],
-            }
-        )
         image_hashes = _mapping(anchor_properties, "page_image_sha256")
         image_hashes.clear()
-        image_hashes.update(
-            {
-                "type": "string",
-                "enum": [page.page_image.sha256 for page in pdf_request.document.pages],
-            }
-        )
-        if schema_id == "pdf-document-review-result@5.0":
+        if schema_id == "pdf-document-review-result@7.0":
+            # The input manifest and final anchor validation own these pins. Do not
+            # duplicate hundreds of page hashes in the generated output schema.
+            page_numbers.update(
+                {"type": "integer", "minimum": 1, "maximum": len(pdf_request.document.pages)}
+            )
+            image_hashes.update(
+                {
+                    "type": "string",
+                    "description": "Exact image SHA-256 for this page in the supplied manifest.",
+                }
+            )
+        else:
+            page_numbers.update(
+                {
+                    "type": "integer",
+                    "enum": [page.page_number for page in pdf_request.document.pages],
+                }
+            )
+            image_hashes.update(
+                {
+                    "type": "string",
+                    "enum": [page.page_image.sha256 for page in pdf_request.document.pages],
+                }
+            )
+        if schema_id in {"pdf-document-review-result@5.0", "pdf-document-review-result@7.0"}:
             if not isinstance(worker_input.request, PdfDocumentReviewWorkerRequestV5):
                 raise WorkflowSchemaError("textbook review requires its exact typed request")
             textbook = worker_input.request.textbook_evidence
@@ -5109,6 +5145,7 @@ def load_codex_result_schema(schema_id: str) -> dict[str, Any]:
         "pdf-document-review-result@4.0",
         "pdf-document-review-result@5.0",
         "pdf-document-review-result@6.0",
+        "pdf-document-review-result@7.0",
     }:
         anchor = _mapping(_mapping(schema, "$defs"), "anchor")
         anchor.pop("allOf", None)
@@ -5123,11 +5160,13 @@ def load_codex_result_schema(schema_id: str) -> dict[str, Any]:
         if schema_id in {
             "pdf-document-review-result@4.0",
             "pdf-document-review-result@5.0",
+            "pdf-document-review-result@7.0",
         }:
             _mapping(_mapping(schema, "$defs"), "output").pop("allOf", None)
         if schema_id in {
             "pdf-document-review-result@5.0",
             "pdf-document-review-result@6.0",
+            "pdf-document-review-result@7.0",
         }:
             usage = _mapping(_mapping(schema, "$defs"), "ReviewTextbookUsage")
             usage_properties = _mapping(usage, "properties")

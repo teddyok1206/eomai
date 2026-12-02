@@ -774,7 +774,7 @@ def get_pdf_document_review_page_image(
     request: Request,
     authentication: Auth,
     workflow_id: str = Path(pattern=r"^workflow_[0-9a-f]{32}$"),
-    page_number: int = Path(ge=1, le=32),
+    page_number: int = Path(ge=1),
 ) -> StreamingResponse:
     document, page = request.app.state.services.queries.pdf_document_review_page_pointer(
         actor_id=authentication.operator.operator_id,

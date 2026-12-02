@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Literal, Self, get_args
 
 from eom_catalog_contracts import (
     DocumentReviewEvidencePlan,
@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 Sha256 = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 DocumentId = Annotated[str, Field(pattern=r"^document_[0-9a-f]{32}$")]
 DocumentRevisionId = Annotated[str, Field(pattern=r"^documentrev_[0-9a-f]{32}$")]
+LEGACY_SINGLE_REVIEW_MAX_PAGES = 32
 
 
 class FrozenModel(BaseModel):
@@ -92,8 +93,11 @@ class PdfDocumentReviewRequest(FrozenModel):
 
     @model_validator(mode="after")
     def validate_request_hashes(self) -> PdfDocumentReviewRequest:
-        if self.document.page_count > 32:
+        if self.document.page_count > LEGACY_SINGLE_REVIEW_MAX_PAGES:
             raise ValueError("PDF document review V1 supports at most 32 pages")
+        return self._validate_content_and_hashes()
+
+    def _validate_content_and_hashes(self) -> Self:
         page_image_bytes = tuple(page.page_image.content_length for page in self.document.pages)
         if any(byte_count > 16 * 1024 * 1024 for byte_count in page_image_bytes):
             raise ValueError("PDF document review page image exceeds 16 MiB")
@@ -112,6 +116,16 @@ class PdfDocumentReviewRequest(FrozenModel):
         return self
 
 
+class PdfDocumentReviewRequestV2(PdfDocumentReviewRequest):
+    """A new single review is bounded by bytes, not the legacy 32-page quota."""
+
+    schema_version: Literal["pdf-document-review-request/2.0"] = "pdf-document-review-request/2.0"  # type: ignore[assignment]
+
+    @model_validator(mode="after")
+    def validate_request_hashes(self) -> PdfDocumentReviewRequestV2:
+        return self._validate_content_and_hashes()
+
+
 class PdfDocumentReviewWorkerRequest(FrozenModel):
     request_name: Literal["PDF_DOCUMENT_REVIEW_REQUEST"] = "PDF_DOCUMENT_REVIEW_REQUEST"
     review_request: PdfDocumentReviewRequest
@@ -127,6 +141,12 @@ class PdfDocumentReviewWorkerRequestV5(PdfDocumentReviewWorkerRequest):
         if self.textbook_evidence.review_input_sha256 != self.review_request.request_sha256:
             raise ValueError("single review textbook evidence belongs to another request")
         return self
+
+
+class PdfDocumentReviewWorkerRequestV7(PdfDocumentReviewWorkerRequestV5):
+    """Extended page reading under the same exact textbook-evidence policy."""
+
+    review_request: PdfDocumentReviewRequestV2
 
 
 class PdfReviewRegion(FrozenModel):
@@ -390,6 +410,16 @@ def validate_pdf_document_review_output_against_request(
     ):
         raise ValueError("PDF review result identity differs from its immutable request")
     page_hashes = {page.page_number: page.page_image.sha256 for page in request.document.pages}
+    if (
+        isinstance(request, PdfDocumentReviewRequestV2)
+        and {
+            page_number
+            for target in output.verification_targets
+            for page_number in target.page_numbers
+        }
+        != page_hashes.keys()
+    ):
+        raise ValueError("extended single review did not report exact whole-document coverage")
     anchors = (
         anchor
         for collection in (

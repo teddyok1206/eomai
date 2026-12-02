@@ -434,6 +434,12 @@ def _write_outcome(
         os.close(descriptor)
 
 
+def _require_review_pdf_math_quality(path: Path) -> None:
+    # Review intake applies the common artifact page/size bounds. The quality
+    # scan retains its independent span budget without imposing another page cap.
+    require_office_pdf_math_quality(path, max_pages=None)
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     profile = LEGACY_OFFICE_PROFILE
@@ -458,7 +464,11 @@ def main(argv: list[str] | None = None) -> int:
                 arguments[0],
                 h2orestart_bundle=bundle,
                 h2orestart_bundle_sha256=profile.h2orestart_sha256,
-                pdf_quality_validator=require_office_pdf_math_quality,
+                pdf_quality_validator=(
+                    _require_review_pdf_math_quality
+                    if profile == DOCUMENT_REVIEW_OFFICE_PROFILE
+                    else require_office_pdf_math_quality
+                ),
             )
     except OfficeConverterError as exc:
         with suppress(OSError, ValueError, OfficeConverterError):

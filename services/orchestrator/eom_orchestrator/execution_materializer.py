@@ -30,6 +30,7 @@ from eom_catalog_contracts import (
     KnowledgeArtifactMemberPointer,
     KnowledgeProposalArtifactMember,
     OriginArtifactMemberPointer,
+    PdfReviewArtifactMemberPointer,
     PdfReviewDocumentPointer,
     ReviewTextbookEvidence,
 )
@@ -3113,26 +3114,52 @@ def _materialize_pdf_review_document(
     """Stage exact reviewed page images and optional text without exposing NAS."""
 
     role_path = "document" if document_role is None else document_role.lower()
+    revision = _assessment_artifact_revision(
+        session,
+        artifact_id=document.source_pdf.artifact_id,
+        revision_id=document.source_pdf.artifact_revision_id,
+        authorized_artifact_revision_ids=authorized_artifact_revision_ids,
+    )
+    files = revision.manifest.get("files")
+    members: dict[str, dict[str, object]] = {}
+    if isinstance(files, list):
+        for entry in files:
+            if not isinstance(entry, dict) or not isinstance(name := entry.get("file_name"), str):
+                continue
+            if name in members:
+                raise ControlPlaneError(
+                    "CONTROL_POINTER_MANIFEST_MISMATCH", "artifact member is not unique"
+                )
+            members[name] = entry
+
+    def stage(
+        pointer: PdfReviewArtifactMemberPointer, relative_path: str, maximum_bytes: int
+    ) -> bytes:
+        if (
+            pointer.artifact_id != revision.logical_artifact_id
+            or pointer.artifact_revision_id != revision.revision_id
+        ):
+            raise ControlPlaneError(
+                "CONTROL_POINTER_REVISION_INVALID", "review page differs from its source revision"
+            )
+        return _stage_assessment_member(
+            pointer=pointer,
+            entry=members.get(pointer.member_path, {}),
+            relative_path=relative_path,
+            workspace=workspace,
+            artifact_root=artifact_root,
+            stored_root=Path(revision.nas_path),
+            worker_group_id=worker_group_id,
+            maximum_bytes=maximum_bytes,
+        )
+
     total_bytes = 0
     member_count = 0
     for page in document.pages:
-        image_pointer = OriginArtifactMemberPointer(
-            artifact_id=page.page_image.artifact_id,
-            artifact_revision_id=page.page_image.artifact_revision_id,
-            member_path=page.page_image.member_path,
-            schema_ref=page.page_image.schema_ref,
-            media_type=page.page_image.media_type,
-            sha256=page.page_image.sha256,
-        )
-        image = _materialize_assessment_member(
-            session,
-            pointer=image_pointer,
-            relative_path=(f"source/{role_path}/images/page-{page.page_number:06d}.png"),
-            workspace=workspace,
-            artifact_root=artifact_root,
-            worker_group_id=worker_group_id,
-            authorized_artifact_revision_ids=authorized_artifact_revision_ids,
-            maximum_bytes=16 * 1024 * 1024,
+        image = stage(
+            page.page_image,
+            f"source/{role_path}/images/page-{page.page_number:06d}.png",
+            16 * 1024 * 1024,
         )
         if len(image) != page.page_image.content_length:
             raise ControlPlaneError(
@@ -3148,23 +3175,10 @@ def _materialize_pdf_review_document(
         member_count += 1
 
         if page.text_layer is not None:
-            text_pointer = OriginArtifactMemberPointer(
-                artifact_id=page.text_layer.artifact_id,
-                artifact_revision_id=page.text_layer.artifact_revision_id,
-                member_path=page.text_layer.member_path,
-                schema_ref=page.text_layer.schema_ref,
-                media_type=page.text_layer.media_type,
-                sha256=page.text_layer.sha256,
-            )
-            text_payload = _materialize_assessment_member(
-                session,
-                pointer=text_pointer,
-                relative_path=(f"source/{role_path}/text/page-{page.page_number:06d}.json"),
-                workspace=workspace,
-                artifact_root=artifact_root,
-                worker_group_id=worker_group_id,
-                authorized_artifact_revision_ids=authorized_artifact_revision_ids,
-                maximum_bytes=2 * 1024 * 1024,
+            text_payload = stage(
+                page.text_layer,
+                f"source/{role_path}/text/page-{page.page_number:06d}.json",
+                2 * 1024 * 1024,
             )
             if len(text_payload) != page.text_layer.content_length:
                 raise ControlPlaneError(
@@ -3215,25 +3229,54 @@ def _assessment_member_expected_bytes(
 ) -> int:
     """Return the pinned manifest size after validating immutable pointer identity."""
 
-    if pointer.artifact_revision_id not in authorized_artifact_revision_ids:
+    revision = _assessment_artifact_revision(
+        session,
+        artifact_id=pointer.artifact_id,
+        revision_id=pointer.artifact_revision_id,
+        authorized_artifact_revision_ids=authorized_artifact_revision_ids,
+    )
+    return _assessment_entry_expected_bytes(
+        pointer, _manifest_entry(revision.manifest, pointer.member_path), allow_empty=allow_empty
+    )
+
+
+def _assessment_artifact_revision(
+    session: Session,
+    *,
+    artifact_id: str,
+    revision_id: str,
+    authorized_artifact_revision_ids: frozenset[str],
+) -> ArtifactRevisionRecord:
+    if revision_id not in authorized_artifact_revision_ids:
         raise ControlPlaneError(
             "CONTROL_POINTER_PERMISSION_DENIED",
             "assessment Artifact revision is not authorized",
         )
-    logical = session.get(ArtifactRecord, pointer.artifact_id)
-    revision = session.get(ArtifactRevisionRecord, pointer.artifact_revision_id)
+    logical = session.get(ArtifactRecord, artifact_id)
+    revision = session.get(ArtifactRevisionRecord, revision_id)
     if (
         logical is None
         or revision is None
         or not logical.approved
         or not revision.approved
-        or revision.logical_artifact_id != pointer.artifact_id
+        or revision.logical_artifact_id != artifact_id
     ):
         raise ControlPlaneError(
             "CONTROL_POINTER_REVISION_INVALID",
             "assessment Artifact pointer is stale",
         )
-    entry = _manifest_entry(revision.manifest, pointer.member_path)
+    return revision
+
+
+def _assessment_entry_expected_bytes(
+    pointer: OriginArtifactMemberPointer
+    | KnowledgeAnalysisSourceArtifactMemberV2
+    | ArtifactMemberPointer
+    | PdfReviewArtifactMemberPointer,
+    entry: dict[str, object],
+    *,
+    allow_empty: bool,
+) -> int:
     expected_bytes = entry.get("bytes")
     if (
         pointer.schema_ref is None
@@ -3290,20 +3333,46 @@ def _materialize_assessment_member(
     maximum_bytes: int,
     allow_empty: bool = False,
 ) -> bytes:
-    expected_bytes = _assessment_member_expected_bytes(
+    revision = _assessment_artifact_revision(
         session,
-        pointer=pointer,
+        artifact_id=pointer.artifact_id,
+        revision_id=pointer.artifact_revision_id,
         authorized_artifact_revision_ids=authorized_artifact_revision_ids,
+    )
+    return _stage_assessment_member(
+        pointer=pointer,
+        entry=_manifest_entry(revision.manifest, pointer.member_path),
+        relative_path=relative_path,
+        workspace=workspace,
+        artifact_root=artifact_root,
+        stored_root=Path(revision.nas_path),
+        worker_group_id=worker_group_id,
+        maximum_bytes=maximum_bytes,
         allow_empty=allow_empty,
     )
+
+
+def _stage_assessment_member(
+    *,
+    pointer: OriginArtifactMemberPointer
+    | KnowledgeAnalysisSourceArtifactMemberV2
+    | ArtifactMemberPointer
+    | PdfReviewArtifactMemberPointer,
+    entry: dict[str, object],
+    relative_path: str,
+    workspace: Path,
+    artifact_root: Path,
+    stored_root: Path,
+    worker_group_id: int,
+    maximum_bytes: int,
+    allow_empty: bool = False,
+) -> bytes:
+    expected_bytes = _assessment_entry_expected_bytes(pointer, entry, allow_empty=allow_empty)
     if expected_bytes > maximum_bytes:
         raise ControlPlaneError(
             "CONTROL_POINTER_SIZE_INVALID",
             "assessment Artifact member exceeds its materialization limit",
         )
-    revision = session.get(ArtifactRevisionRecord, pointer.artifact_revision_id)
-    assert revision is not None
-    stored_root = Path(revision.nas_path)
     if stored_root != artifact_root / pointer.artifact_id / pointer.artifact_revision_id:
         raise ControlPlaneError(
             "CONTROL_POINTER_STORAGE_MISMATCH",
@@ -3842,11 +3911,20 @@ def _admitted_document_review_contract(
             b"Return only the permitted JSON.\n"
         )
     if isinstance(plan, ResolvedExecutionPlanV25):
+        admitted = single_document_review_contract_for_definition(plan.workflow_definition_version)
+        coverage = (
+            b"For each check, report the pages actually examined; together the ten page "
+            b"lists must cover every assigned page. Inspect the rendered pages "
+            b"in source/document in order. "
+            if admitted.protocol_version == "workflow-role/1.44.0"
+            else b""
+        )
         return (
             b"\n## Actual admitted textbook-grounded document-review contract\n\n"
             b"This is SINGLE-DOCUMENT review: PDF_DOCUMENT_REVIEW_REQUEST, "
-            b"workflow-role/1.31.0, pdf-document-review-result@5.0. "
-            b"Read every staged page and references/evidence/manifest.json plus context.md. "
+            + f"{admitted.protocol_version}, {admitted.result_schema}. ".encode()
+            + coverage
+            + b"Read every staged page and references/evidence/manifest.json plus context.md. "
             b"The manifest must contain exact TEXTBOOK grounding evidence IDs and anchors. "
             b"Check scientific accuracy and curriculum scope against that textbook evidence; "
             b"cite the exact evidence IDs, anchors and scalar conclusion paths in textbook_usage. "

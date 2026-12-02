@@ -441,16 +441,13 @@ def build_document_review_hwpx_correction_plan(
             int(value["address"]["start_offset"]),  # type: ignore[index]
         )
     )
-    result_schema = single_document_review_contract_for_schema_ref(
-        review_result.schema_ref
-    ).result_schema
-    target_aware = result_schema in (
-        "pdf-document-review-result@4.0",
-        "pdf-document-review-result@5.0",
+    contract = single_document_review_contract_for_schema_ref(review_result.schema_ref)
+    target_aware = contract.textbook_grounded or contract.result_schema == (
+        "pdf-document-review-result@4.0"
     )
     plan_model = (
         DocumentReviewHwpxCorrectionPlanV3
-        if result_schema == "pdf-document-review-result@5.0"
+        if contract.textbook_grounded
         else DocumentReviewHwpxCorrectionPlanV2
         if target_aware
         else DocumentReviewHwpxCorrectionPlan
@@ -467,7 +464,7 @@ def build_document_review_hwpx_correction_plan(
     value["plan_sha256"] = content_sha256(value)
     validate_contract(
         "document-review-hwpx-correction-plan-v3"
-        if result_schema == "pdf-document-review-result@5.0"
+        if contract.textbook_grounded
         else "document-review-hwpx-correction-plan-v2"
         if target_aware
         else "document-review-hwpx-correction-plan",

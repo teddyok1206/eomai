@@ -141,7 +141,7 @@ CONTROL_SCHEMA_RESOURCES: Mapping[str, ControlSchemaResource] = MappingProxyType
             "schemas/workflow/control-plane/resolved-execution-plan-v25.schema.json",
             "resources/control-plane/resolved-execution-plan-v25.schema.json",
             "25.0",
-            "sha256:8613527cfa3b1e6af334291106a22a5725c9ba531cbcdd0c031697d5fe76defa",
+            "sha256:b49d869555a1ded631982a6fcc67419d03dd22e9275b67ce07116b49f34d0363",
         ),
         "resolved-execution-plan-v26": ControlSchemaResource(
             "schemas/workflow/control-plane/resolved-execution-plan-v26.schema.json",
@@ -651,7 +651,7 @@ CONTROL_SCHEMA_RESOURCES: Mapping[str, ControlSchemaResource] = MappingProxyType
             "schemas/workflow/control-plane/resolved-execution-plan-v38.schema.json",
             "resources/control-plane/resolved-execution-plan-v38.schema.json",
             "38.0",
-            "sha256:fa03e2b60e27dca27545b0868a641c62fcbcd1ec11f49e474fe3813c1b57e19a",
+            "sha256:0a77d36f9927873c0c52169d62c3353b272e4b18607cbc7389d514592009437b",
         ),
         "resolved-execution-plan-v39": ControlSchemaResource(
             "schemas/workflow/control-plane/resolved-execution-plan-v39.schema.json",
@@ -1082,6 +1082,7 @@ def _control_schema_registry() -> Registry[Any]:
         "public-solution-query-v2",
         "embedding-reference-query",
         "review-textbook-evidence",
+        "pdf-document-review-intake-response",
         "evidence-bundle-publication-result-v3",
         "evidence-bundle-publication-result-v4",
     ):

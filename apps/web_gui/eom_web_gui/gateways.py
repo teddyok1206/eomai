@@ -5796,7 +5796,7 @@ class HttpApplicationGateway:
         self, session: WebSession, workflow_id: str, page_number: int
     ) -> ItemMedia:
         _require_id(workflow_id, "workflow_")
-        if not 1 <= page_number <= 32:
+        if page_number < 1:
             raise GatewayError(status=422, code="PDF_DOCUMENT_REVIEW_PAGE_INVALID")
         response = await self._authorized(
             session,

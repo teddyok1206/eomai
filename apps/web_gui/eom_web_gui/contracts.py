@@ -618,7 +618,7 @@ class PdfReviewRegion(WebModel):
 
 class PdfReviewAnchor(WebModel):
     anchor_id: str = Field(pattern=r"^reviewanchor_[0-9a-f]{32}$")
-    page_number: int = Field(ge=1, le=32)
+    page_number: int = Field(ge=1)
     page_image_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     region: PdfReviewRegion
     quote: str | None = Field(default=None, min_length=1, max_length=1000)
@@ -634,7 +634,7 @@ class PdfReviewAnchor(WebModel):
 class PdfReviewVerificationTarget(WebModel):
     target_id: str = Field(pattern=r"^reviewtarget_[0-9a-f]{32}$")
     axis: str = Field(min_length=1, max_length=64)
-    page_numbers: tuple[int, ...] = Field(min_length=1, max_length=32)
+    page_numbers: tuple[int, ...] = Field(min_length=1)
     anchors: tuple[PdfReviewAnchor, ...] = Field(max_length=16)
     status: Literal["VERIFIED", "FAILED", "INSUFFICIENT"]
     conclusion: str = Field(min_length=1, max_length=4000)
@@ -671,6 +671,23 @@ class PdfReviewFinding(WebModel):
     recommendation: PdfReviewRecommendation
 
 
+class PdfReviewTextbookCitationView(WebModel):
+    evidence_id: str = Field(pattern=r"^evidenceitem_[0-9a-f]{32}$")
+    anchor_ids: tuple[Annotated[str, Field(pattern=r"^anchor_[a-z0-9][a-z0-9_-]{0,63}$")], ...] = (
+        Field(min_length=1, max_length=32)
+    )
+    conclusion_paths: tuple[Annotated[str, Field(min_length=2, max_length=512)], ...] = Field(
+        min_length=1, max_length=128
+    )
+
+
+class PdfReviewTextbookUsageView(WebModel):
+    schema_version: Literal["review-textbook-usage/1.0"]
+    binding_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    citations: tuple[PdfReviewTextbookCitationView, ...] = Field(min_length=1, max_length=128)
+    usage_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+
 class PdfDocumentReviewOutputView(WebModel):
     review_request_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     document_id: str = Field(pattern=r"^document_[0-9a-f]{32}$")
@@ -688,10 +705,11 @@ class PdfDocumentReviewOutputView(WebModel):
     candidate_findings: tuple[PdfReviewCandidate, ...] = Field(max_length=512)
     findings: tuple[PdfReviewFinding, ...] = Field(max_length=512)
     mutation_performed: Literal[False] = False
+    textbook_usage: PdfReviewTextbookUsageView | None = None
 
 
 class PdfDocumentReviewPageView(WebModel):
-    page_number: int = Field(ge=1, le=32)
+    page_number: int = Field(ge=1)
     width_px: int = Field(ge=64, le=16384)
     height_px: int = Field(ge=64, le=16384)
     rotation_degrees: Literal[0, 90, 180, 270]
@@ -1060,8 +1078,8 @@ class PdfDocumentReviewView(WebModel):
     original_filename: str = Field(min_length=5, max_length=240)
     source_format: Literal["PDF", "HWP", "HWPX"] = "PDF"
     source_pdf_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-    page_count: int = Field(ge=1, le=32)
-    pages: tuple[PdfDocumentReviewPageView, ...] = Field(min_length=1, max_length=32)
+    page_count: int = Field(ge=1)
+    pages: tuple[PdfDocumentReviewPageView, ...] = Field(min_length=1)
     preset_key: PdfReviewPresetKey
     preset_display_name: Literal["N제", "주간지", "모의고사"]
     additional_guidance_sha256: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")

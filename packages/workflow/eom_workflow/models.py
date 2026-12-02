@@ -99,8 +99,10 @@ from eom_workflow.document_review import (
     PdfDocumentReviewOutputV4,
     PdfDocumentReviewOutputV5,
     PdfDocumentReviewRequest,
+    PdfDocumentReviewRequestV2,
     PdfDocumentReviewWorkerRequest,
     PdfDocumentReviewWorkerRequestV5,
+    PdfDocumentReviewWorkerRequestV7,
 )
 from eom_workflow.inference_transfer import (
     InferenceTransferPairWorkerRequest,
@@ -547,7 +549,7 @@ class WorkflowRequest(FrozenModel):
     legacy_editorial_compatibility_request: LegacyItemEditorialCompatibilityRequest | None = None
     customer_support_case: CustomerSupportCase | None = None
     item_production_settings: ItemProductionSettingsWork | None = None
-    pdf_document_review_request: PdfDocumentReviewRequest | None = None
+    pdf_document_review_request: PdfDocumentReviewRequestV2 | PdfDocumentReviewRequest | None = None
     document_review_textbook_evidence: ReviewTextbookEvidence | None = None
     paired_document_review_request: (
         PairedDocumentReviewRequestV2 | PairedDocumentReviewRequest | None
@@ -613,6 +615,11 @@ class WorkflowRequest(FrozenModel):
             and self.pdf_document_review_request is not None
         ):
             raise ValueError("only PDF document review may include a PDF document review request")
+        if (
+            isinstance(self.pdf_document_review_request, PdfDocumentReviewRequestV2)
+            and self.document_review_textbook_evidence is None
+        ):
+            raise ValueError("extended PDF review requires its textbook evidence")
         if self.document_review_textbook_evidence is not None:
             review_hash = (
                 self.pdf_document_review_request.request_sha256
@@ -939,6 +946,7 @@ class WorkflowRequest(FrozenModel):
         | CustomerSupportWorkerRequest
         | PdfDocumentReviewWorkerRequest
         | PdfDocumentReviewWorkerRequestV5
+        | PdfDocumentReviewWorkerRequestV7
         | PairedDocumentReviewWorkerRequestV2
         | PairedDocumentReviewWorkerRequestV3
         | PairedDocumentReviewWorkerRequest
@@ -962,6 +970,11 @@ class WorkflowRequest(FrozenModel):
             )
         if self.pdf_document_review_request is not None:
             if self.document_review_textbook_evidence is not None:
+                if isinstance(self.pdf_document_review_request, PdfDocumentReviewRequestV2):
+                    return PdfDocumentReviewWorkerRequestV7(
+                        review_request=self.pdf_document_review_request,
+                        textbook_evidence=self.document_review_textbook_evidence,
+                    )
                 return PdfDocumentReviewWorkerRequestV5(
                     review_request=self.pdf_document_review_request,
                     textbook_evidence=self.document_review_textbook_evidence,
@@ -1192,6 +1205,7 @@ class RoleWorkerInput(FrozenModel):
         "workflow-role/1.41.0",
         "workflow-role/1.42.0",
         "workflow-role/1.43.0",
+        "workflow-role/1.44.0",
     ] = "workflow-role/1.0.1"
     job_id: JobId
     workflow_id: WorkflowId
@@ -1213,6 +1227,7 @@ class RoleWorkerInput(FrozenModel):
         | CustomerSupportWorkerRequest
         | PdfDocumentReviewWorkerRequest
         | PdfDocumentReviewWorkerRequestV5
+        | PdfDocumentReviewWorkerRequestV7
         | PairedDocumentReviewWorkerRequestV2
         | PairedDocumentReviewWorkerRequestV3
         | PairedDocumentReviewWorkerRequest
@@ -1241,6 +1256,7 @@ class RoleWorkerInput(FrozenModel):
         | CustomerSupportWorkerRequest
         | PdfDocumentReviewWorkerRequest
         | PdfDocumentReviewWorkerRequestV5
+        | PdfDocumentReviewWorkerRequestV7
         | PairedDocumentReviewWorkerRequestV2
         | PairedDocumentReviewWorkerRequestV3
         | PairedDocumentReviewWorkerRequest
@@ -1274,6 +1290,11 @@ class RoleWorkerInput(FrozenModel):
         if value.get("request_name") == "ITEM_INFERENCE_TRANSFER_PAIR_REQUEST_V11":
             return InferenceTransferPairWorkerRequestV11.model_validate(value)
         if value.get("request_name") == "PDF_DOCUMENT_REVIEW_REQUEST":
+            nested = value.get("review_request")
+            if isinstance(nested, dict) and nested.get("schema_version") == (
+                "pdf-document-review-request/2.0"
+            ):
+                return PdfDocumentReviewWorkerRequestV7.model_validate(value)
             if "textbook_evidence" in value:
                 return PdfDocumentReviewWorkerRequestV5.model_validate(value)
             return PdfDocumentReviewWorkerRequest.model_validate(value)
@@ -1340,7 +1361,14 @@ class RoleWorkerInput(FrozenModel):
             )
         if is_transfer and (self.role != "support" or self.upstream_artifacts):
             raise ValueError("inference-transfer input requires support with no upstream artifacts")
-        is_textbook_review = isinstance(self.request, PdfDocumentReviewWorkerRequestV5)
+        is_extended_review = isinstance(self.request, PdfDocumentReviewWorkerRequestV7)
+        if is_extended_review != (self.protocol_version == "workflow-role/1.44.0") or (
+            is_extended_review and (self.role != "support" or self.upstream_artifacts)
+        ):
+            raise ValueError("extended single review requires its isolated support protocol")
+        is_textbook_review = (
+            isinstance(self.request, PdfDocumentReviewWorkerRequestV5) and not is_extended_review
+        )
         if (is_textbook_review and self.protocol_version != "workflow-role/1.31.0") or (
             not is_textbook_review and self.protocol_version == "workflow-role/1.31.0"
         ):
@@ -1442,6 +1470,7 @@ class RoleResultBase(FrozenModel):
         "workflow-role/1.41.0",
         "workflow-role/1.42.0",
         "workflow-role/1.43.0",
+        "workflow-role/1.44.0",
     ] = "workflow-role/1.0.1"
     job_id: JobId
     workflow_id: WorkflowId
@@ -3237,6 +3266,10 @@ class PdfDocumentReviewRoleResultV5(PdfDocumentReviewRoleResultV4):
     output: PdfDocumentReviewOutputV5
 
 
+class PdfDocumentReviewRoleResultV7(PdfDocumentReviewRoleResultV5):
+    protocol_version: Literal["workflow-role/1.44.0"] = "workflow-role/1.44.0"  # type: ignore[assignment]
+
+
 class PairedDocumentReviewRoleResult(RoleResultBase):
     protocol_version: Literal["workflow-role/1.26.0"] = "workflow-role/1.26.0"
     role: Literal["support"] = "support"
@@ -3329,6 +3362,7 @@ RoleResult = (
     | PdfDocumentReviewRoleResult
     | PdfDocumentReviewRoleResultV4
     | PdfDocumentReviewRoleResultV5
+    | PdfDocumentReviewRoleResultV7
     | PairedDocumentReviewRoleResult
     | PairedDocumentReviewRoleResultV3
     | PairedDocumentReviewRoleResultV4

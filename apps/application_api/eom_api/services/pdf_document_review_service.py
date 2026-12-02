@@ -354,7 +354,7 @@ class PdfDocumentReviewApplicationService:
                 422,
                 "PDF_DOCUMENT_REVIEW_REQUEST_UNSUPPORTED",
                 "PDF review request is outside the supported boundary",
-                "This PDF cannot be reviewed by the bounded V1 document-review workflow.",
+                "The document does not meet the review input or file resource requirements.",
             ) from exc
         except Exception as exc:
             self._fail_claim(

@@ -14,6 +14,8 @@ from eom_catalog_contracts import (
     ApplyDocumentReviewHwpxCorrectionsV3,
     DocumentReviewHwpxCorrectionMediaQuery,
     OfficeDocumentReviewMemberPointer,
+    PdfDocumentReviewResultMemberPointerV2,
+    PdfDocumentReviewResultMemberPointerV3,
 )
 from eom_identifiers import content_sha256
 from eom_orchestrator.database import build_session_factory, transaction
@@ -145,9 +147,9 @@ class DocumentReviewCorrectionApplicationService:
         )
         command_model = (
             ApplyDocumentReviewHwpxCorrectionsV3
-            if review_result.schema_ref.endswith("/pdf-document-review-result-v5.schema.json")
+            if isinstance(review_result, PdfDocumentReviewResultMemberPointerV3)
             else ApplyDocumentReviewHwpxCorrectionsV2
-            if review_result.schema_ref.endswith("/pdf-document-review-result-v4.schema.json")
+            if isinstance(review_result, PdfDocumentReviewResultMemberPointerV2)
             else ApplyDocumentReviewHwpxCorrections
         )
         command = command_model.model_validate(

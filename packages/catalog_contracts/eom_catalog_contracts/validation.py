@@ -1688,13 +1688,13 @@ CATALOG_SCHEMA_RESOURCES: Mapping[str, CatalogSchemaResource] = MappingProxyType
             "schemas/catalog/catalog-application/document-review-pdf-annotation-request-v6.schema.json",
             "resources/catalog-application/document-review-pdf-annotation-request-v6.schema.json",
             "6.0",
-            "sha256:ca18ac590770e6b19ef8336f3f7552e8df13565899439eb7c2494a2a362a565e",
+            "sha256:c9608883c2d2f4981dde3209fb8644bf4b05df9d2cf368ca1eb15a5b8c94641f",
         ),
         "document-review-hwpx-correction-request-v3": CatalogSchemaResource(
             "schemas/catalog/catalog-application/document-review-hwpx-correction-request-v3.schema.json",
             "resources/catalog-application/document-review-hwpx-correction-request-v3.schema.json",
             "3.0",
-            "sha256:cbbba4120e545b1cde29b9e86faa87e7bf7a8d2371cfad21d45a22bf4bf620f3",
+            "sha256:fedc6963be0f4565c5e229a21965e75292e77adfcd51cac5a96450949206a70a",
         ),
         "document-review-hwpx-correction-plan-v3": CatalogSchemaResource(
             "schemas/document-review/document-review-hwpx-correction-plan-v3.schema.json",

@@ -11,10 +11,12 @@ from eom_catalog_contracts import DocumentReviewEvidencePlan, PdfReviewDocumentP
 from eom_identifiers import content_sha256
 
 from eom_workflow.document_review import (
+    LEGACY_SINGLE_REVIEW_MAX_PAGES,
     PairedDocumentReviewRequest,
     PairedDocumentReviewRequestV2,
     PairedReviewDocument,
     PdfDocumentReviewRequest,
+    PdfDocumentReviewRequestV2,
     PdfReviewPresetSnapshot,
     normalize_pdf_review_guidance,
 )
@@ -61,8 +63,13 @@ def build_pdf_document_review_request(
     normalized_guidance = (
         None if additional_guidance is None else normalize_pdf_review_guidance(additional_guidance)
     )
+    request_type = (
+        PdfDocumentReviewRequestV2
+        if document.page_count > LEGACY_SINGLE_REVIEW_MAX_PAGES
+        else PdfDocumentReviewRequest
+    )
     value: dict[str, object] = {
-        "schema_version": "pdf-document-review-request/1.0",
+        "schema_version": request_type.model_fields["schema_version"].default,
         "document": document.model_dump(mode="json"),
         "preset": load_pdf_review_preset(preset_key).model_dump(mode="json"),
         "additional_guidance": normalized_guidance,
@@ -72,7 +79,7 @@ def build_pdf_document_review_request(
         "locale": "ko-KR",
     }
     value["request_sha256"] = content_sha256(value)
-    return PdfDocumentReviewRequest.model_validate(value)
+    return request_type.model_validate(value)
 
 
 def build_paired_document_review_request(

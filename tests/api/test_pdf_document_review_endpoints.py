@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
 from eom_api.app import create_app
 from eom_api.dependencies import get_authentication
 from eom_api.services.pdf_upload_stager import PdfUploadStager
@@ -594,6 +595,47 @@ def test_pdf_review_list_detail_and_owned_page_stream(tmp_path: Path) -> None:
         services.engine.dispose()
 
 
+def test_single_review_last_page_is_served_above_predecessor_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.unit.test_single_document_review_extended_pages import document_with_pages
+
+    client, services, _, queries = _client(tmp_path)
+    document = document_with_pages(86)
+    page = document.pages[-1]
+
+    def last_page(**values: Any) -> tuple[PdfReviewDocumentPointer, PdfReviewPagePointer]:
+        assert values == {
+            "actor_id": OPERATOR_ID,
+            "workflow_id": WORKFLOW_ID,
+            "page_number": 86,
+        }
+        return document, page
+
+    def media(**values: Any) -> Any:
+        assert values["page_number"] == 86
+        assert values["page_image"] == page.page_image
+        return type(
+            "Media",
+            (),
+            {
+                "content_length": 16,
+                "sha256": page.page_image.sha256,
+                "iter_chunks": lambda self: iter((b"\x89PNG\r\n\x1a\nPAGEPNG!",)),
+            },
+        )()
+
+    monkeypatch.setattr(queries, "pdf_document_review_page_pointer", last_page)
+    monkeypatch.setattr(services.catalog_application, "download_pdf_document_review_page", media)
+    try:
+        with client:
+            last = client.get(f"/api/v1/pdf-document-reviews/{WORKFLOW_ID}/pages/86/image")
+        assert last.status_code == 200
+        assert last.content == b"\x89PNG\r\n\x1a\nPAGEPNG!"
+    finally:
+        services.engine.dispose()
+
+
 def test_hwpx_upload_correction_and_authenticated_download(tmp_path: Path) -> None:
     client, services, reviews, _queries = _client(tmp_path)
     correction = cast(FakeDocumentReviewCorrections, services.document_review_corrections)
@@ -722,8 +764,6 @@ def test_document_review_annotation_readable_profile_reaches_use_case(tmp_path: 
                 },
             )
         assert created.status_code == 201
-        assert annotations.create_values[0]["presentation_style"] == (
-            "READABLE_MARGIN_GUIDES_V1"
-        )
+        assert annotations.create_values[0]["presentation_style"] == ("READABLE_MARGIN_GUIDES_V1")
     finally:
         services.engine.dispose()

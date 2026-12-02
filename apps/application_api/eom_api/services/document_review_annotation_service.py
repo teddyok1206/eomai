@@ -35,6 +35,7 @@ from eom_workflow import (
     PdfDocumentReviewRoleResult,
     PdfDocumentReviewRoleResultV4,
 )
+from eom_workflow.single_document_review_contract import EXTENDED_SINGLE_DOCUMENT_REVIEW
 from sqlalchemy import Engine, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -157,7 +158,10 @@ class DocumentReviewAnnotationApplicationService:
         annotations = tuple(marks)
         # New single-document reviews use the product's native comment-panel profile.
         # Keep legacy box-only delivery unchanged for historical results.
-        if isinstance(parsed, PairedDocumentReviewRoleResultV4) and presentation_style is None:
+        if (
+            isinstance(parsed, PairedDocumentReviewRoleResultV4)
+            or review_result.schema_ref == EXTENDED_SINGLE_DOCUMENT_REVIEW.schema_ref
+        ) and presentation_style is None:
             presentation_style = "READABLE_MARGIN_GUIDES_V1"
         if presentation_style is not None or isinstance(parsed, PdfDocumentReviewRoleResultV4):
             annotation_profile = "NUMBERED_BOXES_WITH_NATIVE_COMMENTS"
