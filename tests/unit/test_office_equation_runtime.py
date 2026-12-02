@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from eom_catalog_service.office_conversion_profiles import (
     CHOICE_LAYOUT_OFFICE_PROFILE,
+    DOCUMENT_REVIEW_OFFICE_PROFILE,
     EQUATION_OFFICE_PROFILE,
     LEGACY_OFFICE_PROFILE,
 )
@@ -17,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
     [
         ("eom-office-equation-converter@.service", EQUATION_OFFICE_PROFILE, "--equations-v2"),
         ("eom-office-choice-converter@.service", CHOICE_LAYOUT_OFFICE_PROFILE, "--choices-v3"),
+        ("eom-office-review-converter@.service", DOCUMENT_REVIEW_OFFICE_PROFILE, "--review-v4"),
     ],
 )
 def test_corrected_unit_keeps_the_legacy_sandbox_and_uses_a_fixed_profile(
@@ -52,6 +54,7 @@ def test_corrected_unit_keeps_the_legacy_sandbox_and_uses_a_fixed_profile(
     [
         ("45-eom-office-equations.rules", "eom-office-equation-converter"),
         ("45-eom-office-choices.rules", "eom-office-choice-converter"),
+        ("45-eom-office-review.rules", "eom-office-review-converter"),
     ],
 )
 def test_new_profile_rule_does_not_change_the_shared_worker_allowlist(rule_name, prefix) -> None:
@@ -70,6 +73,7 @@ def test_installer_pins_bundle_source_and_does_not_restart_other_services() -> N
     template = (ROOT / "infra/systemd/eom-office-equation-installed-release.conf.in").read_text()
     assert EQUATION_OFFICE_PROFILE.h2orestart_sha256 in script
     assert CHOICE_LAYOUT_OFFICE_PROFILE.h2orestart_sha256 in script
+    assert DOCUMENT_REVIEW_OFFICE_PROFILE.h2orestart_sha256 in script
     assert "--verify" in script and "--source-commit" in script
     assert "stat -c '%U:%G:%a'" in script and "cmp -s" in script
     assert "systemctl daemon-reload" in script
@@ -104,6 +108,7 @@ def test_current_ui_preview_does_not_reinterpret_frozen_learning_inputs() -> Non
     [
         ("--equations-v2", EQUATION_OFFICE_PROFILE),
         ("--choices-v3", CHOICE_LAYOUT_OFFICE_PROFILE),
+        ("--review-v4", DOCUMENT_REVIEW_OFFICE_PROFILE),
     ],
 )
 def test_fixed_worker_argument_selects_only_its_own_bundle(monkeypatch, argument, profile) -> None:

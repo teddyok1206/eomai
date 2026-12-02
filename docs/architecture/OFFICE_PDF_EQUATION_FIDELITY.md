@@ -112,3 +112,24 @@ unit만 새 profile을 선택한다. native 변환 후 PDF를 덧그리거나 �
 45번 exact-unit polkit 경계를 유지한다. 롤백은 Catalog의 이전 설치 선택을 복구하고
 모든 이전 bundle/PDF를 보존한다. 현재 공유 API·GPU·슬롯 설치를 바꿀 필요는 없다.
 운영 증거: `docs/operations/OFFICE_PDF_CHOICE_LABEL_RELEASE_2026-11-07.md`.
+
+## 2026-12-02 자료 검토의 HWPX 쪽 번호 위치 호환
+
+HWPX의 정상 `pageNum` 위치를 가져오기 확장이 내부 enum 이름으로 직접 읽으면서,
+`INSIDE_BOTTOM` 입력의 PDF 변환을 중단시켰다. 한컴의 공개 OWPML 모델의
+[`g_PageNumPosList`](https://github.com/hancom-io/hwpx-owpml-model/blob/main/OWPML/Class/enumdef.h#L3555)
+값을 HWPX XML 파서에서 기존 내부 위치에 명시적으로 매핑한다. 이 동작은 위치를 조회하는
+상수 시간 변환이며 binary HWP 해석과 기존 LibreOffice 쪽 번호 배치는 변경하지 않는다.
+미지원 값이나 필수 속성 누락은 추측하거나 문서를 수정하지 않고 Java의 기존 checked parse
+경계로 반환한다. 수식·그림·표 및 PDF 품질 검사는 유지한다.
+
+같은 입력의 나머지 품질 차단은 `SIM`과 `<`를 단독 개체로 넣은 Hancom 수식이다.
+실제 PDF와 356개 수식만 번호를 붙여 다시 그린 진단 표본에서 같은 9개 StarMath
+오류를 찾았다. 기존 단독 기호 변환에 관계 기호를 추가하고, 피연산자가 있는 실제
+비교식과 인용문은 건드리지 않는다. PDF 검증을 완화하거나 실패식만 빼지 않는다.
+
+자료 검토의 새 변환만 고정 bundle/unit의 `review-compatibility-v4`를 선택한다. 예전 검토·DB 미리보기·
+자료 학습의 변환기와 기록, 원본 HWPX Artifact는 보존한다. 같은 원본을 다시 제출하면 기존
+upload claim과 source Artifact를 재사용하고, 새 PDF는 실제 bundle SHA를 불변 revision에
+포함한다. DB schema, wire, slot 설정, 변환 동시성·권한 규칙은 바꾸지 않는다. 이전 bundle을
+덮어쓰거나 원본의 쪽 번호 XML을 수정하는 대신, 기존 XML 파서 책임에서만 형식 차이를 흡수한다.

@@ -84,6 +84,9 @@ lock으로 직렬화한다. 재조회는 변환하지 않는다. `office_pdf_qua
 새 변환기의 고정 unit은 보호된 설치 source에 pin하고 공용 API/기존 학습 runtime을
 교체하지 않는 경계를 우선한다. 설계와 활성화 범위는
 `docs/architecture/OFFICE_PDF_EQUATION_FIDELITY.md`와 설치 기록을 확인한다.
+자료 검토의 `review-compatibility-v4`는 정상 OWPML 쪽 번호 위치와 단독 관계 기호를
+읽는 고정 후속 profile이다. DB 미리보기의 choice-layout-v3와 학습 입력은 그대로다.
+변환된 PDF의 품질 통과와 검토 request의 쪽수·이미지 용량 허용은 각각 확인한다.
 
 PDF·HWP·HWPX 입력을 검증하고, Office 입력에는 앞단 변환을 붙여 검토용 PDF/페이지를
 사용한다. 문제지·해설지는 각 역할과 source/page identity를 유지한다. 원본 PDF 자체는
@@ -213,5 +216,6 @@ Graph source membership은 별개다. Graph 후보가 없을 때 후보를 꾸�
 - `docs/architecture/HWPX_APPLICATION_API_V0.md`
 - `docs/architecture/PDF_DOCUMENT_REVIEW_V1_IMPLEMENTATION_PLAN.md`
 - `docs/operations/OFFICE_NATIVE_ITEM_INTAKE_RELEASE.md`: 가변 구조 원본의 HWPX 재출력 후속 범위.
+- `docs/operations/OFFICE_DOCUMENT_REVIEW_IMPORT_FIX_2026-12-02.md`: 검토 전 변환 장애와 검증.
 - `docs/architecture/CURATED_EDITABLE_HWPX_DELIVERY_PLAN.md`
 - `docs/operations/CURATED_EDITABLE_NATIVE_CHECKPOINT_2026-11-04.md`

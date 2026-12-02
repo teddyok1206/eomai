@@ -4,7 +4,16 @@ set -euo pipefail
 readonly SCRIPT_DIRECTORY=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 readonly REPOSITORY=$(cd -- "${SCRIPT_DIRECTORY}/../.." && pwd)
 # Fixed successor selection, never an executable/bundle path supplied by a worker.
-if [[ "${1:-}" == --choices-v3 ]]; then
+if [[ "${1:-}" == --review-v4 ]]; then
+  shift
+  readonly PROVENANCE=${REPOSITORY}/third_party/h2orestart/0.7.14-eom.4
+  readonly TARGET=/srv/eom/vendor/h2orestart/0.7.14-eom.4
+  readonly BUNDLE_SHA256=6610dccd362cb9e499fa35a1431a085f9013d77bd4bc83c63351f918faefe62f
+  readonly UNIT=eom-office-review-converter@.service
+  readonly RULE=45-eom-office-review.rules
+  readonly PROFILE_ARGUMENT=--review-v4
+  readonly PROVENANCE_MEMBERS=(README.md Ctrl_PageNumPos-hwpx-positions.patch HancomEquationStyle-standalone-relations.patch)
+elif [[ "${1:-}" == --choices-v3 ]]; then
   shift
   readonly PROVENANCE=${REPOSITORY}/third_party/h2orestart/0.7.14-eom.3
   readonly TARGET=/srv/eom/vendor/h2orestart/0.7.14-eom.3
@@ -75,7 +84,7 @@ if [[ "${verify_only}" == false ]]; then
   # An unreleased candidate used 55, which the shared 50 rule denied first.
   # Remove only those exact reviewed bytes, never an unrelated local rule.
   retired_rule=/etc/polkit-1/rules.d/55-eom-office-equations.rules
-  if [[ -e "${retired_rule}" || -L "${retired_rule}" ]]; then
+  if [[ "${PROFILE_ARGUMENT}" != --review-v4 && ( -e "${retired_rule}" || -L "${retired_rule}" ) ]]; then
     [[ -f "${retired_rule}" && ! -L "${retired_rule}" && "$(stat -c '%U:%G:%a' "${retired_rule}")" == root:root:644 ]] || fail "retired equation rule metadata differs"
     [[ "$(sha256sum "${retired_rule}" | cut -d' ' -f1)" == fb0c80fa403a222a42ea94755b7661845684485709ea3d35fa6bb70674794423 ]] || fail "retired equation rule bytes differ"
     rm -- "${retired_rule}"

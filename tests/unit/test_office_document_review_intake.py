@@ -515,9 +515,9 @@ def test_durable_office_intake_retains_source_before_converter_dependency_resolu
     source.write_bytes(_hwpx_bytes())
 
     def unavailable_converter(_staging_root: Path, *, profile: object) -> object:
-        from eom_catalog_service.office_conversion_profiles import CHOICE_LAYOUT_OFFICE_PROFILE
+        from eom_catalog_service.office_conversion_profiles import DOCUMENT_REVIEW_OFFICE_PROFILE
 
-        assert profile == CHOICE_LAYOUT_OFFICE_PROFILE
+        assert profile == DOCUMENT_REVIEW_OFFICE_PROFILE
         raise OfficeDocumentConversionError(
             "OFFICE_DOCUMENT_CONVERTER_UNAVAILABLE",
             "synthetic missing dependency",

@@ -19,6 +19,7 @@ from eom_identifiers import canonical_json_bytes, content_sha256, sha256_file
 
 from eom_catalog_service.office_conversion_profiles import (
     CHOICE_LAYOUT_OFFICE_PROFILE,
+    DOCUMENT_REVIEW_OFFICE_PROFILE,
     EQUATION_OFFICE_PROFILE,
     LEGACY_OFFICE_PROFILE,
 )
@@ -440,6 +441,7 @@ def main(argv: list[str] | None = None) -> int:
         profiles = {
             "--equations-v2": EQUATION_OFFICE_PROFILE,
             "--choices-v3": CHOICE_LAYOUT_OFFICE_PROFILE,
+            "--review-v4": DOCUMENT_REVIEW_OFFICE_PROFILE,
         }
         if arguments[0] not in profiles:
             return 64

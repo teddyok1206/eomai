@@ -1,0 +1,37 @@
+--- a/source/HwpDoc/paragraph/Ctrl_PageNumPos.java
++++ b/source/HwpDoc/paragraph/Ctrl_PageNumPos.java
+@@ -28,2 +28,3 @@
+ import HwpDoc.IContext;
++import HwpDoc.Exception.NotImplementedException;
+ import HwpDoc.HwpElement.HwpRecordTypes.NumberShape2;
+@@ -70 +71,2 @@
+-	public Ctrl_PageNumPos(String ctrlId, Node node, int version, IContext context) {
++	public Ctrl_PageNumPos(String ctrlId, Node node, int version, IContext context)
++            throws NotImplementedException {
+@@ -75,2 +77,24 @@
+-        pos = NumPos.valueOf(attributes.getNamedItem("pos").getNodeValue());
+-        numShape = NumberShape2.valueOf(attributes.getNamedItem("formatType").getNodeValue());
++        Node position = attributes.getNamedItem("pos");
++        Node format = attributes.getNamedItem("formatType");
++        if (position == null || format == null) {
++            throw new NotImplementedException("HWPX page number attributes are missing");
++        }
++        try {
++            String value = position.getNodeValue();
++            // The OWPML enum names are not the binary HWP internal enum names.
++            switch (value) {
++            case "TOP_LEFT": pos = NumPos.LEFT_TOP; break;
++            case "TOP_CENTER": pos = NumPos.CENTER_TOP; break;
++            case "TOP_RIGHT": pos = NumPos.RIGHT_TOP; break;
++            case "BOTTOM_LEFT": pos = NumPos.LEFT_BOTTOM; break;
++            case "BOTTOM_RIGHT": pos = NumPos.RIGHT_BOTTOM; break;
++            case "OUTSIDE_TOP": pos = NumPos.OUTER_TOP; break;
++            case "OUTSIDE_BOTTOM": pos = NumPos.OUTER_BOTTOM; break;
++            case "INSIDE_TOP": pos = NumPos.INNER_TOP; break;
++            case "INSIDE_BOTTOM": pos = NumPos.INNER_BOTTOM; break;
++            default: pos = NumPos.valueOf(value); // Includes NONE, BOTTOM_CENTER and legacy spellings.
++            }
++            numShape = NumberShape2.valueOf(format.getNodeValue());
++        } catch (IllegalArgumentException invalid) {
++            throw new NotImplementedException("HWPX page number position or format is unsupported");
++        }

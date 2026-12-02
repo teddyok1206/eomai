@@ -1,0 +1,13 @@
+--- a/source/soffice/HancomEquationStyle.java
++++ b/source/soffice/HancomEquationStyle.java
+@@ -174,5 +174,10 @@
+             case "-": return "\u2212";
+             case "+": return "+";
+             case "=": return "=";
++            case "<": return "<";
++            case ">": return ">";
++            case "<=": return "\u2264";
++            case ">=": return "\u2265";
++            case "SIM": return "\u223c";
+             case "TIMES": return "\u00d7";
+             case "CDOT": return "\u22c5";
