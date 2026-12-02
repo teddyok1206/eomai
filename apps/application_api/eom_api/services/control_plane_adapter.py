@@ -603,8 +603,11 @@ class ControlPlaneAdapter:
     ) -> ExecutionPresetRevisionView:
         try:
             with transaction(self.sessions) as session:
+                # Both revision families require an explicit null when a role
+                # has no reference bundle. Only V1 omits the V2 evidence field.
+                exclude = {"evidence_access"} if body.retrieval_policy is None else None
                 role_policies = [
-                    item.model_dump(mode="json", exclude_none=True) for item in body.role_policies
+                    item.model_dump(mode="json", exclude=exclude) for item in body.role_policies
                 ]
                 if body.retrieval_policy is not None:
                     row = create_execution_preset_draft_v2(

@@ -1,18 +1,137 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from eom_api.services import control_plane_adapter
 from eom_api.services.control_plane_adapter import ControlPlaneAdapter
+from eom_api_contracts.control_plane import ExecutionPresetDraftRequestV2
 from eom_identifiers import content_sha256
+from eom_operator_identity import ActorContext, ActorSource, ActorType, PermissionKey
+from eom_orchestrator import preset_lifecycle
 from eom_orchestrator.control_commands import _terminalize_record
+from eom_orchestrator.control_service import compute_control_document_hash
 from eom_orchestrator.worker_usage_exec import (
     _catalog_snapshot,
     _normalized_model,
     _observation_document,
 )
-from eom_workflow import CodexUsageObservationV2
+from eom_workflow import (
+    CodexUsageObservationV2,
+    ExecutionPresetRevision,
+    ExecutionPresetRevisionV2,
+    validate_control_contract,
+)
+from sqlalchemy import create_engine
+
+
+@pytest.mark.parametrize("textbook_grounded", [False, True])
+@pytest.mark.parametrize("has_reference", [False, True])
+def test_draft_crosses_the_control_contract_with_an_explicit_reference_bundle(
+    monkeypatch: pytest.MonkeyPatch, textbook_grounded: bool, has_reference: bool
+) -> None:
+    """An absent bundle is a required JSON null, unlike the V1-only field omission."""
+
+    def bundle(kind: str) -> dict[str, Any]:
+        manifest_sha = "sha256:" + "c" * 64
+        return {
+            "bundle_id": f"{kind}bundle_" + "a" * 32,
+            "bundle_revision_id": f"{kind}rev_" + "b" * 32,
+            "manifest_sha256": manifest_sha,
+            "manifest_artifact": {
+                "artifact_id": "artifact_" + "d" * 32,
+                "artifact_revision_id": "rev_" + "e" * 32,
+                "sha256": manifest_sha,
+                "schema_ref": "eom://schemas/workflow/bundle-manifest/1.0",
+                "media_type": "application/json",
+                "logical_name": "bundle-manifest.json",
+            },
+        }
+
+    role = {
+        "role": "review",
+        "model_candidates": [{"model": "gpt-5.6-terra", "reasoning_effort": "high"}],
+        "instruction_bundle": bundle("instr"),
+        "reference_bundle": bundle("ref") if has_reference else None,
+        "worker_pool_key": "document-review",
+        "timeout_seconds": 3600,
+    }
+    policy = None
+    if textbook_grounded:
+        role["evidence_access"] = "EVIDENCE_CONTEXT"
+        policy = {
+            "access_policy_revision_id": "accessrev_" + "1" * 32,
+            "access_policy_sha256": "sha256:" + "2" * 64,
+            "allowed_corpus_keys": ["integrated-science"],
+            "allowed_query_kinds": ["ITEM_PREPARATION"],
+            "allowed_source_classes": ["TEXTBOOK"],
+            "maximum_budget": {
+                "max_documents": 8,
+                "max_item_revisions": 0,
+                "max_graph_nodes": 64,
+                "max_claims": 32,
+                "max_context_tokens": 8000,
+            },
+        }
+    version = "2.0" if textbook_grounded else "1.0"
+    body = ExecutionPresetDraftRequestV2.model_validate(
+        {
+            "target_revision_schema_version": f"execution-preset-revision/{version}",
+            "preset_key": "pdf-document-review",
+            "display_name": "Document review",
+            "description": "Test the real draft transport",
+            "role_policies": [role],
+            "capacity_policy_revision_id": "capacityrev_" + "3" * 32,
+            "general_knowledge_policy": "ALLOW_WITH_PROVENANCE",
+            "compatible_workflow_protocols": ["workflow-role/1.31.0"],
+            "retrieval_policy": policy,
+        }
+    )
+    actor = ActorContext(
+        actor_type=ActorType.OPERATOR,
+        operator_id="operator_" + "4" * 32,
+        session_id="apisession_" + "5" * 32,
+        request_id="req_" + "6" * 32,
+        authentication_time=datetime.now(UTC),
+        permissions=frozenset({PermissionKey.EXECUTION_PRESET_MANAGE}),
+        source=ActorSource.APPLICATION_API,
+    )
+
+    @contextmanager
+    def transaction(_sessions: object) -> Iterator[SimpleNamespace]:
+        yield SimpleNamespace(
+            execute=lambda _statement: SimpleNamespace(scalar_one_or_none=lambda: None),
+            scalar=lambda _statement: 0,
+        )
+
+    def validate_and_capture(
+        _session: object, *, document: dict[str, Any], **_: Any
+    ) -> SimpleNamespace:
+        contract = (
+            "execution-preset-revision-v2" if textbook_grounded else "execution-preset-revision"
+        )
+        validate_control_contract(contract, document)
+        model = ExecutionPresetRevisionV2 if textbook_grounded else ExecutionPresetRevision
+        normalized = model.model_validate(document).model_dump(mode="json")
+        assert normalized["content_sha256"] == compute_control_document_hash(
+            normalized, "content_sha256"
+        )
+        return SimpleNamespace(**normalized, canonical_document=normalized)
+
+    monkeypatch.setattr(control_plane_adapter, "transaction", transaction)
+    monkeypatch.setattr(preset_lifecycle, "record_execution_preset_revision", validate_and_capture)
+    engine = create_engine("sqlite://")
+    try:
+        draft = ControlPlaneAdapter(engine).create_preset_draft(body=body, actor=actor)
+    finally:
+        engine.dispose()
+    assert draft.state == "DRAFT"
+    assert draft.schema_version == f"execution-preset-revision/{version}"
+    assert draft.role_policies == body.role_policies
 
 
 @pytest.mark.parametrize(
