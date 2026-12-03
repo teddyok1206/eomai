@@ -15,7 +15,8 @@
   V5의 `room_list_structure.py`는 표식이 0개인 화면의 제목 주변, 스크롤 영역 및 반복 행을
   고정 어휘로만 집계한다. 브라우저를 다시 열지 않아도 새 보호 arm을 대기하다 받아들인다.
   별도 2.0 arm의 `room_list_scroll.py`는 확인된 MANUAL run의 유일한 상담 목록만 한 번
-  내린다. `room_list_scroll_operator.py`는 보호된 현재 화면 연결과 실행을 대조해 명령을
+  내린다. 다른 주소의 탭도 하나라도 열려 있으면 `room_list_probe.py`가 스크롤을 거절한다.
+  `room_list_scroll_operator.py`는 보호된 현재 화면 연결과 실행을 대조해 명령을
   발급하고, probe는 exclusive claim 및 위치 영수증을 남긴다. 주기 수집, 방 목록 채택,
   기존 읽기 arm이나 AUTO 목록 스크롤을 바꾸지 않는다.
 - `auto_inventory_command.py`는 만료가 있는 private AUTO INVENTORY command다.

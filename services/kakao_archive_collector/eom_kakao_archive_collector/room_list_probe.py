@@ -233,10 +233,11 @@ async def _sample_armed_list(
 
 def _one_tab(tabs: RoomListTabs, channel_path: str) -> RoomListPage | None:
     pages = tabs.pages
-    if len(pages) > _MAX_TABS:
+    # A separate window can cover the roster without changing its document visibility.
+    if len(pages) != 1:
         return None
-    matches = [page for page in pages if download_page_path(page) == channel_path]
-    return matches[0] if len(matches) == 1 else None
+    (page,) = pages
+    return page if download_page_path(page) == channel_path else None
 
 
 async def _scroll_once(

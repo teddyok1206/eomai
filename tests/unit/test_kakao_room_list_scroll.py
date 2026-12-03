@@ -154,7 +154,10 @@ def test_protected_read_and_restarted_probe_wont_repeat_a_claim(tmp_path, monkey
     [
         ("busy", "REFUSED", "BUSY", 0),
         ("tabs", "REFUSED", "TAB_UNAVAILABLE", 0),
+        ("other_tab", "REFUSED", "TAB_UNAVAILABLE", 0),
         ("popup", "REFUSED", "LAYOUT", 1),
+        ("other_tab_opened", "REFUSED", "CONTEXT", 1),
+        ("other_tab_after_move", "NOT_CONFIRMED", "CONTEXT", 2),
         ("changed_view", "REFUSED", "CONTEXT", 1),
         ("withdrawn", "REFUSED", "WITHDRAWN", 1),
         ("bottom", "AT_VIEWPORT_BOUNDARY", None, 1),
@@ -168,13 +171,16 @@ def test_refuses_or_records_uncertainty_without_another_scroll(
     arm, fence = arm_and_fence()
     current = arm
     monkeypatch.setattr(probe, "_read_arm", lambda _: current)
+    other_tab = FakePage(arm.path + "/popup", [])
 
-    def changed(page, _ordinal):
+    def changed(page, ordinal):
         nonlocal current
         if case == "changed_view":
             page.url += "?changed=1"
         if case == "withdrawn":
             current = None
+        if (case, ordinal) in {("other_tab_opened", 1), ("other_tab_after_move", 2)}:
+            pages.append(other_tab)
 
     replies = {
         "popup": ["LAYOUT"],
@@ -183,10 +189,15 @@ def test_refuses_or_records_uncertainty_without_another_scroll(
         "motion_missing": [BEFORE, BEFORE],
     }.get(case, [BEFORE, AFTER])
     page = FakePage(arm.path, replies, changed)
-    pages = [page, FakePage(arm.path, [])] if case == "tabs" else [page]
+    pages = [page]
+    if case == "tabs":
+        pages.append(FakePage(arm.path, []))
+    if case == "other_tab":
+        pages.append(other_tab)
     run_probe(fence, pages, tmp_path, available=case != "busy")
     receipt = read_receipt(tmp_path, arm)
     assert (receipt.status, receipt.reason, len(page.requests)) == (result, reason, calls)
+    assert not other_tab.requests
 
 
 def test_failed_claim_cannot_move_browser(tmp_path, monkeypatch):
