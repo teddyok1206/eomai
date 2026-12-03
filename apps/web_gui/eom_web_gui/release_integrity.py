@@ -60,6 +60,8 @@ REQUIRED_RUNTIME_FILES = frozenset(
         "kakao_collection_contracts.py",
         "kakao_collection_routes.py",
         "material_learning_contracts.py",
+        "external_ai_item_contracts.py",
+        "external_ai_item_routes.py",
         "item_preview_projection.py",
         "knowledge_quality.py",
         "redaction.py",
