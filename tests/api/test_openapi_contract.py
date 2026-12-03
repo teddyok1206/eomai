@@ -27,6 +27,8 @@ AUTH_MUTATIONS = {
     "codex_auth_challenge_reveal",
 }
 READ_ONLY_POSTS = {
+    "external_ai_item_workbook_inspect",
+    "external_ai_item_hwpx_inspect",
     "content_planning_query",
     "content_workbook_query",
     "content_planning_lifecycle_query",

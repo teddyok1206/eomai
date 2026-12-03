@@ -5,7 +5,6 @@ from pathlib import Path
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from eom_orchestrator.migration import CURRENT_MIGRATION_REVISION
 from jsonschema import Draft202012Validator
 
 from scripts.api import release_operator_runtime as operator
@@ -38,15 +37,10 @@ def test_current_context_and_symmetric_shell_boundaries(kakao_stage):
     context = operator.load_context(path, digest, "a" * 40)
     operator.admit(path, context, digest)
     operator.verify_admission(path, context, digest)
-    assert CURRENT_MIGRATION_REVISION == TARGET
     assert operator._MIGRATION_CALLBACKS[VERIFY] == (TARGET, None)
     assert operator._MIGRATION_CALLBACKS[UPGRADE] == (TARGET, "20261126_0105")
     for name in ("release_operator_runtime.sh", "release_operator_boundary.sh"):
         assert f"{VERIFY}|{UPGRADE}" in (ROOT / "scripts/api" / name).read_text()
-    assert (
-        f'run_release_operator {VERIFY} "${{COMMIT}}"'
-        in (ROOT / "scripts/api/deploy_release.sh").read_text()
-    )
 
 
 def test_only_new_window_migration_extends_the_reviewed_chain():

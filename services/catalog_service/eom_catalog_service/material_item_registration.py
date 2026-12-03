@@ -36,6 +36,7 @@ from eom_catalog_contracts.material_learning import (
     MaterialExtractionWork,
 )
 from eom_catalog_contracts.material_native_files import (
+    EXTERNAL_AI_ITEM_NAMESPACE,
     MATERIAL_NATIVE_BINDING_REF,
     MaterialNativeItemBinding,
     material_native_registration_key,
@@ -77,6 +78,7 @@ from eom_catalog_service.material_learning_authorization import (
     CatalogMaterialLearningSourceAuthorizer,
 )
 from eom_catalog_service.material_learning_models import (
+    LearningMaterialRevisionRecord,
     MaterialLearningRunRecord,
     MaterialLearningTaskRecord,
 )
@@ -414,13 +416,24 @@ class MaterialItemRegistrationService:
                 if native
                 else None
             )
+            external_ai = (
+                native is not None and native.source_namespace == EXTERNAL_AI_ITEM_NAMESPACE
+            )
+            title = content.content.title
+            if external_ai:
+                source_revision = guard.get(
+                    LearningMaterialRevisionRecord, lineage.material_revision_id
+                )
+                if source_revision is None or source_revision.material_id != lineage.material_id:
+                    raise ValueError("MATERIAL_NATIVE_REGISTRATION_SOURCE_MISSING")
+                title = source_revision.title
             metadata = {
                 "item_type_key": MATERIAL_ITEM_TYPE,
                 "source_kind": "EXTERNAL",
                 "material_id": lineage.material_id,
                 "material_revision_id": lineage.material_revision_id,
                 "unit_key": lineage.unit_key,
-                "title": content.content.title,
+                "title": title,
                 "source_filename": next(
                     source.original_filename
                     for source in current.work.sources
@@ -442,77 +455,78 @@ class MaterialItemRegistrationService:
             self._authorize(guard, current, native)
             selected_pack_id = self._selected_pack_release_id(current, native)
             assert selected_pack_id is not None
-            registered = self.registry.register(
-                RegistrationRequest(
-                    mode="REVISE_ITEM"
-                    if target is not None and target.prior_item
-                    else "CREATE_ITEM",
-                    item_id=target.prior_item.item_id
-                    if target is not None and target.prior_item
-                    else None,
-                    base_revision_id=target.prior_item.item_revision_id
-                    if target is not None and target.prior_item
-                    else None,
-                    registration_key=key,
-                    content_pack_release_id=selected_pack_id,
-                    workflow_id=current.selection.workflow_id,
-                    workflow_definition_key="material-learning",
-                    workflow_definition_version=(
-                        "3.0.0"
-                        if isinstance(current.role, MaterialLearningRoleResultV3)
-                        else "2.0.0"
-                        if isinstance(current.role, MaterialLearningRoleResultV2)
-                        else "1.0.0"
+            request = RegistrationRequest(
+                mode="REVISE_ITEM" if target is not None and target.prior_item else "CREATE_ITEM",
+                item_id=target.prior_item.item_id
+                if target is not None and target.prior_item
+                else None,
+                base_revision_id=target.prior_item.item_revision_id
+                if target is not None and target.prior_item
+                else None,
+                registration_key=key,
+                content_pack_release_id=selected_pack_id,
+                workflow_id=current.selection.workflow_id,
+                workflow_definition_key="material-learning",
+                workflow_definition_version=(
+                    "3.0.0"
+                    if isinstance(current.role, MaterialLearningRoleResultV3)
+                    else "2.0.0"
+                    if isinstance(current.role, MaterialLearningRoleResultV2)
+                    else "1.0.0"
+                ),
+                source_workflow_step_run_id=current.selection.step_run_id,
+                source_intake_batch_ids=(),
+                item_type_key=MATERIAL_ITEM_TYPE,
+                metadata_schema_ref=(
+                    NATIVE_ITEM_PACK_METADATA_REF
+                    if native
+                    else "eom://metadata/uploaded-material-item@1.0"
+                ),
+                metadata=metadata,
+                components=(
+                    ComponentPointer(
+                        component_type="ITEM_CONTENT",
+                        ordinal=0,
+                        schema_ref=content_ref,
+                        media_type="application/json",
+                        artifact_id=artifact.artifact_id,
+                        artifact_revision_id=artifact.revision_id,
+                        sha256=digest,
+                        logical_name=ASSESSMENT_ITEM_CONTENT_FILE_NAME,
                     ),
-                    source_workflow_step_run_id=current.selection.step_run_id,
-                    source_intake_batch_ids=(),
-                    item_type_key=MATERIAL_ITEM_TYPE,
-                    metadata_schema_ref=(
-                        NATIVE_ITEM_PACK_METADATA_REF
-                        if native
-                        else "eom://metadata/uploaded-material-item@1.0"
+                    ComponentPointer(
+                        component_type="SOURCE_REFERENCE",
+                        ordinal=0,
+                        schema_ref=lineage_ref,
+                        media_type="application/json",
+                        artifact_id=source.artifact_id,
+                        artifact_revision_id=source.artifact_revision_id,
+                        sha256=source.sha256,
+                        logical_name=source.member_path,
                     ),
-                    metadata=metadata,
-                    components=(
-                        ComponentPointer(
-                            component_type="ITEM_CONTENT",
-                            ordinal=0,
-                            schema_ref=content_ref,
-                            media_type="application/json",
-                            artifact_id=artifact.artifact_id,
-                            artifact_revision_id=artifact.revision_id,
-                            sha256=digest,
-                            logical_name=ASSESSMENT_ITEM_CONTENT_FILE_NAME,
-                        ),
-                        ComponentPointer(
-                            component_type="SOURCE_REFERENCE",
-                            ordinal=0,
-                            schema_ref=lineage_ref,
-                            media_type="application/json",
-                            artifact_id=source.artifact_id,
-                            artifact_revision_id=source.artifact_revision_id,
-                            sha256=source.sha256,
-                            logical_name=source.member_path,
-                        ),
-                        ComponentPointer(
-                            component_type="REVIEW_REPORT",
-                            ordinal=0,
-                            schema_ref=current.result_pointer.schema_ref,
-                            media_type="application/json",
-                            artifact_id=current.result_pointer.artifact_id,
-                            artifact_revision_id=current.result_pointer.artifact_revision_id,
-                            sha256=current.result_pointer.sha256,
-                            logical_name="result.json",
-                            metadata={"report_kind": "MATERIAL_SOURCE_SOLUTION_AND_WARNINGS_V1"},
-                        ),
-                    )
-                    + (
-                        native_material_components(native, native_pointer)
-                        if native is not None and native_pointer is not None
-                        else ()
+                    ComponentPointer(
+                        component_type="REVIEW_REPORT",
+                        ordinal=0,
+                        schema_ref=current.result_pointer.schema_ref,
+                        media_type="application/json",
+                        artifact_id=current.result_pointer.artifact_id,
+                        artifact_revision_id=current.result_pointer.artifact_revision_id,
+                        sha256=current.result_pointer.sha256,
+                        logical_name="result.json",
+                        metadata={"report_kind": "MATERIAL_SOURCE_SOLUTION_AND_WARNINGS_V1"},
                     ),
-                    created_by=current.operator_id,
                 )
+                + (
+                    native_material_components(native, native_pointer)
+                    if native is not None and native_pointer is not None
+                    else ()
+                ),
+                created_by=current.operator_id,
+            )
+            registered = (
+                self.registry.register(request, intake_channel="EXTERNAL_AI")
+                if external_ai
+                else self.registry.register(request)
             )
             stored = self._verify_registered(
                 guard, registered, current, native, reanalysis=reanalysis

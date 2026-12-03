@@ -74,6 +74,7 @@ from eom_api_contracts.item_bank import (
 from eom_api_contracts.item_db_registration import (
     AiItemDbEntryView,
     MaterialDbEntryView,
+    MaterialExternalAiItemDbEntryView,
     MaterialItemDbEntryView,
     MaterialNativeItemDbEntryView,
     PastExamItemDbEntryView,
@@ -996,6 +997,8 @@ class QueryAdapter:
         limit: int,
         cursor: str | None,
         usage_filter: ContentUsageFilter | None = None,
+        source_class: Literal["EXTERNAL", "EXTERNAL_AI"] | None = None,
+        assigned_number: str | None = None,
     ) -> PageResult[MaterialDbEntryView]:
         """Uploaded external Items in the current shared Graph, not invented Notion rows."""
         from eom_catalog_contracts.material_item_lineage import MaterialImportedItemMetadata
@@ -1012,6 +1015,8 @@ class QueryAdapter:
             if snapshot_id is None:
                 return PageResult((), None, False)
             scope = "material-item-db:" + snapshot_id + ":" + (approval_state or "ALL")
+            if source_class is not None:
+                scope += ":" + source_class + ":" + (assigned_number or "ALL")
             if usage_filter is not None:
                 scope += ":" + usage_filter.model_dump_json()
             membership = (
@@ -1037,6 +1042,12 @@ class QueryAdapter:
                 if restored
                 else membership,
             ]
+            if source_class == "EXTERNAL":
+                conditions.append(ItemRecord.intake_channel.is_(None))
+            elif source_class == "EXTERNAL_AI":
+                conditions.append(ItemRecord.intake_channel == "EXTERNAL_AI")
+            if assigned_number is not None:
+                conditions.append(ItemRecord.human_reference_code == assigned_number)
             if usage_filter is not None:
                 conditions.append(content_usage_condition(usage_filter, target_kind="ITEM"))
             if approval_state is not None:
@@ -1054,7 +1065,12 @@ class QueryAdapter:
                 )
             rows = tuple(
                 session.execute(
-                    select(ItemRevisionRecord, LearningMaterialRevisionRecord.title)
+                    select(
+                        ItemRevisionRecord,
+                        LearningMaterialRevisionRecord.title,
+                        ItemRecord.intake_channel,
+                        ItemRecord.human_reference_code,
+                    )
                     .join(ItemRecord, ItemRecord.item_id == ItemRevisionRecord.item_id)
                     .join(
                         LearningMaterialRevisionRecord,
@@ -1073,26 +1089,47 @@ class QueryAdapter:
                     .limit(limit + 1)
                 ).tuples()
             )
-            values = tuple(
-                MaterialNativeItemDbEntryView(
-                    metadata=MaterialImportedNativeItemMetadata.model_validate(
-                        revision.metadata_json
-                    ),
-                    material_title=title,
-                    registration=registration_view(revision),
-                )
-                if revision.metadata_json.get("schema_version")
-                == "material-imported-native-item-metadata/2.0"
-                else MaterialItemDbEntryView(
-                    metadata=MaterialImportedItemMetadata.model_validate(revision.metadata_json),
-                    material_title=title,
-                    registration=registration_view(revision),
-                )
-                for revision, title in rows[:limit]
-            )
+            entries: list[MaterialDbEntryView] = []
+            for revision, title, channel, number in rows[:limit]:
+                registration = registration_view(revision)
+                if channel == "EXTERNAL_AI":
+                    assert number is not None  # constrained on the logical Item
+                    entries.append(
+                        MaterialExternalAiItemDbEntryView(
+                            metadata=MaterialImportedNativeItemMetadata.model_validate(
+                                revision.metadata_json
+                            ),
+                            material_title=title,
+                            registration=registration,
+                            assigned_number=number,
+                        )
+                    )
+                elif (
+                    revision.metadata_json.get("schema_version")
+                    == "material-imported-native-item-metadata/2.0"
+                ):
+                    entries.append(
+                        MaterialNativeItemDbEntryView(
+                            metadata=MaterialImportedNativeItemMetadata.model_validate(
+                                revision.metadata_json
+                            ),
+                            material_title=title,
+                            registration=registration,
+                        )
+                    )
+                else:
+                    entries.append(
+                        MaterialItemDbEntryView(
+                            metadata=MaterialImportedItemMetadata.model_validate(
+                                revision.metadata_json
+                            ),
+                            material_title=title,
+                            registration=registration,
+                        )
+                    )
             more = len(rows) > limit
             return PageResult(
-                values,
+                tuple(entries),
                 self.cursors.encode(
                     scope, rows[limit - 1][0].created_at, rows[limit - 1][0].item_revision_id
                 )

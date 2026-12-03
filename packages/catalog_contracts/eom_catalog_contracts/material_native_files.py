@@ -22,6 +22,7 @@ NATIVE_ITEM_DOCUMENT_REF = "eom://schemas/material-learning/native-item-document
 NATIVE_WORKBOOK_MANIFEST_REF = "eom://schemas/material-learning/native-exam/1.0"
 _HWPX_MEDIA = frozenset({"application/vnd.hancom.hwpx", "application/hwp+zip"})
 _WORKBOOK_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+EXTERNAL_AI_ITEM_NAMESPACE = "studio-external-ai"
 _PRINTED_NUMBER = re.compile(r"\s*([0-9]{1,5})\s*(?:번|[.)])?\s*")
 _PRINTED_ANSWER_HEADING = re.compile(
     r"[ \t]*([0-9]{1,5})\.[ \t]*정답[ \t]*:[ \t]*[①-⑤][ \t]*"

@@ -285,20 +285,21 @@ def styles() -> str:
 </cellStyles></styleSheet>'''
 
 
-def render_template() -> bytes:
-    """Return the small static template, independent of repository or runtime state."""
+def render_workbook(worksheets: tuple[tuple[str, ET.Element], ...]) -> bytes:
+    """Serialize named worksheets using the shared native XLSX styles and container."""
     workbook = ET.Element(f"{{{NS}}}workbook")
     sheets = node(workbook, "sheets")
-    names = ("교재 정보", "문항 배치", "작성 안내")
-    for index, name in enumerate(names, 1):
+    indexes = range(1, len(worksheets) + 1)
+    for index, (name, _) in enumerate(worksheets, 1):
         entry = node(sheets, "sheet", name=name, sheetId=str(index))
         entry.set(f"{{{REL}}}id", f"rId{index}")
     parts: dict[str, str | ET.Element] = {
         "xl/workbook.xml": workbook,
         "xl/styles.xml": styles(),
-        "xl/worksheets/sheet1.xml": info_sheet(),
-        "xl/worksheets/sheet2.xml": placement_sheet(),
-        "xl/worksheets/sheet3.xml": guide_sheet(),
+        **{
+            f"xl/worksheets/sheet{i}.xml": value
+            for i, (_, value) in zip(indexes, worksheets, strict=True)
+        },
         "_rels/.rels": (
             f'<Relationships xmlns="{PKG}"><Relationship Id="rId1" '
             f'Type="{REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>'
@@ -306,9 +307,10 @@ def render_template() -> bytes:
         "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{PKG}">'
         + "".join(
             f'<Relationship Id="rId{i}" Type="{REL}/worksheet" Target="worksheets/sheet{i}.xml"/>'
-            for i in range(1, 4)
+            for i in indexes
         )
-        + f'<Relationship Id="rId4" Type="{REL}/styles" Target="styles.xml"/></Relationships>',
+        + f'<Relationship Id="rId{len(worksheets) + 1}" Type="{REL}/styles" '
+        'Target="styles.xml"/></Relationships>',
         "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
         '<Default Extension="rels" '
         'ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
@@ -320,7 +322,7 @@ def render_template() -> bytes:
         + "".join(
             f'<Override PartName="/xl/worksheets/sheet{i}.xml" '
             'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-            for i in range(1, 4)
+            for i in indexes
         )
         + "</Types>",
     }
@@ -337,6 +339,17 @@ def render_template() -> bytes:
             member.compress_type = ZIP_DEFLATED
             archive.writestr(member, data)
     return output.getvalue()
+
+
+def render_template() -> bytes:
+    """Return the small static template, independent of repository or runtime state."""
+    return render_workbook(
+        (
+            ("교재 정보", info_sheet()),
+            ("문항 배치", placement_sheet()),
+            ("작성 안내", guide_sheet()),
+        )
+    )
 
 
 def build_template(output: Path) -> None:

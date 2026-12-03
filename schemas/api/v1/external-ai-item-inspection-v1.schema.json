@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/api/v1/external-ai-item-inspection/1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "external-ai-item-inspection/1.0"
+    },
+    "source_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "item_number": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9999
+    },
+    "slots": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ordinal": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 24
+          }
+        },
+        "required": [
+          "ordinal",
+          "label"
+        ]
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "source_sha256",
+    "item_number",
+    "slots"
+  ]
+}

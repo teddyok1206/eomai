@@ -106,16 +106,22 @@ def material_item_db_entries(
     request: Request,
     authentication: Auth,
     usage_filter: UsageFilter,
+    source_class: Literal["EXTERNAL", "EXTERNAL_AI"] | None = Query(default=None),
+    assigned_number: str | None = Query(default=None, pattern=r"^[0-9]{5}$"),
     approval_state: Annotated[ApprovalState | None, Query()] = None,
     limit: int = Query(default=50, ge=1, le=100),
     cursor: str | None = Query(default=None, min_length=1, max_length=1024),
 ) -> ListResponse[MaterialDbEntryView]:
     if PermissionKey.CONTENT_INTAKE_READ not in authentication.permissions:
         raise ApiError(403, "PERMISSION_DENIED", "Permission denied", "Source read denied")
+    if assigned_number is not None and source_class != "EXTERNAL_AI":
+        raise ApiError(422, "ITEM_DB_SOURCE_INVALID", "Invalid source", "Select external AI Items.")
     page = request.app.state.services.queries.material_item_db_entries(
         approval_state=approval_state,
         limit=limit,
         cursor=cursor,
+        **({"source_class": source_class} if source_class else {}),
+        **({"assigned_number": assigned_number} if assigned_number else {}),
         **({"usage_filter": usage_filter} if usage_filter else {}),
     )
     return many(

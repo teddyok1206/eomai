@@ -151,6 +151,15 @@ from eom_web_gui.downloads import (
     close_download_response,
     read_verified_download,
 )
+from eom_web_gui.external_ai_item_contracts import (
+    EXTERNAL_AI_INSPECTIONS,
+    EXTERNAL_AI_ITEM_MEDIA,
+    EXTERNAL_AI_ITEM_PATH,
+    EXTERNAL_AI_XLSX,
+    ExternalAiInspectionKind,
+    ExternalAiSource,
+    ExternalAiWorkbook,
+)
 from eom_web_gui.general_chat_contracts import (
     ChatConversation,
     ChatCreateSubmission,
@@ -275,6 +284,7 @@ from eom_web_gui.kakao_study_contracts import (
 )
 from eom_web_gui.knowledge_map_contracts import KnowledgeMapView
 from eom_web_gui.material_learning_contracts import (
+    MaterialExternalAiItemDbEntry,
     MaterialItemDbEntry,
     MaterialLearningAcceptance,
     MaterialLearningControl,
@@ -603,7 +613,12 @@ class GraphItemDbPage:
 @dataclass(frozen=True)
 class RegisteredItemDbPage:
     values: tuple[
-        CreativeItemDbEntry | AiItemDbEntry | MaterialItemDbEntry | MaterialNativeItemDbEntry, ...
+        CreativeItemDbEntry
+        | AiItemDbEntry
+        | MaterialItemDbEntry
+        | MaterialNativeItemDbEntry
+        | MaterialExternalAiItemDbEntry,
+        ...,
     ]
     next_cursor: str | None
     has_more: bool
@@ -983,6 +998,26 @@ class ApplicationGateway(Protocol):
         self, session: WebSession, value: MaterialLearningSubmission
     ) -> MaterialLearningAcceptance: ...
 
+    async def external_ai_item_template(self, session: WebSession) -> bytes: ...
+
+    async def inspect_external_ai_item(
+        self,
+        session: WebSession,
+        *,
+        kind: ExternalAiInspectionKind,
+        content: AsyncIterator[bytes],
+        content_length: int,
+    ) -> ExternalAiSource | ExternalAiWorkbook: ...
+
+    async def submit_external_ai_item(
+        self,
+        session: WebSession,
+        *,
+        content: AsyncIterator[bytes],
+        content_length: int,
+        idempotency_key: str,
+    ) -> MaterialLearningAcceptance: ...
+
     async def prepare_native_material_exam(
         self,
         session: WebSession,
@@ -1052,6 +1087,7 @@ class ApplicationGateway(Protocol):
         *,
         usage_state: str | None = None,
         usage_year: int | None = None,
+        assigned_number: str | None = None,
     ) -> RegisteredItemDbPage: ...
 
     async def general_chat_knowledge_search(
@@ -3813,6 +3849,67 @@ class HttpApplicationGateway:
         except ValueError as error:
             raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
 
+    async def external_ai_item_template(self, session: WebSession) -> bytes:
+        response = await self._authorized(
+            session, "GET", f"/api/v1{EXTERNAL_AI_ITEM_PATH}/template"
+        )
+        if (
+            response.headers.get("content-type", "").split(";", 1)[0] != EXTERNAL_AI_XLSX
+            or not 8 <= len(response.content) <= EXTERNAL_AI_INSPECTIONS["metadata"].maximum_bytes
+            or not response.content.startswith(b"PK\x03\x04")
+        ):
+            raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID")
+        return response.content
+
+    async def inspect_external_ai_item(
+        self,
+        session: WebSession,
+        *,
+        kind: ExternalAiInspectionKind,
+        content: AsyncIterator[bytes],
+        content_length: int,
+    ) -> ExternalAiSource | ExternalAiWorkbook:
+        response = await self._authorized(
+            session,
+            "POST",
+            f"/api/v1{EXTERNAL_AI_ITEM_PATH}/{kind}",
+            content=content,
+            headers={
+                "Content-Type": EXTERNAL_AI_INSPECTIONS[kind].media_type,
+                "Content-Length": str(content_length),
+            },
+        )
+        try:
+            model = ExternalAiWorkbook if kind == "metadata" else ExternalAiSource
+            return model.model_validate(self._data(response))
+        except ValueError as error:
+            raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
+
+    async def submit_external_ai_item(
+        self,
+        session: WebSession,
+        *,
+        content: AsyncIterator[bytes],
+        content_length: int,
+        idempotency_key: str,
+    ) -> MaterialLearningAcceptance:
+        response = await self._authorized(
+            session,
+            "POST",
+            f"/api/v1{EXTERNAL_AI_ITEM_PATH}",
+            content=content,
+            headers={
+                "Content-Type": EXTERNAL_AI_ITEM_MEDIA,
+                "Content-Length": str(content_length),
+                "Idempotency-Key": idempotency_key,
+            },
+            timeout=300.0,
+        )
+        try:
+            return MaterialLearningAcceptance.model_validate(self._data(response))
+        except ValueError as error:
+            raise GatewayError(status=502, code="APPLICATION_API_RESPONSE_INVALID") from error
+
     async def material_learning_runs(self, session: WebSession) -> MaterialLearningRuns:
         response = await self._authorized(session, "GET", "/api/v1/material-learning")
         try:
@@ -4348,10 +4445,13 @@ class HttpApplicationGateway:
         *,
         usage_state: str | None = None,
         usage_year: int | None = None,
+        assigned_number: str | None = None,
     ) -> RegisteredItemDbPage:
-        if kind not in {"CREATIVE", "AI", "EXTERNAL"}:
+        if kind not in {"CREATIVE", "AI", "EXTERNAL", "EXTERNAL_AI"}:
             raise GatewayError(status=422, code="ITEM_DB_SOURCE_INVALID")
         if kind != "CREATIVE" and filters.conditions:
+            raise GatewayError(status=422, code="ITEM_DB_FILTER_NOT_APPLICABLE")
+        if assigned_number is not None and kind != "EXTERNAL_AI":
             raise GatewayError(status=422, code="ITEM_DB_FILTER_NOT_APPLICABLE")
         if kind == "CREATIVE":
             response = await self._authorized(
@@ -4372,11 +4472,16 @@ class HttpApplicationGateway:
             response = await self._authorized(
                 session,
                 "GET",
-                "/api/v1/item-db/materials" if kind == "EXTERNAL" else "/api/v1/item-db/ai",
+                "/api/v1/item-db/materials" if kind != "AI" else "/api/v1/item-db/ai",
                 params={
                     "approval_state": approval_state,
                     "limit": filters.limit,
                     "cursor": filters.cursor,
+                    **(
+                        {"source_class": kind, "assigned_number": assigned_number}
+                        if kind in {"EXTERNAL", "EXTERNAL_AI"}
+                        else {}
+                    ),
                     **(
                         {"usage_state": usage_state, "usage_year": usage_year}
                         if usage_state
@@ -4399,12 +4504,18 @@ class HttpApplicationGateway:
                 CreativeItemDbEntry
                 | AiItemDbEntry
                 | MaterialItemDbEntry
-                | MaterialNativeItemDbEntry,
+                | MaterialNativeItemDbEntry
+                | MaterialExternalAiItemDbEntry,
                 ...,
             ]
             if kind == "CREATIVE":
                 values = tuple(
                     CreativeItemDbEntry.model_validate(value) for value in document["data"]
+                )
+            elif kind == "EXTERNAL_AI":
+                values = tuple(
+                    MaterialExternalAiItemDbEntry.model_validate(value)
+                    for value in document["data"]
                 )
             elif kind == "EXTERNAL":
                 values = tuple(

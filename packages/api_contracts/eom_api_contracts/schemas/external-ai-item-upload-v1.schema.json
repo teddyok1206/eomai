@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eom://schemas/api/v1/external-ai-item-upload/1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "external-ai-item-upload/1.0"
+    },
+    "source_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "source_bytes": {
+      "type": "integer",
+      "minimum": 8,
+      "maximum": 8388608
+    },
+    "image_bytes": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "integer",
+        "minimum": 32,
+        "maximum": 5242880
+      }
+    },
+    "metadata": {
+      "$ref": "eom://schemas/api/v1/external-ai-item-metadata-row/1.0"
+    },
+    "rights_confirmed": {
+      "const": true
+    }
+  },
+  "required": [
+    "schema_version",
+    "source_sha256",
+    "source_bytes",
+    "image_bytes",
+    "metadata",
+    "rights_confirmed"
+  ]
+}

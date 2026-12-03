@@ -1,5 +1,13 @@
 # 문항 DB와 Graph 등록
 
+외부 AI 문항 입력은 한 개의 ZIP·한 개의 사전 작성 XLSX를 사용한다.
+`external-ai-archive.js`는 로컬 ZIP 폴더와 확정 가능한 그림 파일명만 연결하고,
+`external_ai_items.py`는 정확한 인쇄 번호와 권리를 확인한 후 `external_ai_hwpx.py`로
+문제/해설을 분리해 기존 Native 자료 학습 owner에 넘긴다. DB의 5자리 번호는
+Registry가 논리 Item을 처음 만들 때 발급하며, 원본의 인쇄 번호·기존 문항의 원본
+고유번호와 다른 값이다. DB는 외부 AI를 나누지만 Graph 계층은 기존 외부를 그대로 쓴다.
+[외부 AI 문항 등록 설계](../architecture/EXTERNAL_AI_ITEM_INTAKE.md).
+
 자료 학습의 문항/설명 Graph publication은
 `services/catalog_service/eom_catalog_service/material_claim_renewal.py`로 기존
 coordinator claim을 유지한다. 이 범위는 새 실행 권한/queue가 아니며 만료·교체된

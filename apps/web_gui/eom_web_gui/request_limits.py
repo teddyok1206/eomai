@@ -8,10 +8,23 @@ from eom_kakao_archive_contracts.study_http import STUDY_SAVE_HTTP_MAX_BYTES, is
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from eom_web_gui.external_ai_item_contracts import (
+    EXTERNAL_AI_INSPECTIONS,
+    EXTERNAL_AI_ITEM_PATH,
+    MAX_EXTERNAL_AI_ITEM_BYTES,
+)
+
 MAX_BODY_BYTES = 262_144
 MAX_PDF_REVIEW_BODY_BYTES = 256 * 1024 * 1024
 MAX_NATIVE_EXAM_BODY_BYTES = 8 * 1024 * 1024 + 64 * 1024 + 1
 MAX_ITEM_PRODUCTION_LIST_BODY_BYTES = 655_360
+_EXTERNAL_AI_LIMITS = {
+    "/studio/api/v1" + EXTERNAL_AI_ITEM_PATH: MAX_EXTERNAL_AI_ITEM_BYTES,
+    **{
+        f"/studio/api/v1{EXTERNAL_AI_ITEM_PATH}/{kind}": profile.maximum_bytes
+        for kind, profile in EXTERNAL_AI_INSPECTIONS.items()
+    },
+}
 ITEM_PRODUCTION_LIST_PATH = "/studio/api/v1/item-variation-lists"
 ITEM_PRODUCTION_LIST_REPLACE_PATH = re.compile(
     ITEM_PRODUCTION_LIST_PATH + r"/variationlist_[0-9a-f]{32}"
@@ -33,6 +46,8 @@ def request_body_limit(method: str, path: str) -> int:
         return MAX_ITEM_PRODUCTION_LIST_BODY_BYTES
     if method == "POST" and path == "/studio/api/v1/material-learning/native-exams":
         return MAX_NATIVE_EXAM_BODY_BYTES
+    if method == "POST" and path in _EXTERNAL_AI_LIMITS:
+        return _EXTERNAL_AI_LIMITS[path]
     if method == "PUT" and path == "/studio/api/v1/content-planning/imports":
         return 8 * 1024 * 1024
     if method == "POST" and path == "/studio/api/v1/content-planning/commands":

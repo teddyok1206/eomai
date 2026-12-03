@@ -11,6 +11,7 @@
 | 전체 구조와 책임 모듈 | [시스템 지도](system-map.md) |
 | 문항 제작과 검토 피드백 | [출제와 검토](authoring-review.md) |
 | DB 등록과 원본 그림과 Graph | [문항 DB와 Graph](item-db-graph.md) |
+| 외부 AI 문항의 ZIP·엑셀 입력 | [외부 AI 문항 입력](external-ai-intake.md) |
 | 유사도 검색과 GPU 임베딩 | [검색과 임베딩](similarity-embedding.md) |
 | 미리보기와 한글 출력과 자료 검토 | [문서 입출력](document-output.md) |
 | 일반 채팅과 로그인과 슬롯 | [대화와 계정](chat-identity-slots.md) |

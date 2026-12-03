@@ -998,6 +998,9 @@ html[data-ui-mode="engine"] .nav-group-label { font-family: "JetBrains Mono", "S
 #material-learning-detail h3 { margin-top: 0; }
 .material-learning-steps { display: grid; gap: 12px; padding-left: 24px; }
 .material-learning-steps .button { margin-left: 8px; }
+#external-ai-rows { margin: 0; }
+#external-ai-rows > li { border-top: 1px solid var(--eom-border); padding: 10px 0; min-width: 0; }
+#external-ai-rows h3, #external-ai-rows p { overflow-wrap: anywhere; }
 @media (max-width: 720px) {
   .material-learning-form { grid-template-columns: minmax(0, 1fr); }
   #material-learning-runs { overflow-x: auto; }

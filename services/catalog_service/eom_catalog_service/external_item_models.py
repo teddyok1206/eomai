@@ -90,6 +90,7 @@ class ExternalItemSourceRecord(Base):
         ),
         CheckConstraint("external_number ~ '^[0-9]{5}$'", name="ck_external_item_source_number"),
         Index("ix_external_item_source_current", "current_revision_id"),
+        Index("ix_external_item_source_external_number", "external_number"),
     )
 
     source_id: Mapped[str] = mapped_column(String(40), primary_key=True)

@@ -71,6 +71,7 @@ from eom_web_gui.contracts import (
 )
 from eom_web_gui.curated_hwpx_contracts import CuratedHwpxSubmission
 from eom_web_gui.downloads import download_response
+from eom_web_gui.external_ai_item_routes import install_external_ai_item_routes
 from eom_web_gui.gateways import ApplicationGateway, GatewayError, HttpApplicationGateway
 from eom_web_gui.general_chat_contracts import (
     ChatCreateSubmission,
@@ -295,6 +296,7 @@ def create_app(
         return session
 
     install_content_workbook_routes(app, actual.gateway, require_session, require_csrf)
+    install_external_ai_item_routes(app, actual.gateway, require_admin_session, require_admin_csrf)
     install_item_variation_list_routes(app, actual.gateway, require_session, require_csrf)
     install_kakao_archive_routes(app, actual.gateway, require_session, require_admin_csrf)
     install_kakao_capture_routes(app, actual.gateway, require_admin_session, require_admin_csrf)
@@ -1225,7 +1227,8 @@ def create_app(
     async def registered_item_db_search(
         filters: ExternalItemDbFilterSubmission,
         session: Annotated[WebSession, Depends(require_csrf)],
-        kind: Literal["CREATIVE", "AI", "EXTERNAL"] = Query(),
+        kind: Literal["CREATIVE", "AI", "EXTERNAL", "EXTERNAL_AI"] = Query(),
+        assigned_number: str | None = Query(default=None, pattern=r"^[0-9]{5}$"),
         usage_state: Literal["USED", "UNUSED"] | None = Query(default=None),
         usage_year: int | None = Query(default=None, ge=1900, le=3000),
         approval_state: Literal[
@@ -1239,6 +1242,7 @@ def create_app(
             approval_state,
             filters,
             **_item_db_optional_filters(usage_state, usage_year),
+            **({"assigned_number": assigned_number} if assigned_number else {}),
         )
         return {
             "values": tuple(value.model_dump(mode="json") for value in page.values),

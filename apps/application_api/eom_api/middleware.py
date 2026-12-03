@@ -8,6 +8,15 @@ import secrets
 import time
 from datetime import UTC, datetime
 
+from eom_api_contracts.external_ai_item import (
+    HWPX_BYTES,
+    HWPX_MEDIA,
+    ROUTE,
+    UPLOAD_BYTES,
+    UPLOAD_MEDIA,
+    WORKBOOK_BYTES,
+    XLSX_MEDIA,
+)
 from eom_catalog_contracts.content_workbook_import import CONTENT_WORKBOOK_MAX_BYTES
 from eom_catalog_contracts.material_native_prepare import (
     MATERIAL_NATIVE_UPLOAD_MAX_BYTES,
@@ -43,6 +52,11 @@ DOCUMENT_REVIEW_UPLOAD_MEDIA_TYPES = frozenset(
 CONTENT_WORKBOOK_UPLOAD_MEDIA_TYPE = (
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 )
+_EXTERNAL_AI_UPLOADS = {
+    f"/api/v1{ROUTE}": (UPLOAD_MEDIA, UPLOAD_BYTES),
+    f"/api/v1{ROUTE}/inspect": (HWPX_MEDIA, HWPX_BYTES),
+    f"/api/v1{ROUTE}/metadata": (XLSX_MEDIA, WORKBOOK_BYTES),
+}
 
 
 class RequestBoundaryMiddleware:
@@ -112,11 +126,15 @@ class RequestBoundaryMiddleware:
         is_native_exam_upload = (
             method == "POST" and scope.get("path") == "/api/v1/material-learning/native-exams"
         )
+        external_ai_upload = (
+            _EXTERNAL_AI_UPLOADS.get(scope.get("path", "")) if method == "POST" else None
+        )
         is_binary_upload = (
             is_pdf_review_upload
             or is_material_upload
             or is_workbook_upload
             or is_native_exam_upload
+            or external_ai_upload is not None
         )
         content_length = headers.get("content-length")
         has_body = bool(
@@ -131,7 +149,9 @@ class RequestBoundaryMiddleware:
             ):
                 await self._send_problem(scope, receive, secured_send, 400, "API_REQUEST_INVALID")
                 return
-            if is_native_exam_upload:
+            if external_ai_upload is not None:
+                allowed_media = frozenset({external_ai_upload[0]})
+            elif is_native_exam_upload:
                 allowed_media = frozenset({MATERIAL_NATIVE_UPLOAD_MEDIA_TYPE})
             elif is_workbook_upload:
                 allowed_media = frozenset({CONTENT_WORKBOOK_UPLOAD_MEDIA_TYPE})
@@ -163,6 +183,8 @@ class RequestBoundaryMiddleware:
             effective_limit = CONTENT_WORKBOOK_MAX_BYTES
         if is_native_exam_upload:
             effective_limit = MATERIAL_NATIVE_UPLOAD_MAX_BYTES
+        if external_ai_upload is not None:
+            effective_limit = external_ai_upload[1]
         if method == "POST" and scope.get("path") == "/api/v1/content-planning/commands":
             # Final ordered pointer arrays may exceed the normal small command budget.
             effective_limit = 4 * 1024 * 1024

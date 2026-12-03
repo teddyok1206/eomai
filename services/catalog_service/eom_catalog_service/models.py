@@ -498,11 +498,23 @@ class ItemRecord(Base):
             "lifecycle_state IN ('DRAFT','ACTIVE','RETIRED','DELETED_SOFT')",
             name="ck_items_lifecycle_state",
         ),
+        CheckConstraint(
+            "intake_channel IS NULL OR (intake_channel = 'EXTERNAL_AI' "
+            "AND human_reference_code IS NOT NULL AND human_reference_code ~ '^[0-9]{5}$')",
+            name="ck_item_intake_channel",
+        ),
+        Index(
+            "ix_item_external_ai_channel",
+            "intake_channel",
+            "current_revision_id",
+            postgresql_where=text("intake_channel IS NOT NULL"),
+        ),
         Index("ix_items_keyset", "created_at", "item_id"),
     )
 
     item_id: Mapped[str] = mapped_column(String(37), primary_key=True)
     human_reference_code: Mapped[str | None] = mapped_column(String(128), unique=True)
+    intake_channel: Mapped[str | None] = mapped_column(String(16), nullable=True)
     lifecycle_state: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     current_revision_id: Mapped[str | None] = mapped_column(
         ForeignKey(
@@ -528,6 +540,11 @@ class ItemRevisionRecord(Base):
         UniqueConstraint("item_id", "item_revision_id", name="uq_item_revision_identity"),
         UniqueConstraint("registration_key", name="uq_item_registration_key"),
         CheckConstraint("revision_number > 0", name="ck_item_revision_number_positive"),
+        Index(
+            "ix_native_material_original_number",
+            text("(metadata_json ->> 'external_number')"),
+            postgresql_where=text("item_type_key = 'uploaded-material-item'"),
+        ),
         CheckConstraint(
             "revision_state IN ('DRAFT','IN_REVIEW','APPROVED','REJECTED','SUPERSEDED','RETIRED')",
             name="ck_item_revisions_state",

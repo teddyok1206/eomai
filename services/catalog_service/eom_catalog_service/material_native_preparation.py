@@ -19,6 +19,7 @@ from eom_catalog_contracts.material_learning_intake import (
     MaterialLearningAcceptance,
     MaterialLearningSourceSelection,
 )
+from eom_catalog_contracts.material_native_files import EXTERNAL_AI_ITEM_NAMESPACE
 from eom_catalog_contracts.material_native_intake import (
     CreateNativeMaterialLearningCommand,
     require_native_exam_bundle_sources,
@@ -281,6 +282,10 @@ class MaterialNativePreparationService:
         numbers = tuple(row.question_number for row in sheets[0].rows)
         if not 1 <= len(numbers) <= 128 or numbers != tuple(sorted(set(numbers))):
             raise ValueError("MATERIAL_NATIVE_PREPARATION_QUESTION_NUMBERS_INVALID")
+        if command.source_namespace == EXTERNAL_AI_ITEM_NAMESPACE and (
+            len(numbers) != 1 or sheets[0].rows[0].external_number is not None
+        ):
+            raise ValueError("MATERIAL_NATIVE_PREPARATION_EXTERNAL_AI_SOURCE_INVALID")
         with tempfile.TemporaryDirectory(
             prefix="material-native-prepare.", dir=self.settings.staging_root
         ) as temporary:

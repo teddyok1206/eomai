@@ -1,5 +1,14 @@
 # Protected release-operator adapter
 
+## 2026-12-03 External AI Item intake / source 0113
+
+Context/admission 1.38 admits the same four-wheel closure at `20261203_0113`.
+The only new live upgrade callback accepts the exact `20261130_0112` head;
+an already-0113 replay and the verify callback are read-only. Installed components
+must agree on the pinned migration and the Catalog runtime's single new sequence grant.
+Historical contexts and callbacks retain their earlier meanings. Use a compatible
+package rollback without dropping registered Item provenance or restarting INDEX/GPU.
+
 ## 2026-11-30 Kakao retained manual window / source 0112
 
 Context/admission 1.37 selects the same four-wheel closure at `20261130_0112`.

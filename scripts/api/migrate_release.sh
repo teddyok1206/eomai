@@ -6,7 +6,7 @@ REPOSITORY_ROOT="/home/eom/EOM"
 EXPECTED_BRANCHES=("main" "feat/application-api-v0" "feat/hwpx-application-api-v0")
 
 usage() {
-  printf '%s\n' "usage: $0 {--upgrade|--verify|--upgrade-0098|--verify-0098|--upgrade-0099|--verify-0099|--upgrade-0105|--verify-0105|--upgrade-0111|--verify-0111|--upgrade-0112|--verify-0112} EXPECTED_COMMIT"
+  printf '%s\n' "usage: $0 {--upgrade|--verify|--upgrade-0098|--verify-0098|--upgrade-0099|--verify-0099|--upgrade-0105|--verify-0105|--upgrade-0111|--verify-0111|--upgrade-0112|--verify-0112|--upgrade-0113|--verify-0113} EXPECTED_COMMIT"
 }
 
 fail() {
@@ -17,7 +17,7 @@ fail() {
 [[ "$#" -eq 2 ]] || { usage >&2; exit 2; }
 ACTION="$1"
 EXPECTED_COMMIT="$2"
-[[ "${ACTION}" =~ ^--(upgrade|verify)(-009[89]|-0105|-011[12])?$ ]] || {
+[[ "${ACTION}" =~ ^--(upgrade|verify)(-009[89]|-0105|-011[123])?$ ]] || {
   usage >&2
   exit 2
 }
@@ -57,4 +57,6 @@ case "${ACTION}" in
   --verify-0111) run_release_operator MIGRATION_VERIFY_0111 "${EXPECTED_COMMIT}" ;;
   --upgrade-0112) run_release_operator MIGRATION_UPGRADE_0112_FROM_0105 "${EXPECTED_COMMIT}" ;;
   --verify-0112) run_release_operator MIGRATION_VERIFY_0112 "${EXPECTED_COMMIT}" ;;
+  --upgrade-0113) run_release_operator MIGRATION_UPGRADE_0113_FROM_0112 "${EXPECTED_COMMIT}" ;;
+  --verify-0113) run_release_operator MIGRATION_VERIFY_0113 "${EXPECTED_COMMIT}" ;;
 esac

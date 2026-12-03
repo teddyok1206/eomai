@@ -615,7 +615,10 @@ COLUMN_PRIVILEGES: Final[tuple[tuple[str, str, tuple[str, ...]], ...]] = (
     ),
 )
 
-EXTRA_SEQUENCES: Final[tuple[str, ...]] = ("content_product_revision_number_seq",)
+EXTRA_SEQUENCES: Final[tuple[str, ...]] = (
+    "content_product_revision_number_seq",
+    "item_human_reference_number_seq",
+)
 
 _REQUIRED_PRIVILEGES_JSON: Final[str] = json.dumps(
     [

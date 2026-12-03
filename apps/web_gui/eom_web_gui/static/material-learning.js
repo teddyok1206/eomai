@@ -251,6 +251,9 @@ export function createMaterialLearning({document, api, setStateStatus, explainEr
       $("#material-learning-form").reset(); message("");
     },
     open() { if (!active) { active = true; refresh(); } },
+    openRun(runId) {
+      if (active) details(runId).catch(error => message(explainError(error), true));
+    },
     close() { active = false; version += 1; stopTimer(); },
   };
 }

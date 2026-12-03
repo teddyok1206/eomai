@@ -316,7 +316,7 @@ export function createItemDb({document, api, openRegisteredItem, canVary = () =>
     const row = node(document, "tr", "");
     const labels = source === "EXTERNAL_SOURCE"
       ? ["고유번호", "분야", "대단원", "소단원", "학년", "출제자", "파일 상태", "승인 상태"]
-      : source === "EXTERNAL" ? ["문항", "자료·위치", "승인 상태", "문항 확인"]
+      : ["EXTERNAL", "EXTERNAL_AI"].includes(source) ? ["문항", "자료·위치", "승인 상태", "문항 확인"]
       : source === "AI" ? ["문항", "난이도", "승인 상태", "문항 확인"]
       : ["문항", source === "PAST_EXAM" ? "시험·번호" : "단원", "승인 상태", "HWPX 조립"];
     for (const label of labels) {
@@ -470,11 +470,13 @@ export function createItemDb({document, api, openRegisteredItem, canVary = () =>
 
   function renderMaterialEntry(entry) {
     const metadata = entry.metadata;
-    const native = entry.schema_version === "material-item-db-entry/2.0";
+    const externalAi = entry.schema_version === "material-item-db-entry/3.0";
+    const native = externalAi || entry.schema_version === "material-item-db-entry/2.0";
     const location = native
       ? `${entry.material_title} · ${metadata.item_number}번 · ${metadata.original_unit || "소속 단원 정보 없음"}`
       : `${entry.material_title} · ${metadata.physical_pages.join(", ")}쪽`;
-    return resultRow(entry.registration.item_revision_id, metadata.title,
+    return resultRow(entry.registration.item_revision_id,
+      externalAi ? entry.assigned_number + " · " + metadata.title : metadata.title,
       [location, approvalLabel(entry.registration), native ? "편집 가능한 원본 한글" : "문항 정보에서 확인"],
       (row) => {
         detailSequence++;
@@ -483,12 +485,12 @@ export function createItemDb({document, api, openRegisteredItem, canVary = () =>
         const root = $("#item-db-detail");
         root.replaceChildren(node(document, "h3", "", metadata.title));
         root.append(metadataList([
-          ["문항 종류", "외부"], ["자료", entry.material_title],
-          ...(entry.schema_version === "material-item-db-entry/2.0" ? [
-            ["고유번호", metadata.external_number || "미입력"],
+          ["문항 종류", externalAi ? "외부 AI" : "외부"], ["자료", entry.material_title],
+          ...(native ? [
+            ["고유번호", entry.assigned_number || metadata.external_number || "미입력"],
             ["소속 단원", metadata.original_unit || "소속 단원 정보 없음"],
             ["원본 분류", metadata.original_classification],
-            ["원본 문항명", metadata.source_name],
+            [externalAi ? "입력 출처" : "원본 문항명", metadata.source_name],
           ] : []),
           ["원본 파일", metadata.source_filename],
           ["자료 내 문항 번호", metadata.printed_label],
@@ -646,6 +648,7 @@ export function createItemDb({document, api, openRegisteredItem, canVary = () =>
     const graph = selectedSource() !== "EXTERNAL_SOURCE";
     $("#item-db-source-filters").hidden = graph;
     $("#item-db-graph-filters").hidden = selectedSource() !== "PAST_EXAM";
+    $("#item-db-external-ai-number-field").hidden = selectedSource() !== "EXTERNAL_AI";
     $("#item-db-filter-add").hidden = graph;
     $("#item-db-export").hidden = graph;
     for (const field of document.querySelectorAll(".item-db-past-exam-filter")) {
@@ -672,12 +675,12 @@ export function createItemDb({document, api, openRegisteredItem, canVary = () =>
 
   function syncSourceAccess() {
     const allowed = canReadSource();
-    for (const value of ["EXTERNAL_SOURCE", "EXTERNAL"]) {
+    for (const value of ["EXTERNAL_SOURCE", "EXTERNAL", "EXTERNAL_AI"]) {
       const option = $("#item-db-source").querySelector(`option[value="${value}"]`);
       option.hidden = !allowed;
       option.disabled = !allowed;
     }
-    if (!allowed && ["EXTERNAL_SOURCE", "EXTERNAL"].includes(selectedSource())) $("#item-db-source").value = "PAST_EXAM";
+    if (!allowed && ["EXTERNAL_SOURCE", "EXTERNAL", "EXTERNAL_AI"].includes(selectedSource())) $("#item-db-source").value = "PAST_EXAM";
     syncSourceControls();
     const changed = lastSourceAccess !== allowed;
     if (lastSourceAccess !== null && changed) similarity.reset();
@@ -707,10 +710,15 @@ export function createItemDb({document, api, openRegisteredItem, canVary = () =>
       return;
     }
     const approval = $("#item-db-approval").value;
+    const assignedNumber = source === "EXTERNAL_AI" ? $("#item-db-external-ai-number").value.trim() : "";
+    if (assignedNumber && !/^[0-9]{5}$/.test(assignedNumber)) {
+      message("외부 AI 고유번호는 숫자 5자리로 입력해 주세요.", true);
+      return;
+    }
     parameters.approval_state = approval;
     const usage = usageFilter();
     const request = ++sequence;
-    const key = JSON.stringify([parameters, usage]);
+    const key = JSON.stringify([parameters, usage, assignedNumber]);
     if (reset || key !== query) {
       query = key;
       cursor = null;
@@ -728,9 +736,10 @@ export function createItemDb({document, api, openRegisteredItem, canVary = () =>
     message("문항을 찾고 있습니다.");
     try {
       const {approval_state, ...filterBody} = parameters;
-      const page = ["EXTERNAL_SOURCE", "AI", "EXTERNAL"].includes(source)
+      const page = ["EXTERNAL_SOURCE", "AI", "EXTERNAL", "EXTERNAL_AI"].includes(source)
         ? await api(`/item-db/registered/search?${new URLSearchParams({
           kind: source === "EXTERNAL_SOURCE" ? "CREATIVE" : source, ...(approval ? {approval_state: approval} : {}),
+          ...(assignedNumber ? {assigned_number: assignedNumber} : {}),
           ...usage,
         })}`, {
           method: "POST", mutation: true, body: source === "EXTERNAL_SOURCE" ? filterBody
@@ -750,7 +759,7 @@ export function createItemDb({document, api, openRegisteredItem, canVary = () =>
       const root = $("#item-db-results");
       for (const entry of page.values) root.append(source === "EXTERNAL_SOURCE"
         ? renderEntry({...entry.source, registration: entry.registration})
-        : source === "EXTERNAL" ? renderMaterialEntry(entry)
+        : ["EXTERNAL", "EXTERNAL_AI"].includes(source) ? renderMaterialEntry(entry)
         : source === "AI" ? renderAiEntry(entry) : renderGraphEntry(entry));
       resultCount += page.values.length;
       if (!resultCount) emptyResults("조건에 맞는 문항이 없습니다.", source);

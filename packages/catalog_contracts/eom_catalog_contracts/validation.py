@@ -610,6 +610,12 @@ CATALOG_SCHEMA_RESOURCES: Mapping[str, CatalogSchemaResource] = MappingProxyType
             "2.0",
             "sha256:3dd82d3b33c99bfc0309d2ab866c57a53dcd09a129f58a08698c00e79e0faa15",
         ),
+        "material-learning-db-entry-v3": CatalogSchemaResource(
+            "schemas/material-learning/db-entry-v3.schema.json",
+            "resources/material-learning/db-entry-v3.schema.json",
+            "3.0",
+            "sha256:28d9537074ad081a2228eb5074e276ac91a1fb9c2f7f5eed25658acdd49fdf06",
+        ),
         "material-native-item-read-request-v1": CatalogSchemaResource(
             "schemas/material-learning/native-item-read-request-v1.schema.json",
             "resources/material-learning/native-item-read-request-v1.schema.json",

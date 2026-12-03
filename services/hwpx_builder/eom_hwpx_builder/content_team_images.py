@@ -8,7 +8,8 @@ import stat
 import zipfile
 from pathlib import Path
 
-from eom_hwpx_contracts import ContentTeamImageSource, uncropped_image_bounds
+from eom_hwpx_contracts import ContentTeamImageSource
+from eom_hwpx_contracts.native_picture_xml import HP_NS, native_picture_xml
 from lxml import etree  # type: ignore[import-untyped]
 from PIL import Image
 
@@ -17,11 +18,8 @@ from eom_hwpx_builder.archive import FIXED_ZIP_TIMESTAMP, read_package
 from eom_hwpx_builder.errors import HwpxError, HwpxErrorCode
 from eom_hwpx_builder.xmlsafe import local_name, parse_xml, serialize_xml
 
-HP_NS = "http://www.hancom.co.kr/hwpml/2011/paragraph"
-HC_NS = "http://www.hancom.co.kr/hwpml/2011/core"
 OPF_NS = "http://www.idpf.org/2007/opf/"
 HP = f"{{{HP_NS}}}"
-HC = f"{{{HC_NS}}}"
 OPF = f"{{{OPF_NS}}}"
 PLACEHOLDER = "그림 삽입"
 CONTENT_TEAM_IMAGE_DISPLAY_WIDTH = 12600
@@ -57,132 +55,21 @@ def native_picture_element(
     width: int,
     height: int,
 ) -> etree._Element:
-    """One uncropped native picture geometry for fixed and variable Item renderers."""
-    if min(original_width, original_height, width, height) <= 0:
-        raise HwpxError(HwpxErrorCode.HWPX_IMAGE_BINDING_FAILED, "picture dimensions are invalid")
-    picture = etree.Element(
-        HP + "pic",
-        {
-            "id": str(object_id),
-            "zOrder": "0",
-            "numberingType": "PICTURE",
-            "textWrap": "TOP_AND_BOTTOM",
-            "textFlow": "BOTH_SIDES",
-            "lock": "0",
-            "dropcapstyle": "None",
-            "href": "",
-            "groupLevel": "0",
-            "instid": str(object_id + 1),
-            "reverse": "0",
-        },
-    )
-    etree.SubElement(picture, HP + "offset", {"x": "0", "y": "0"})
-    etree.SubElement(
-        picture, HP + "orgSz", {"width": str(original_width), "height": str(original_height)}
-    )
-    etree.SubElement(picture, HP + "curSz", {"width": str(width), "height": str(height)})
-    etree.SubElement(picture, HP + "flip", {"horizontal": "0", "vertical": "0"})
-    etree.SubElement(
-        picture,
-        HP + "rotationInfo",
-        {
-            "angle": "0",
-            "centerX": str(width // 2),
-            "centerY": str(height // 2),
-            "rotateimage": "1",
-        },
-    )
-    rendering = etree.SubElement(picture, HP + "renderingInfo")
-    etree.SubElement(
-        rendering,
-        HC + "transMatrix",
-        {"e1": "1", "e2": "0", "e3": "0", "e4": "0", "e5": "1", "e6": "0"},
-    )
-    etree.SubElement(
-        rendering,
-        HC + "scaMatrix",
-        {
-            "e1": f"{width / original_width:.6f}",
-            "e2": "0",
-            "e3": "0",
-            "e4": "0",
-            "e5": f"{height / original_height:.6f}",
-            "e6": "0",
-        },
-    )
-    etree.SubElement(
-        rendering,
-        HC + "rotMatrix",
-        {"e1": "1", "e2": "0", "e3": "0", "e4": "0", "e5": "1", "e6": "0"},
-    )
-    rectangle = etree.SubElement(picture, HP + "imgRect")
-    etree.SubElement(rectangle, HC + "pt0", {"x": "0", "y": "0"})
-    etree.SubElement(rectangle, HC + "pt1", {"x": str(original_width), "y": "0"})
-    etree.SubElement(rectangle, HC + "pt2", {"x": str(original_width), "y": str(original_height)})
-    etree.SubElement(rectangle, HC + "pt3", {"x": "0", "y": str(original_height)})
-    etree.SubElement(
-        picture,
-        HP + "imgClip",
-        {
-            key: str(value)
-            for key, value in zip(
-                ("left", "top", "right", "bottom"),
-                uncropped_image_bounds(original_width, original_height),
-                strict=True,
-            )
-        },
-    )
-    etree.SubElement(
-        picture, HP + "inMargin", {"left": "0", "right": "0", "top": "0", "bottom": "0"}
-    )
-    etree.SubElement(
-        picture,
-        HP + "imgDim",
-        {"dimwidth": str(original_width), "dimheight": str(original_height)},
-    )
-    etree.SubElement(
-        picture,
-        HC + "img",
-        {
-            "binaryItemIDRef": binary_id,
-            "bright": "0",
-            "contrast": "0",
-            "effect": "REAL_PIC",
-            "alpha": "0",
-        },
-    )
-    etree.SubElement(
-        picture,
-        HP + "sz",
-        {
-            "width": str(width),
-            "height": str(height),
-            "widthRelTo": "ABSOLUTE",
-            "heightRelTo": "ABSOLUTE",
-            "protect": "0",
-        },
-    )
-    etree.SubElement(
-        picture,
-        HP + "pos",
-        {
-            "treatAsChar": "1",
-            "affectLSpacing": "1",
-            "flowWithText": "1",
-            "allowOverlap": "0",
-            "holdAnchorAndSO": "0",
-            "vertRelTo": "PARA",
-            "horzRelTo": "PARA",
-            "vertAlign": "TOP",
-            "horzAlign": "CENTER",
-            "vertOffset": "0",
-            "horzOffset": "0",
-        },
-    )
-    etree.SubElement(
-        picture, HP + "outMargin", {"left": "0", "right": "0", "top": "0", "bottom": "0"}
-    )
-    return picture
+    """Use the common uncropped geometry in the existing lxml renderer."""
+    try:
+        payload = native_picture_xml(
+            binary_id=binary_id,
+            object_id=object_id,
+            original_width=original_width,
+            original_height=original_height,
+            width=width,
+            height=height,
+        )
+    except ValueError as exc:
+        raise HwpxError(
+            HwpxErrorCode.HWPX_IMAGE_BINDING_FAILED, "picture dimensions are invalid"
+        ) from exc
+    return etree.fromstring(payload)
 
 
 def _picture(*, binary_id: str, object_id: int, image: bytes) -> etree._Element:

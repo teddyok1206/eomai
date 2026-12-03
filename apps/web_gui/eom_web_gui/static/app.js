@@ -22,6 +22,7 @@ import {createItemDb} from "./item-db.js";
 import {createItemVariationLists} from "./item-variation-lists.js";
 import {createKnowledgeMap} from "./knowledge-map.js";
 import {createMaterialLearning} from "./material-learning.js";
+import {createExternalAiItemIntake} from "./external-ai-item.js";
 import {createContentPlanning} from "./content-planning.js";
 import {renderPreviewText} from "./preview-math.js";
 import {
@@ -43,7 +44,7 @@ const HWPX_BUILD_PATTERN = /^hwpxbuild_[a-f0-9]{32}$/;
 const ITEM_REVISION_PATTERN = /^itemrev_[a-f0-9]{32}$/;
 const ANALYSIS_BATCH_PATTERN = /^analysisbatch_[a-f0-9]{32}$/;
 const WEB_REQUEST_ID_PATTERN = /^webreq_[a-f0-9]{24}$/;
-const ADMIN_VIEW_NAMES = new Set(["control", "admin-settings", "learning", "knowledge", "knowledge-quality", "explorer"]);
+const ADMIN_VIEW_NAMES = new Set(["control", "admin-settings", "learning", "external-ai-item", "knowledge", "knowledge-quality", "explorer"]);
 const state = {
   navigationVersion: 0,
   csrf: "",
@@ -233,6 +234,9 @@ const materialLearning = createMaterialLearning({document, api, setStateStatus,
   explainError: (error) => error instanceof StudioApiError
     ? error.message : errorMessage(error?.code || "APPLICATION_API_REQUEST_FAILED"),
 });
+const externalAiIntake = createExternalAiItemIntake({document, api,
+  showRun(runId) { showView("learning"); materialLearning.openRun(runId); },
+});
 const kakaoArchive = createKakaoArchive({document, api, setStateStatus,
   explainError: (error) => error instanceof StudioApiError
     ? error.message : errorMessage(error?.code || "APPLICATION_API_REQUEST_FAILED"),
@@ -250,6 +254,7 @@ const UI_MODE_BY_VIEW = Object.freeze({
   workflow: "engine",
   request: "human",
   "multi-generate": "human",
+  "external-ai-item": "human",
   item: "human",
   "item-db": "human",
   excel: "human",
@@ -289,6 +294,7 @@ async function api(path, options = {}) {
     chatModelEditor.reset();
     modelCatalogObservation.reset();
     kakaoArchive.setOwner(null);
+    externalAiIntake.setOwner(null);
     window.location.replace("/studio/login");
     throw new StudioApiError("AUTH_REAUTHENTICATION_REQUIRED");
   }
@@ -470,6 +476,7 @@ function showView(name, {history = true, replace = false, route = null} = {}) {
   if (ADMIN_VIEW_NAMES.has(name) && state.operator && !hasAdminRole()) name = "dashboard";
   if (name === "kakao-archive" && !canUseKakao()) name = "dashboard";
   if (name === "multi-generate" && !canUseVariationLists()) name = "dashboard";
+  if (name === "external-ai-item" && !hasPermission(state.operator, "knowledge_analysis:create")) name = "dashboard";
   let historyRoute = route || (name === "excel" ? contentPlanning.locationRoute() : {view: name});
   if (state.currentView !== "support" && name === "support") {
     state.lastNonSupportRoute = history
@@ -595,6 +602,7 @@ async function initializeSession() {
   itemDb.setOwner(session.operator.operator_id);
   knowledgeMap.setOwner(session.operator.operator_id);
   materialLearning.setOwner(session.operator.operator_id);
+  externalAiIntake.setOwner(session.operator.operator_id);
   contentPlanning.setOwner(session.operator.operator_id);
   restorePdfDocumentReviewUpload(session.operator.operator_id);
   $("#current-user").textContent = session.operator.display_name || session.operator.username || "운영 사용자";
@@ -604,6 +612,8 @@ async function initializeSession() {
   applyPermissionVisibility(document, state.operator);
   $('[data-view-target="kakao-archive"]').hidden = !canUseKakao();
   $('[data-view-target="multi-generate"]').hidden = !canUseVariationLists();
+  $('[data-view-target="external-ai-item"]').hidden =
+    !hasAdminRole() || !hasPermission(state.operator, "knowledge_analysis:create");
   syncDraftControls();
   renderOwnAccount();
 }
@@ -5617,6 +5627,7 @@ async function logout() {
   itemDb.setOwner(null);
   knowledgeMap.setOwner(null);
   materialLearning.setOwner(null);
+  externalAiIntake.setOwner(null);
   contentPlanning.setOwner(null);
   restorePdfDocumentReviewUpload(null);
   try { await api("/logout", {method: "POST", mutation: true, body: {}}); } finally { window.location.replace("/studio/login"); }
@@ -5636,6 +5647,7 @@ async function boot() {
   itemDb.install();
   knowledgeMap.install();
   materialLearning.install();
+  externalAiIntake.install();
   contentPlanning.install();
   installStructuredImport();
   installHwpx();

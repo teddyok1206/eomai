@@ -124,6 +124,8 @@ REQUIRED_RUNTIME_FILES = frozenset(
         "static/kakao-archive.css",
         "static/knowledge-map.js",
         "static/material-learning.js",
+        "static/external-ai-item.js",
+        "static/external-ai-archive.js",
         "static/knowledge-map.css",
         "static/item-preview.js",
         "static/preview-math.js",

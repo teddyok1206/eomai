@@ -555,6 +555,24 @@
       "reference_paths": ["docs/architecture/CONTENT_TEAM_AUTHORING_PROMPT_V5_DESIGN.md", "docs/architecture/HWPX_APPLICATION_API_V0.md", "docs/architecture/MULTI_ITEM_GENERATION.md"]
     },
     {
+      "id": "external-ai-intake",
+      "note": "external-ai-intake.md",
+      "keywords": ["외부 AI", "등록", "ZIP", "메타데이터 양식", "한글", "고유번호"],
+      "source_paths": [
+        "apps/application_api/eom_api/routers/external_ai_items.py",
+        "apps/application_api/eom_api/services/external_ai_hwpx.py",
+        "apps/application_api/eom_api/services/external_ai_workbook.py",
+        "apps/web_gui/eom_web_gui/static/external-ai-archive.js",
+        "services/catalog_service/eom_catalog_service/item_human_reference.py"
+      ],
+      "test_paths": [
+        "tests/api/test_external_ai_item_routes.py",
+        "tests/web_gui/test_external_ai_browser.py",
+        "tests/integration/test_external_ai_item_reference.py"
+      ],
+      "reference_paths": ["docs/architecture/EXTERNAL_AI_ITEM_INTAKE.md"]
+    },
+    {
       "id": "item-db-graph",
       "note": "item-db-graph.md",
       "keywords": ["DB", "Map", "Layer", "창작", "외부", "자료 학습", "기출", "등록", "고유번호", "원본", "그림", "잘림", "Graph", "cohort", "picture", "lineage", "Excel", "표준 엑셀 가져오기", "native HWPX", "문항 정보 엑셀", "PREPARE 복구", "CMYK", "Prepared3", "문항별 그림 범위", "signed scale", "BLACK_WHITE", "native subtree", "native visual coverage", "Lineage3", "ROLE1.40", "정확한 배점"],

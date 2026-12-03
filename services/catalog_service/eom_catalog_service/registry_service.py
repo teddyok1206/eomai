@@ -73,6 +73,7 @@ from sqlalchemy.orm import Session
 
 from eom_catalog_service.artifacts import CatalogArtifactService
 from eom_catalog_service.item_content_contract import ITEM_CONTENT_SCHEMAS, read_item_content
+from eom_catalog_service.item_human_reference import next_item_human_reference
 from eom_catalog_service.item_repository import append_item_event
 from eom_catalog_service.legacy_assessment_models import (
     AssessmentLayoutObservationRecord,
@@ -163,7 +164,9 @@ class RegistryService:
         self.artifacts = CatalogArtifactService(engine, self.settings)
         self.pack_resources = PackResourceResolver()
 
-    def register(self, request: RegistrationRequest) -> ItemRevisionRecord:
+    def register(
+        self, request: RegistrationRequest, *, intake_channel: Literal["EXTERNAL_AI"] | None = None
+    ) -> ItemRevisionRecord:
         with self.sessions() as session:
             existing = session.scalar(
                 select(ItemRevisionRecord).where(
@@ -244,7 +247,10 @@ class RegistryService:
             if request.mode == "CREATE_ITEM":
                 item = ItemRecord(
                     item_id=item_id,
-                    human_reference_code=None,
+                    human_reference_code=next_item_human_reference(session)
+                    if intake_channel
+                    else None,
+                    intake_channel=intake_channel,
                     lifecycle_state=ItemState.ACTIVE.value,
                     current_revision_id=None,
                     created_by=request.created_by,

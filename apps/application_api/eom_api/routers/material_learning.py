@@ -24,6 +24,7 @@ from eom_catalog_contracts.material_learning_intake import (
     MaterialSourceUploadReceipt,
     RetryMaterialLearningRunCommand,
 )
+from eom_catalog_contracts.material_native_files import EXTERNAL_AI_ITEM_NAMESPACE
 from eom_catalog_contracts.material_native_intake import parse_material_learning_create
 from eom_catalog_contracts.material_native_prepare import (
     MATERIAL_NATIVE_METADATA_MAX_BYTES,
@@ -275,7 +276,12 @@ async def prepare_native_material_exam(
             raise _invalid_native_upload()
         content.extend(chunk)
         digest.update(chunk)
-    if received != content_length or metadata is None or len(content) < 8:
+    if (
+        received != content_length
+        or metadata is None
+        or len(content) < 8
+        or metadata.source_namespace == EXTERNAL_AI_ITEM_NAMESPACE
+    ):
         raise _invalid_native_upload()
     try:
         command = PrepareNativeMaterialExamCommand(

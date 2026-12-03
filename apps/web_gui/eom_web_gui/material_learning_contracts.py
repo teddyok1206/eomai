@@ -93,6 +93,14 @@ class MaterialNativeItemDbEntry(WebModel):
     registration: ItemDbRegistration
 
 
+class MaterialExternalAiItemDbEntry(WebModel):
+    schema_version: Literal["material-item-db-entry/3.0"]
+    metadata: MaterialNativeItemMetadata
+    material_title: str = Field(min_length=1, max_length=200)
+    registration: ItemDbRegistration
+    assigned_number: str = Field(pattern=r"^[0-9]{5}$")
+
+
 class MaterialLearningSourceReceipt(WebModel):
     schema_version: Literal["material-learning-source-receipt/1.0"]
     manifest: MaterialLearningArtifactMember
